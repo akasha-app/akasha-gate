@@ -97,6 +97,14 @@ Whoever starts the assistant has to confine it so that it reaches
   directory, `~/.local/share/akasha-gate` or `AKASHA_GATE_DIR`
 - neither the keychain nor Gate's process
 - no network except what its model needs
+- none of the services you connected to the assistant's own account
+
+The last one is easy to miss. A signed-in Claude Code or Codex brings along
+the Slack, Notion and other connections of your account, and could act there
+in your name without asking Gate. Start Claude Code with
+`--strict-mcp-config` and Codex with `--disable apps`. Codex reaches its apps
+through the same host as its model, so limiting the network does not stop
+them.
 
 List what it may reach rather than what it may not. Until that is in place,
 connect no account that matters.
@@ -125,7 +133,10 @@ One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
 
 Nor were these tried: workspaces that are shared or have very many members,
-Slack's rate limits in practice, and a confined assistant that is signed in.
+Slack's rate limits in practice, and a confined, signed-in assistant working
+through Gate. Without Gate, signed-in Claude Code and Codex did stay confined
+on macOS. That `--disable apps` keeps Codex from calling an app was not tried,
+only that its log no longer named any.
 
 ## Read more
 
