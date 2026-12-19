@@ -1,6 +1,15 @@
 {
   description = "The only way from an assistant to outside services";
 
+  # CI pushes main's builds here. Nix asks before trusting a flake's
+  # substituter, so this offers the cache rather than imposing it.
+  nixConfig = {
+    extra-substituters = [ "https://akasha-gate.cachix.org" ];
+    extra-trusted-public-keys = [
+      "akasha-gate.cachix.org-1:ymagHI66UHUHo82DfNeR+9MtYRwjAeLRKPjSNnMCRl0="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixos-unstable/nixexprs.tar.xz";
     rust-overlay = {
