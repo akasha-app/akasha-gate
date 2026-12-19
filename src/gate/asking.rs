@@ -338,7 +338,7 @@ impl Gate {
         let request = self.0.store.write(|session| {
             let mut request = session.request(id)?;
             if round.is_some_and(|round| round != request.round) {
-                return Err(GateError::Stale);
+                return Err(GateError::StaleVersion);
             }
             if request.state != State::Waiting {
                 return Err(GateError::NotWaiting);

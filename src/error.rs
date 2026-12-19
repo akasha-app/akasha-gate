@@ -42,7 +42,7 @@ pub enum GateError {
     #[error("the request no longer waits for an answer")]
     NotWaiting,
     #[error("the question changed since the version named; read it again")]
-    Stale,
+    StaleVersion,
     #[error("the service refused ({0})")]
     ServiceRefused(String),
     #[error("the service could not be reached; nothing was sent")]
@@ -86,7 +86,7 @@ impl GateError {
             Self::RulesUnusable(_) => "rules_unusable",
             Self::UnknownRule => "unknown_rule",
             Self::NotWaiting => "not_waiting",
-            Self::Stale => "stale",
+            Self::StaleVersion => "stale_version",
             Self::ServiceRefused(_) => "service_refused",
             Self::ServiceUnreachable => "service_unreachable",
             Self::MasterKey(_) => "master_key",

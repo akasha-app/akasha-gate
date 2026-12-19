@@ -199,7 +199,7 @@ async fn gate_asks_anew_when_more_can_read_it_than_when_it_asked() {
     // The old question was about fewer readers, so its answer is none.
     assert_eq!(
         code(person(&gate, json!({ "op": "approve", "request": request["ref"] })).await),
-        "stale"
+        "stale_version"
     );
     // Somebody leaving is no reason to ask again.
     board.0.lock().unwrap().readers.remove(0);

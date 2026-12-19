@@ -141,7 +141,7 @@ the command; its `state` says so.
 | `forbidden` | A rule forbids this reading |
 | `rules_unusable` | The person has to mend the rules first |
 | `not_waiting` | The request has no open question, or no refusal to lift |
-| `stale` | The question changed since the version named |
+| `stale_version` | The question changed since the version named |
 | `run_ended` | The run was closed |
 | `service_refused` | The service refused; its own code is in the message |
 | `service_unreachable` | The service could not be reached, and nothing was sent |
