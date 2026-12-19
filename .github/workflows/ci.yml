@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A pull request only needs its latest commit checked. A run on main waits
+# for the one before it instead of cancelling it, so each one finishes and
+# saves the caches that pull requests start from.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    # Gate talks over Unix sockets, so it does not run on Windows. Omit
+    # macos-latest in routine CI due to hosted runner queue constraints;
+    # macOS is checked locally (`just ci`).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      # The store the development shell comes from. Only an exact match is
+      # restored, and only main saves, so pull requests cannot evict the
+      # caches each other start from.
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'rust-toolchain.toml') }}
+          save: ${{ github.ref == 'refs/heads/main' }}
+      # Load the development shell (flake.nix) into the job, so the step
+      # below runs the same command as local development.
+      - uses: nicknovitski/nix-develop@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The same gate as local development (justfile).
+      - run: just ci
+        env:
+          CI: "1"
+
+  # The package `nix profile install github:akasha-app/akasha-gate` installs,
+  # built on each system the flake lists from the archive GitHub serves — the
+  # source such an install fetches, and the only one with VERSION filled in.
+  # Omit macos-latest in routine CI (the workflow default includes it);
+  # release builds still include macOS.
+  nix:
+    uses: lambdalisue/nix-github-release/.github/workflows/build.yml@v0.1.3
+    with:
+      runners: '["ubuntu-latest", "ubuntu-24.04-arm"]'
