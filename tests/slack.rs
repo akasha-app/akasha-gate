@@ -67,6 +67,27 @@ async fn connecting_shows_whom_gate_signed_in_as_and_greets_the_person() {
 }
 
 #[tokio::test]
+async fn an_app_without_a_permission_it_needs_is_not_connected_and_hears_which() {
+    let workspace = Workspace::open().await;
+    let desk = Desk::new(vec![workspace.connector()]);
+    let gate = desk.gate().await;
+    let connect = json!({ "op": "connect", "account": "studio", "kind": "slack", "person": PERSON,
+                          "keys": { "bot": BOT, "app": APP } });
+    workspace.room.lock().unwrap().granted =
+        Some("channels:history,chat:write,groups:history,im:history,im:write,users:read,extra");
+    let refused = person(&gate, connect.clone()).await.unwrap_err();
+    assert_eq!(refused.code(), "missing_permission");
+    let message = refused.to_string();
+    assert!(message.contains("channels:read, groups:read"), "{message}");
+    assert!(!message.contains("chat:write"), "{message}");
+    assert!(workspace.texts(DIRECT).is_empty());
+
+    // Where Slack does not say, nothing is known to be missing.
+    workspace.room.lock().unwrap().granted = None;
+    person(&gate, connect).await.unwrap();
+}
+
+#[tokio::test]
 async fn keys_or_a_person_that_cannot_be_right_are_refused_and_leave_nothing() {
     let workspace = Workspace::open().await;
     let desk = Desk::new(vec![workspace.connector()]);

@@ -41,6 +41,8 @@ pub struct Room {
     pub faults: HashMap<String, VecDeque<Fault>>,
     pub calls: Vec<String>,
     pub no_metadata: bool,
+    /// What Slack says the app may do, where it says so.
+    pub granted: Option<&'static str>,
     clock: u64,
     envelopes: u64,
     /// Sent and not confirmed, in order.
@@ -61,6 +63,10 @@ impl Workspace {
     pub async fn open() -> Self {
         let mut room = Room {
             clock: 1_797_671_857_000_000,
+            granted: Some(
+                "channels:history,channels:read,chat:write,groups:history,groups:read,\
+                 im:history,im:write,users:read",
+            ),
             ..Room::default()
         };
         for (channel, members) in [
@@ -552,7 +558,9 @@ async fn call(
     if let Some(hook) = &hook {
         hook(&method, true);
     }
-    axum::Json(answer).into_response()
+    let granted = workspace.room.lock().unwrap().granted;
+    let granted = granted.map(|granted| [("x-oauth-scopes", granted)]);
+    (granted, axum::Json(answer)).into_response()
 }
 
 /// An answer that breaks off in the middle.

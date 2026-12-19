@@ -45,6 +45,8 @@ pub enum GateError {
     StaleVersion,
     #[error("the service refused ({0})")]
     ServiceRefused(String),
+    #[error("the app lacks permissions: {0}; add them, install the app again and connect")]
+    MissingPermission(String),
     #[error("the service could not be reached; nothing was sent")]
     ServiceUnreachable,
     #[error("the vault needs its master key: {0}")]
@@ -88,6 +90,7 @@ impl GateError {
             Self::NotWaiting => "not_waiting",
             Self::StaleVersion => "stale_version",
             Self::ServiceRefused(_) => "service_refused",
+            Self::MissingPermission(_) => "missing_permission",
             Self::ServiceUnreachable => "service_unreachable",
             Self::MasterKey(_) => "master_key",
             Self::NotRunning => "not_running",

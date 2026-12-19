@@ -48,12 +48,17 @@ impl Client {
     }
 
     pub async fn call(&self, method: &str, form: &[(&str, &str)]) -> Result<Value, Trouble> {
-        self.send(method, form, &self.bot).await
+        Ok(self.send(method, form, &self.bot).await?.0)
+    }
+
+    /// Whom the key belongs to, and what it may do where Slack says so.
+    pub async fn who(&self) -> Result<(Value, Option<String>), Trouble> {
+        self.send("auth.test", &[], &self.bot).await
     }
 
     /// Asks for the address of a new socket.
     pub async fn open_socket(&self) -> Result<String, Trouble> {
-        let opened = self.send("apps.connections.open", &[], &self.app).await?;
+        let (opened, _) = self.send("apps.connections.open", &[], &self.app).await?;
         let url = opened["url"].as_str().ok_or(Trouble::Unclear)?;
         // What arrives decides what the secretary does, so nobody in between
         // may write into it.
@@ -63,7 +68,12 @@ impl Client {
         }
     }
 
-    async fn send(&self, method: &str, form: &[(&str, &str)], key: &str) -> Result<Value, Trouble> {
+    async fn send(
+        &self,
+        method: &str,
+        form: &[(&str, &str)],
+        key: &str,
+    ) -> Result<(Value, Option<String>), Trouble> {
         let mut turns = 0;
         loop {
             let answer = self
@@ -94,10 +104,14 @@ impl Client {
             if !answer.status().is_success() {
                 return Err(Trouble::Unclear);
             }
+            let granted = answer
+                .headers()
+                .get("x-oauth-scopes")
+                .and_then(|granted| Some(granted.to_str().ok()?.to_owned()));
             let body = answer.bytes().await.map_err(|_| Trouble::Unclear)?;
             let body: Value = serde_json::from_slice(&body).map_err(|_| Trouble::Unclear)?;
             if body["ok"] == true {
-                return Ok(body);
+                return Ok((body, granted));
             }
             return Err(match body["error"].as_str() {
                 // Slack warns that a part of it may have happened.

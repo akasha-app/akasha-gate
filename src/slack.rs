@@ -95,7 +95,13 @@ impl Connector for Slack {
                 ));
             }
             let client = Client::new(&self.api, keys)?;
-            let own = client.call("auth.test", &[]).await?;
+            let (own, granted) = client.who().await?;
+            if let Some(granted) = granted {
+                let missing = missing(&granted);
+                if !missing.is_empty() {
+                    return Err(GateError::MissingPermission(missing.join(", ")));
+                }
+            }
             client.open_socket().await?;
             let user = client.call("users.info", &[("user", person)]).await?;
             let user = &user["user"];
@@ -145,6 +151,20 @@ impl Connector for Slack {
             retry: self.retry,
         }))
     }
+}
+
+/// What the app's definition asks for and the key does not have.
+fn missing(granted: &str) -> Vec<String> {
+    let granted: BTreeSet<&str> = granted.split(',').map(str::trim).collect();
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("the manifest is JSON");
+    let needed = manifest["oauth_config"]["scopes"]["bot"].as_array();
+    needed
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|scope| !granted.contains(scope))
+        .map(Into::into)
+        .collect()
 }
 
 struct Workspace {
