@@ -36,6 +36,7 @@ security-framework = "3.7.0"
 
 [dev-dependencies]
 axum = { version = "0.8.9", features = ["ws"] }
+tokio = { version = "1.54.2", features = ["test-util"] }
 
 [profile.dev]
 debug = 1

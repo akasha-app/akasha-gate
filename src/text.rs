@@ -51,6 +51,17 @@ pub fn render(answer: &Value) -> String {
         if requests.is_empty() {
             out += "no requests\n";
         }
+    } else if answer["judge"].is_array() {
+        for (list, title) in [("judge", "for the model"), ("waiting", "for you")] {
+            let _ = writeln!(out, "{title}:");
+            for request in answer[list].as_array().into_iter().flatten() {
+                summary(&mut out, request);
+            }
+        }
+    } else if let Some(policy) = answer["policy"].as_str() {
+        for line in policy.lines() {
+            let _ = writeln!(out, "{}", visible(line));
+        }
     } else if answer["request"].is_object() {
         let request = &answer["request"];
         summary(&mut out, request);
@@ -64,6 +75,14 @@ pub fn render(answer: &Value) -> String {
         }
         if let Some(reason) = request["reason"].as_str() {
             framed(&mut out, "why, in the words of the secretary", reason);
+        }
+        for words in answer["words"].as_array().into_iter().flatten() {
+            let text = words["text"].as_str().unwrap_or_default();
+            framed(&mut out, &format!("you said {}", time(&words["at"])), text);
+        }
+        if let Some(why) = request["judged"]["why"].as_str() {
+            let title = format!("the model says {}", word(&request["judged"]["verdict"]));
+            framed(&mut out, &title, why);
         }
         entries(&mut out, &answer["record"]);
     } else if answer["record"].is_array() {

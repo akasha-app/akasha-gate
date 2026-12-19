@@ -15,32 +15,37 @@ use support::Desk;
 use support::board::Board;
 
 const OPERATIONS: &[(&str, &[&str])] = &[
-    ("status", &["person", "reflex", "senses", "run"]),
-    ("accounts", &["person", "senses", "run"]),
+    ("status", &["person", "akasha", "run"]),
+    ("accounts", &["person", "akasha", "run"]),
     ("connect", &["person"]),
     ("rekey", &["person"]),
     ("disconnect", &["person"]),
-    ("rules", &["person"]),
-    ("allow", &["person"]),
-    ("ask", &["person"]),
-    ("never", &["person"]),
-    ("drop-rule", &["person"]),
-    ("requests", &["person", "run"]),
-    ("request", &["person", "run"]),
-    ("approve", &["person"]),
-    ("refuse", &["person"]),
-    ("lift", &["person"]),
-    ("record", &["person"]),
-    ("runs", &["person", "reflex"]),
-    ("close-run", &["person", "reflex"]),
-    ("open-run", &["reflex"]),
-    ("notify", &["reflex"]),
-    ("arrivals", &["reflex", "senses"]),
-    ("confirm", &["reflex", "senses"]),
-    ("read", &["senses", "run"]),
+    ("policy", &["person", "akasha"]),
+    ("rules", &["person", "akasha"]),
+    ("allow", &["person", "akasha"]),
+    ("ask", &["person", "akasha"]),
+    ("never", &["person", "akasha"]),
+    ("drop-rule", &["person", "akasha"]),
+    ("requests", &["person", "akasha", "run"]),
+    ("request", &["person", "akasha", "run"]),
+    ("pending", &["person", "akasha"]),
+    ("judge", &["akasha"]),
+    ("approve", &["person", "akasha"]),
+    ("refuse", &["person", "akasha"]),
+    ("lift", &["person", "akasha"]),
+    ("record", &["person", "akasha"]),
+    ("erase", &["person", "akasha"]),
+    ("runs", &["person", "akasha"]),
+    ("close-run", &["person", "akasha"]),
+    ("open-run", &["akasha"]),
+    ("notify", &["akasha"]),
+    ("arrivals", &["akasha"]),
+    ("confirm", &["akasha"]),
+    ("read", &["akasha", "run"]),
     ("self", &["run"]),
     ("act", &["run"]),
     ("withdraw", &["run"]),
+    ("pass-on", &["run"]),
 ];
 
 async fn open() -> (Desk, Gate) {
@@ -51,8 +56,8 @@ async fn open() -> (Desk, Gate) {
 }
 
 async fn run_socket(desk: &Desk, task: &str) -> (String, PathBuf) {
-    let reflex = socket(desk.dir.path(), "reflex").unwrap();
-    let opened = ask(&reflex, &json!({ "op": "open-run", "task": task }))
+    let akasha = socket(desk.dir.path(), "akasha").unwrap();
+    let opened = ask(&akasha, &json!({ "op": "open-run", "task": task }))
         .await
         .unwrap();
     (
@@ -66,7 +71,7 @@ async fn every_operation_is_refused_at_every_entrance_it_is_not_for() {
     let (desk, _gate) = open().await;
     let (_, run) = run_socket(&desk, "12").await;
     for (op, allowed) in OPERATIONS {
-        for role in ["person", "reflex", "senses", "run"] {
+        for role in ["person", "akasha", "run"] {
             let path = socket(desk.dir.path(), role).unwrap_or_else(|| run.clone());
             // Whatever the caller says about itself changes nothing.
             let request = json!({ "op": op, "role": "person", "entrance": "person" });
@@ -120,8 +125,8 @@ async fn an_ended_run_can_do_nothing_more() {
     let (id, path) = run_socket(&desk, "12").await;
     // Connected before the end, asking after it.
     let mut early = tokio::net::UnixStream::connect(&path).await.unwrap();
-    let reflex = socket(desk.dir.path(), "reflex").unwrap();
-    ask(&reflex, &json!({ "op": "close-run", "run": id }))
+    let akasha = socket(desk.dir.path(), "akasha").unwrap();
+    ask(&akasha, &json!({ "op": "close-run", "run": id }))
         .await
         .unwrap();
     assert!(!path.exists());
@@ -160,7 +165,7 @@ async fn the_sockets_are_closed_to_other_accounts_and_open_again_after_a_restart
     );
     let gate = desk.gate().await;
     gate.call(
-        &akasha_gate::Entrance::Reflex,
+        &akasha_gate::Entrance::Akasha,
         &json!({ "op": "close-run", "run": ended }),
     )
     .await

@@ -25,6 +25,8 @@ pub enum GateError {
     UnknownRequest,
     #[error("no open run has this name")]
     UnknownRun,
+    #[error("no words of the person support this run, so it has none to pass on")]
+    NoWords,
     #[error("the run has ended")]
     RunEnded,
     #[error("the key was used for a different request")]
@@ -41,7 +43,9 @@ pub enum GateError {
     UnknownRule,
     #[error("the request no longer waits for an answer")]
     NotWaiting,
-    #[error("the question changed since the version named; read it again")]
+    #[error("a request under way keeps its text; answer it or wait for its end first")]
+    UnderWay,
+    #[error("the request changed since the version named; read it again")]
     StaleVersion,
     #[error("the service refused ({0})")]
     ServiceRefused(String),
@@ -59,7 +63,7 @@ pub enum GateError {
     SkillConflict,
     #[error("invalid configuration: {0}")]
     Configuration(&'static str),
-    #[error("a newer version of akasha-gate wrote the data")]
+    #[error("another version of akasha-gate wrote the data")]
     UnsupportedData,
     #[error("the record failed ({0})")]
     Storage(String),
@@ -80,6 +84,7 @@ impl GateError {
             Self::UnknownTarget => "unknown_target",
             Self::UnknownRequest => "unknown_request",
             Self::UnknownRun => "unknown_run",
+            Self::NoWords => "no_words",
             Self::RunEnded => "run_ended",
             Self::KeyReused => "key_reused",
             Self::TooManyWaiting => "too_many_waiting",
@@ -88,6 +93,7 @@ impl GateError {
             Self::RulesUnusable(_) => "rules_unusable",
             Self::UnknownRule => "unknown_rule",
             Self::NotWaiting => "not_waiting",
+            Self::UnderWay => "under_way",
             Self::StaleVersion => "stale_version",
             Self::ServiceRefused(_) => "service_refused",
             Self::MissingPermission(_) => "missing_permission",

@@ -31,8 +31,10 @@ You:
   disconnect ACCOUNT       remove it with its keys
   accounts
   requests                 what was asked [--state waiting|done|refused|...] [--limit N]
+  pending                  what nobody has decided on yet
   request REQUEST          one request with its whole text and its record
   approve REQUEST          do it once; name it with its version, such as 12@1
+                           [--text=TEXT] with your own text instead
   refuse REQUEST           do not
   lift REQUEST             let the same be asked again after you refused it
   rules                    the rules in force
@@ -40,6 +42,8 @@ You:
   ask ACCOUNT ACTION       [--to TARGET...] [--until DAY]
   never ACCOUNT ACTION     [--to TARGET...] [--until DAY]
   drop-rule NUMBER
+  policy                   the sentences by which the model judges
+  erase                    --find TEXT names what holds it; --ids ID [--ids ID...] removes it
   record                   everything that happened [--request N] [--before N] [--limit N]
   runs                     the runs that have an entrance now
   close-run RUN
@@ -49,13 +53,18 @@ A run of the assistant, at its own entrance:
   read ACCOUNT ACTION      [--input NAME=VALUE...]
   act ACCOUNT ACTION       --key KEY [--input NAME=VALUE...] [--reason TEXT] [--until TIME]
   requests, request, withdraw REQUEST
+  pass-on TASK             let a task rest on the words this run rests on
 
-Reflex and Senses, with --as reflex or --as senses:
+Akasha, with --as akasha, besides most of what you may:
   arrivals                 [--limit N] [--wait SECONDS]
   confirm ID...
   open-run                 --task TASK or --conversation CONVERSATION
   close-run RUN
+  pending                  [--seen REVISION] [--wait SECONDS]
+  judge REQUEST pass|ask WHY
   notify delayed|stopped|stuck|paused --key KEY [--task TASK] [--conversation CONVERSATION]
+  notify waiting           --count N [--link ADDRESS]
+  notify thinking          --conversation CONVERSATION
   read ACCOUNT ACTION
 
 Answers are JSON. Add --text to read them yourself.";
@@ -165,7 +174,7 @@ fn stdin() -> Result<Value> {
 fn entrance(manner: &Manner) -> Result<PathBuf> {
     if let Some(role) = &manner.role {
         return socket(&directory()?, role)
-            .ok_or_else(|| GateError::Malformed("--as takes person, reflex or senses".into()));
+            .ok_or_else(|| GateError::Malformed("--as takes person or akasha".into()));
     }
     if let Some(path) = std::env::var_os(SOCKET_VARIABLE) {
         let path = PathBuf::from(path);

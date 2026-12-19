@@ -25,4 +25,4 @@ allow.
 ## Consequences
 
 - Now and then something was not sent and the person has to say so again.
-- Gate's own questions and notices may appear twice, since they do no harm.
+- Gate's own notices may appear twice, since they do no harm.

@@ -61,9 +61,9 @@ the reasons live in `docs/adr/`.
 
 ## Topics
 
-- [Requests and consent](requests.md): what is done at once, what the person
-  is asked, and how a request ends
+- [Requests and consent](requests.md): what is done at once, who decides on the
+  rest, and how a request ends
 - [Talking and listening](conversation.md): whose words count, what arrives
-  and who is given it
+  and what Gate says itself
 - [Rules and settings](rules.md): the files the person writes
 - [The command](command.md): entrances, operations, answers and error codes

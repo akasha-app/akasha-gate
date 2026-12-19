@@ -4,7 +4,7 @@ use crate::entrance::{Entrance, Role};
 use crate::error::{GateError, Result};
 use serde_json::{Map, Value};
 
-use Role::{Person, Reflex, Run, Senses};
+use Role::{Akasha, Person, Run};
 
 struct Operation {
     name: &'static str,
@@ -30,8 +30,8 @@ const fn operation(
 const RULE: &[&str] = &["to", "until"];
 
 const OPERATIONS: &[Operation] = &[
-    operation("status", &[Person, Reflex, Senses, Run], &[], &[]),
-    operation("accounts", &[Person, Senses, Run], &[], &[]),
+    operation("status", &[Person, Akasha, Run], &[], &[]),
+    operation("accounts", &[Person, Akasha, Run], &[], &[]),
     operation(
         "connect",
         &[Person],
@@ -40,34 +40,43 @@ const OPERATIONS: &[Operation] = &[
     ),
     operation("rekey", &[Person], &["account"], &["keys"]),
     operation("disconnect", &[Person], &["account"], &[]),
-    operation("rules", &[Person], &[], &[]),
+    operation("policy", &[Person, Akasha], &[], &[]),
+    operation("rules", &[Person, Akasha], &[], &[]),
     operation(
         "allow",
-        &[Person],
+        &[Person, Akasha],
         &["account", "action"],
         &["to", "until", "per_day"],
     ),
-    operation("ask", &[Person], &["account", "action"], RULE),
-    operation("never", &[Person], &["account", "action"], RULE),
-    operation("drop-rule", &[Person], &["rule"], &[]),
-    operation("requests", &[Person, Run], &[], &["state", "limit"]),
-    operation("request", &[Person, Run], &["request"], &[]),
-    operation("approve", &[Person], &["request"], &[]),
-    operation("refuse", &[Person], &["request"], &[]),
-    operation("lift", &[Person], &["request"], &[]),
-    operation("record", &[Person], &[], &["request", "before", "limit"]),
-    operation("runs", &[Person, Reflex], &[], &[]),
-    operation("close-run", &[Person, Reflex], &["run"], &[]),
-    operation("open-run", &[Reflex], &[], &["task", "conversation"]),
+    operation("ask", &[Person, Akasha], &["account", "action"], RULE),
+    operation("never", &[Person, Akasha], &["account", "action"], RULE),
+    operation("drop-rule", &[Person, Akasha], &["rule"], &[]),
+    operation("requests", &[Person, Akasha, Run], &[], &["state", "limit"]),
+    operation("request", &[Person, Akasha, Run], &["request"], &[]),
+    operation("pending", &[Person, Akasha], &[], &["seen", "wait"]),
+    operation("judge", &[Akasha], &["request", "verdict", "why"], &[]),
+    operation("approve", &[Person, Akasha], &["request"], &["text"]),
+    operation("refuse", &[Person, Akasha], &["request"], &[]),
+    operation("lift", &[Person, Akasha], &["request"], &[]),
+    operation(
+        "record",
+        &[Person, Akasha],
+        &[],
+        &["request", "before", "limit"],
+    ),
+    operation("erase", &[Person, Akasha], &[], &["find", "ids"]),
+    operation("runs", &[Person, Akasha], &[], &[]),
+    operation("close-run", &[Person, Akasha], &["run"], &[]),
+    operation("open-run", &[Akasha], &[], &["task", "conversation"]),
     operation(
         "notify",
-        &[Reflex],
+        &[Akasha],
         &["notice"],
-        &["key", "task", "conversation"],
+        &["key", "task", "conversation", "count", "link"],
     ),
-    operation("arrivals", &[Reflex, Senses], &[], &["limit", "wait"]),
-    operation("confirm", &[Reflex, Senses], &["ids"], &[]),
-    operation("read", &[Senses, Run], &["account", "action"], &["input"]),
+    operation("arrivals", &[Akasha], &[], &["limit", "wait"]),
+    operation("confirm", &[Akasha], &["ids"], &[]),
+    operation("read", &[Akasha, Run], &["account", "action"], &["input"]),
     operation("self", &[Run], &[], &[]),
     operation(
         "act",
@@ -76,12 +85,15 @@ const OPERATIONS: &[Operation] = &[
         &["input", "key", "reason", "until"],
     ),
     operation("withdraw", &[Run], &["request"], &[]),
+    operation("pass-on", &[Run], &["task"], &[]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Text,
     Number,
+    /// A number for which zero has a meaning too.
+    Count,
     /// One or more texts.
     Texts,
     /// Named values; on a command line `--input name=value`.
@@ -92,7 +104,8 @@ enum Kind {
 
 fn kind(field: &str) -> Kind {
     match field {
-        "limit" | "before" | "wait" | "per_day" | "rule" => Kind::Number,
+        "limit" | "before" | "per_day" | "rule" => Kind::Number,
+        "seen" | "wait" | "count" => Kind::Count,
         "to" | "ids" => Kind::Texts,
         "input" | "keys" => Kind::Object,
         "request" => Kind::Request,
@@ -158,7 +171,7 @@ impl Asked {
             .unwrap_or_else(|| Map::new().into())
     }
 
-    /// The request named, and the round of its question when given.
+    /// The request named, and its version when given.
     pub fn request(&self) -> Result<(i64, Option<u32>)> {
         let wrong = || GateError::malformed("request must be a number such as 12, or 12@1");
         let text = match self.fields.get("request") {
@@ -206,6 +219,7 @@ pub(crate) fn check(entrance: &Entrance, request: &Value) -> Result<Asked> {
                 value.as_u64().is_some_and(|number| number > 0),
                 "a number above zero",
             ),
+            Kind::Count => (value.is_u64(), "a whole number"),
             Kind::Texts => (value.as_array().is_some_and(of_texts), "a list of strings"),
             Kind::Object => (value.is_object(), "an object"),
             Kind::Request => (value.is_u64() || value.is_string(), "a number or its ref"),
@@ -308,7 +322,7 @@ fn put(request: &mut Map<String, Value>, field: &str, value: &str) -> Result<()>
                 .insert(name.into(), value.into());
             return before.map_or(Ok(()), |_| Err(twice()));
         }
-        Kind::Number => value
+        Kind::Number | Kind::Count => value
             .parse::<u64>()
             .map_err(|_| GateError::malformed(format!("{field} must be a number")))?
             .into(),

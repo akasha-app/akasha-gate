@@ -213,7 +213,7 @@ impl Gate {
         let service = connector.open(name, &signed_in.profile, keys.clone())?;
         let caught_up = match service.person() {
             // What the person says from here on is for the secretary.
-            Some(person) => Some(person.tell(GREETING, None, &random()).await?),
+            Some(person) => Some(person.tell(&GREETING.into(), None, &random()).await?),
             None => None,
         };
         let now = self.now();
@@ -292,7 +292,8 @@ impl Gate {
         {
             // The last chance to say so; a service that does not answer must
             // not keep the person from removing it.
-            let telling = person.tell(&text, None, &account.connection);
+            let note = text.as_str().into();
+            let telling = person.tell(&note, None, &account.connection);
             told = matches!(
                 tokio::time::timeout(Duration::from_secs(10), telling).await,
                 Ok(Ok(_))
@@ -303,7 +304,10 @@ impl Gate {
             session.remove_account(&account)?;
             for mut request in session.open_requests()? {
                 if request.connection == account.connection
-                    && matches!(request.state, State::Waiting | State::Approved)
+                    && matches!(
+                        request.state,
+                        State::Judging | State::Waiting | State::Approved
+                    )
                 {
                     self.change(
                         session,

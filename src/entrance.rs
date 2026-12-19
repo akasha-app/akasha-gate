@@ -27,8 +27,8 @@ const CALLERS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Person,
-    Reflex,
-    Senses,
+    /// The program that starts the runs and speaks with the person.
+    Akasha,
     Run,
 }
 
@@ -36,8 +36,7 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entrance {
     Person,
-    Reflex,
-    Senses,
+    Akasha,
     /// The run of this name.
     Run(String),
 }
@@ -46,8 +45,7 @@ impl Entrance {
     pub fn role(&self) -> Role {
         match self {
             Self::Person => Role::Person,
-            Self::Reflex => Role::Reflex,
-            Self::Senses => Role::Senses,
+            Self::Akasha => Role::Akasha,
             Self::Run(_) => Role::Run,
         }
     }
@@ -56,8 +54,7 @@ impl Entrance {
     pub fn name(&self) -> String {
         match self {
             Self::Person => "person".into(),
-            Self::Reflex => "reflex".into(),
-            Self::Senses => "senses".into(),
+            Self::Akasha => "akasha".into(),
             Self::Run(id) => format!("run:{id}"),
         }
     }
@@ -65,7 +62,7 @@ impl Entrance {
 
 /// The socket of a role below Gate's directory.
 pub fn socket(dir: &Path, role: &str) -> Option<PathBuf> {
-    ["person", "reflex", "senses"]
+    ["person", "akasha"]
         .contains(&role)
         .then(|| dir.join("entrances").join(format!("{role}.sock")))
 }
@@ -120,7 +117,7 @@ impl Doors {
             }
         }
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        for entrance in [Entrance::Person, Entrance::Reflex, Entrance::Senses] {
+        for entrance in [Entrance::Person, Entrance::Akasha] {
             let path = self.dir.join(format!("{}.sock", entrance.name()));
             open.roles.push(serve(gate, entrance, &path)?);
         }

@@ -65,7 +65,7 @@ impl Workspace {
             clock: 1_797_671_857_000_000,
             granted: Some(
                 "channels:history,channels:read,chat:write,groups:history,groups:read,\
-                 im:history,im:write,users:read",
+                 im:history,im:write,reactions:write,users:read",
             ),
             ..Room::default()
         };
@@ -174,41 +174,25 @@ impl Workspace {
                 "ts": edited, "event_ts": edited, "message": message, "previous_message": before })
     }
 
+    /// Removes a message as its writer would. Returns the event.
+    pub fn delete(&self, channel: &str, time: &str) -> Value {
+        let mut room = self.room.lock().unwrap();
+        let before = room.find(channel, time).unwrap();
+        let messages = room.messages.get_mut(channel).unwrap();
+        messages.retain(|one| one["ts"] != time);
+        let now = room.next_time();
+        json!({ "type": "message", "subtype": "message_deleted", "channel": channel,
+                "ts": now, "event_ts": now, "deleted_ts": time, "previous_message": before })
+    }
+
+    /// Which reactions the app has at a message.
+    pub fn reactions(&self, channel: &str, time: &str) -> Vec<String> {
+        let message = self.room.lock().unwrap().find(channel, time).unwrap();
+        serde_json::from_value(message["reactions"].clone()).unwrap_or_default()
+    }
+
     pub fn send_event(&self, event: Value) {
         self.room.lock().unwrap().event(event);
-    }
-
-    pub fn press(&self, at: &str, yes: bool) -> bool {
-        self.press_as(PERSON, DIRECT, at, yes)
-    }
-
-    /// Presses a button as Slack reports it. False when there is none.
-    pub fn press_as(&self, user: &str, channel: &str, at: &str, yes: bool) -> bool {
-        let message = self.room.lock().unwrap().find(DIRECT, at);
-        let Some(button) = message.and_then(|message| button(&message, yes)) else {
-            return false;
-        };
-        self.press_button(user, channel, at, &button);
-        true
-    }
-
-    /// A press on a button that may have been taken away in the meantime.
-    pub fn press_button(&self, user: &str, channel: &str, at: &str, button: &Value) {
-        let mut room = self.room.lock().unwrap();
-        let payload = json!({
-            "type": "block_actions", "team": { "id": "T1" }, "user": { "id": user },
-            "channel": { "id": channel }, "container": { "message_ts": at },
-            "actions": [{ "action_id": button["action_id"], "value": button["value"] }],
-        });
-        room.envelope("interactive", payload);
-    }
-
-    /// The messages that still have a button to agree.
-    pub fn questions(&self) -> Vec<Value> {
-        self.messages(DIRECT)
-            .into_iter()
-            .filter(|message| button(message, true).is_some())
-            .collect()
     }
 
     pub fn unconfirmed(&self) -> usize {
@@ -231,19 +215,6 @@ impl Workspace {
 
 pub fn typed(user: &str, text: &str) -> Value {
     json!({ "user": user, "text": text, "client_msg_id": format!("c-{text}"), "team": "T1" })
-}
-
-pub fn button(message: &Value, yes: bool) -> Option<Value> {
-    let action = if yes {
-        "akasha_gate_yes"
-    } else {
-        "akasha_gate_no"
-    };
-    message["blocks"]
-        .as_array()?
-        .iter()
-        .flat_map(|block| block["elements"].as_array().cloned().unwrap_or_default())
-        .find(|element| element["action_id"] == action)
 }
 
 impl Room {
@@ -400,6 +371,40 @@ impl Room {
                 message["blocks"] = new["blocks"].clone();
                 Ok(json!({ "ts": time }))
             }
+            "chat.delete" => {
+                let time = need("ts")?;
+                let all = self.messages.get_mut(&channel()?);
+                let all = all.ok_or("channel_not_found")?;
+                let before = all.len();
+                all.retain(|one| one["ts"] != time);
+                match all.len() < before {
+                    true => Ok(json!({ "ts": time })),
+                    false => Err("message_not_found".into()),
+                }
+            }
+            "reactions.add" | "reactions.remove" => {
+                let time = need("timestamp")?;
+                let name: Value = need("name")?.into();
+                let message = self
+                    .messages
+                    .get_mut(&channel()?)
+                    .and_then(|all| all.iter_mut().find(|one| one["ts"] == time))
+                    .ok_or("message_not_found")?;
+                if message["reactions"].is_null() {
+                    message["reactions"] = json!([]);
+                }
+                let there = message["reactions"].as_array_mut().unwrap();
+                let at = there.iter().position(|one| *one == name);
+                match (method == "reactions.add", at) {
+                    (true, Some(_)) => return Err("already_reacted".into()),
+                    (true, None) => there.push(name),
+                    (false, Some(at)) => {
+                        there.remove(at);
+                    }
+                    (false, None) => return Err("no_reaction".into()),
+                }
+                Ok(json!({}))
+            }
             _ => Err("unknown_method".into()),
         }
     }
@@ -418,7 +423,7 @@ impl Room {
                     && match block["type"].as_str() {
                         Some("header") => (1..=150).contains(&length(&block["text"]["text"])),
                         Some("section") => (1..=3000).contains(&length(&block["text"]["text"])),
-                        Some("rich_text" | "actions" | "context" | "divider") => true,
+                        Some("rich_text") => true,
                         _ => false,
                     }
             });

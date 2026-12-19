@@ -13,12 +13,11 @@ runs as. The socket a request comes through decides what it may do.
 | Entrance | For |
 | --- | --- |
 | `person` | The person's own command |
-| `reflex` | The program that starts runs |
-| `senses` | The program that watches for news |
+| `akasha` | Akasha, which starts runs, has requests judged and hands over the person's answers |
 | a run's own | One run of the assistant |
 
 The command uses the socket `AKASHA_GATE_SOCKET` names, and the person's
-without it. `--as person`, `--as reflex` and `--as senses` choose one.
+without it. `--as person` and `--as akasha` choose one.
 
 `open-run` answers with the run's `socket` and its `directory`. Give the run
 the former in `AKASHA_GATE_SOCKET`, and let its confinement reach the
@@ -42,33 +41,38 @@ akasha-gate install skills <dir>
 | Operation | Entrances | Arguments | Options |
 | --- | --- | --- | --- |
 | `status` | all | | |
-| `accounts` | person, senses, run | | |
+| `accounts` | all | | |
 | `connect` | person | `account` | `kind`, `person` |
 | `rekey`, `disconnect` | person | `account` | |
-| `rules` | person | | |
-| `allow` | person | `account`, `action` | `to`, `per-day`, `until` |
-| `ask`, `never` | person | `account`, `action` | `to`, `until` |
-| `drop-rule` | person | `rule` | |
-| `requests` | person, run | | `state`, `limit` |
-| `request` | person, run | `request` | |
-| `approve`, `refuse`, `lift` | person | `request` | |
-| `record` | person | | `request`, `before`, `limit` |
-| `runs` | person, reflex | | |
-| `open-run` | reflex | | `task` or `conversation` |
-| `close-run` | person, reflex | `run` | |
-| `notify` | reflex | `notice` | `key`, `task`, `conversation` |
-| `arrivals` | reflex, senses | | `limit`, `wait` |
-| `confirm` | reflex, senses | `ids` | |
-| `read` | senses, run | `account`, `action` | `input` |
+| `rules`, `policy` | person, akasha | | |
+| `allow` | person, akasha | `account`, `action` | `to`, `per-day`, `until` |
+| `ask`, `never` | person, akasha | `account`, `action` | `to`, `until` |
+| `drop-rule` | person, akasha | `rule` | |
+| `requests` | all | | `state`, `limit` |
+| `request` | all | `request` | |
+| `pending` | person, akasha | | `seen`, `wait` |
+| `judge` | akasha | `request`, `verdict`, `why` | |
+| `approve` | person, akasha | `request` | `text` |
+| `refuse`, `lift` | person, akasha | `request` | |
+| `record` | person, akasha | | `request`, `before`, `limit` |
+| `erase` | person, akasha | | `find` or `ids` |
+| `runs` | person, akasha | | |
+| `open-run` | akasha | | `task` or `conversation` |
+| `close-run` | person, akasha | `run` | |
+| `notify` | akasha | `notice` | `key`, `task`, `conversation`, `count`, `link` |
+| `arrivals` | akasha | | `limit`, `wait` |
+| `confirm` | akasha | `ids` | |
+| `read` | akasha, run | `account`, `action` | `input` |
 | `self` | run | | |
 | `act` | run | `account`, `action` | `input`, `key`, `reason`, `until` |
 | `withdraw` | run | `request` | |
+| `pass-on` | run | `task` | |
 
 With `-` in place of the arguments, the request is one JSON object on stdin.
 Its fields are the arguments and options above, spelled with `_` for `-`.
 On the socket the operation is the field `op`. `to` and `ids` are lists,
-`input` is an object, `limit`, `before`, `wait`, `per_day` and `rule` are
-numbers, and the others are strings. On the command line `--to` can be
+`input` is an object, `limit`, `before`, `wait`, `seen`, `count`, `per_day` and
+`rule` are numbers, and the others are strings. On the command line `--to` can be
 repeated, and `--input name=value` once for each field. A field the operation
 does not know is refused.
 
@@ -77,25 +81,36 @@ the object `keys`, for Slack `bot` and `app`.
 
 `act` needs a `key`; see [requests and consent](requests.md). Its `until` is
 when the request loses its point, as a time with an offset or as `+30m`,
-`+2h` or `+3d`. It shortens how long a question waits and never prolongs it.
+`+2h` or `+3d`. It shortens how long a request waits and never prolongs it.
 
-A request is named by its number, such as `12`. `approve` needs the version
-that was read too, `12@1`.
+A request is named by its number, such as `12`. `approve` and `judge` need the
+version that was read too, `12@1`. The `verdict` is `pass` or `ask`, and only a
+request in the state `judging` takes one. `approve` with `text` sends that text
+in place of the one that was asked for, where the request is `editable`.
 
-`notify` takes `delayed`, `stopped`, `stuck` or `paused`, and the same `key`
-says it only once. `arrivals` with `wait` answers as soon as something
-arrives, or after so many seconds, at most 300.
+`pass-on` takes the bare number of a task. It fails with `no_words` when the run
+rests on nothing the person said.
 
-`--text` with any operation prints the answer for a person.
+`notify` takes `delayed`, `stopped`, `stuck` or `paused`, with a `key`; the same
+`key` says it only once. It also takes `waiting`, with a `count` and the `link`
+to show with it, and `thinking`, with the `conversation`.
+
+`arrivals` with `wait` answers as soon as something arrives, or after so many
+seconds, at most 300. `pending` with `seen` does the same: it answers at once
+when its `revision` is not the one given, and otherwise when something changes.
+
+`--text` with any operation prints the answer for a person. The text for
+`approve` is therefore written `--text="..."`, or sent as JSON.
 
 ## Answers
 
 | Operation | Answer |
 | --- | --- |
 | `act`, `withdraw` | `request`, and `repeat`, true when the request was there already |
-| `approve`, `refuse` | `request` |
+| `approve`, `refuse`, `judge` | `request` |
+| `pending` | `revision`, `judge` with the requests in the state `judging`, and `waiting` with those that wait for the person. Each has, besides the fields below, `shows`, its whole text as it will be sent, and `words`, a list of `at` and `text` |
 | `requests` | `requests`, the newest first, and `more` |
-| `request` | `request`, its `content` while it is kept, and its `record` |
+| `request` | `request`, its `content` while it is kept, its `record` and, except for a run, its `words` |
 | `read` | `account`, `action` and the `result` |
 | `arrivals` | `arrivals` as in [talking and listening](conversation.md), and `more` |
 | `confirm` | `confirmed` and `unknown`, the ids that were not waiting |
@@ -104,10 +119,14 @@ arrives, or after so many seconds, at most 300.
 | `accounts` | `accounts`, each with `name`, `kind`, `listening` and `actions` |
 | `record` | `record`, the newest last, and `more` |
 | `rules` | `rules`, each with its `number` and the `rule` in words, and the `file` |
+| `policy` | `policy`, the text of the file, empty when there is none |
+| `pass-on` | `task`, and `words`, how many messages it rests on now |
+| `notify` | `notice`, and `repeat`, true when nothing new is said |
+| `erase` | With `find`, `items`, each with an `id` and, where the text is still needed, `under_way`. With `ids`, the ids `erased` and the ones `unknown` |
 
 | Field of a request | Value |
 | --- | --- |
-| `id`, `ref` | Its number, and the number with the version of the question |
+| `id`, `ref` | Its number, and the number with its version |
 | `state`, `why` | Where it stands, and a code that says why, or null |
 | `subject` | The work it belongs to, `task:…` or `conversation:…` |
 | `account`, `action`, `summary` | What was asked for |
@@ -116,7 +135,9 @@ arrives, or after so many seconds, at most 300.
 | `class` | `read`, `private`, `final` or `reaching` |
 | `notifies` | Whom it notifies |
 | `reason` | The assistant's, or null |
-| `decided`, `decided_at` | By what it was decided, and when. `by` is `class`, `rule`, `person` or `earlier_answer` |
+| `decided`, `decided_at` | By what it was decided, and when. `by` is `class`, `rule`, `model`, `person` or `earlier_answer`. With `model` comes `why`, though not for a run, with `person` the `answer`, `via`, which is `desk` or `command`, and `changed` |
+| `judged` | The model's `verdict` and `why`, or null; not for a run |
+| `editable` | Whether the person can agree with another text; not for a run |
 | `reference` | `id` and `link` of the result, or null |
 | `earlier` | The number of the same request made before, when that one may have been done |
 | `created`, `updated`, `expires` | Times |
@@ -136,12 +157,14 @@ the command; its `state` says so.
 | `unknown_account`, `unknown_action`, `unknown_target` | Nothing has this name |
 | `unknown_request`, `unknown_run`, `unknown_rule` | Nothing has this number or id |
 | `key_reused` | The key was used for a different request |
-| `too_many_waiting` | No more questions can wait, or none of this work |
+| `too_many_waiting` | No more requests can wait for a decision, or none of this work |
 | `too_often` | This work asked or read too much within the hour |
 | `forbidden` | A rule forbids this reading |
 | `rules_unusable` | The person has to mend the rules first |
-| `not_waiting` | The request has no open question, or no refusal to lift |
-| `stale_version` | The question changed since the version named |
+| `not_waiting` | The request waits for no decision of this kind, or there is no refusal to lift |
+| `stale_version` | The request changed since the version named |
+| `no_words` | The run rests on nothing the person said |
+| `under_way` | The text to erase is still needed, and nothing was erased |
 | `run_ended` | The run was closed |
 | `service_refused` | The service refused; its own code is in the message |
 | `missing_permission` | The app to connect lacks permissions, which the message names |
@@ -152,7 +175,7 @@ the command; its `state` says so.
 | `not_running`, `already_running` | No Gate runs, or one does already |
 | `skill_conflict` | The installed skill was edited |
 | `invalid_configuration` | The directory or `settings.toml` cannot be used |
-| `unsupported_data` | A newer version wrote the data |
+| `unsupported_data` | Another version wrote the data |
 | `storage_error`, `io_error` | The database or the file system failed |
 
 ## Where things live

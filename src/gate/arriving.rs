@@ -1,14 +1,13 @@
 //! What arrives: kept first, then offered until its reader has it.
 
-use super::Gate;
 use super::limits::Matched;
-use super::random;
-use crate::entrance::Entrance;
+use super::{Gate, random, run_words};
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
-use crate::rules::Verdict;
-use crate::service::{Arrival, Ear, Press, Whose};
-use crate::store::{Account, Queue, Queued};
+use crate::request::State;
+use crate::rules::{Pinned, Verdict};
+use crate::service::{Arrival, Ear, What, Whose};
+use crate::store::{Account, Queued, Session, Words};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -17,6 +16,11 @@ use std::time::Duration;
 
 const DOUBT: &str = "I cannot tell whether you wrote this yourself or a program did it in your \
     name, so I do not treat it as your words. Nothing was started.";
+
+/// The same for a message in a channel. Others read along there, so this is
+/// said in the direct conversation.
+const DOUBT_ELSEWHERE: &str = "A message in a channel names me and looks like yours. I cannot tell \
+    whether a program wrote it in your name, so I do not treat it as your words.";
 
 const MISSED: &str = "I was away and could not read what you wrote to me in that time. \
     If I do not answer something, please write it again.";
@@ -53,7 +57,7 @@ impl Hearing {
     }
 
     /// The account, as long as it is still the one this connection is for.
-    fn current(&self, session: &crate::store::Session) -> Result<Account> {
+    fn current(&self, session: &Session) -> Result<Account> {
         let account = session.account(&self.account)?;
         match account.connection == self.connection {
             true => Ok(account),
@@ -70,11 +74,60 @@ impl Hearing {
     }
 }
 
+impl Hearing {
+    /// Keeps what the person says for the runs of its conversation, and follows
+    /// what became of it.
+    fn keep_words(
+        &self,
+        gate: &Gate,
+        session: &Session,
+        arrival: &Arrival,
+        target: Option<&str>,
+        never: bool,
+        now: Timestamp,
+    ) -> Result<()> {
+        let conversation = arrival.conversation.to_string();
+        let source = format!("{}:{}", self.account, arrival.message);
+        let text = arrival.body["text"]
+            .as_str()
+            .filter(|text| !text.is_empty() && !never)
+            .filter(|_| arrival.whose == Whose::Person && arrival.what != What::Delete);
+        let mut known = Vec::new();
+        if arrival.what != What::New {
+            known = session.change_words(&source, text)?;
+            gate.reconsider(session, &known)?;
+        }
+        let subject = format!("conversation:{conversation}");
+        if let Some(text) = text
+            && !known.contains(&subject)
+        {
+            let at = arrival.body["at"].as_str().and_then(|at| at.parse().ok());
+            let words = Words {
+                source,
+                target: target.map(Into::into),
+                at: at.unwrap_or(now),
+                text: text.into(),
+            };
+            session.add_words(&subject, &words, now)?;
+            // A run at work may be about to do what they just took back.
+            for run in session.open_runs()? {
+                if run.subject == subject {
+                    session.add_words(&run_words(&run.id), &words, now)?;
+                }
+            }
+        }
+        if arrival.what == What::New && !never && arrival.body["own"].is_null() {
+            session.set_latest(&conversation, &arrival.message, now)?;
+        }
+        Ok(())
+    }
+}
+
 impl Ear for Hearing {
     fn arrived(&self, arrivals: Vec<Arrival>) -> Result<()> {
         let gate = self.gate()?;
         let now = gate.now();
-        // Where the rules are not at hand they are applied when Senses asks.
+        // Where the rules are not at hand they are applied when Akasha asks.
         let rules = gate.rules_at_hand();
         let most = gate.0.preferences.arrivals as usize;
         gate.0.store.write(|session| {
@@ -86,43 +139,48 @@ impl Ear for Hearing {
                     continue;
                 }
                 // The message came in this very batch, with its latest words.
-                if arrival.edits.is_some_and(|message| new.contains(&message)) {
+                if arrival.what == What::Edit && new.contains(&arrival.message) {
                     continue;
                 }
-                new.insert(arrival.id);
-                let target = arrival.target.as_ref().map(|target| target.id.clone());
+                new.insert(arrival.id.clone());
+                // What the person says to the secretary is kept from it by no
+                // rule.
+                let free = arrival.direct && arrival.whose == Whose::Person;
+                let never = match &rules {
+                    Some(rules) if !free => {
+                        let matched = Matched {
+                            connection: &self.connection,
+                            account: &self.account,
+                            action: READING,
+                            target: &arrival.target.id,
+                        };
+                        let rule = gate.judge(session, rules, &matched, now)?;
+                        rule.is_some_and(|rule| rule.decision == Verdict::Never)
+                    }
+                    _ => false,
+                };
+                let target = (!free).then(|| arrival.target.id.clone());
+                self.keep_words(&gate, session, &arrival, target.as_deref(), never, now)?;
+                if never {
+                    continue;
+                }
+                if arrival.whose == Whose::Doubtful {
+                    let (text, thread) = match arrival.direct {
+                        true => (DOUBT, Some(arrival.conversation.thread.as_str())),
+                        false => (DOUBT_ELSEWHERE, None),
+                    };
+                    session.notify(None, text, thread, &random())?;
+                    session.record(now, "words_doubted", None, &json!({ "arrival": id }))?;
+                }
                 let mut body = arrival.body;
-                let mut queue = Queue::Senses;
-                match arrival.whose {
-                    Whose::Person => {
-                        queue = Queue::Reflex;
-                        if let Some(thread) = body["thread"].as_str()
-                            && let Some(request) = session.asked_in(&self.account, thread)?
-                        {
-                            body["about"] = json!({
-                                "request": request.id, "subject": request.subject,
-                            });
-                        }
-                    }
-                    Whose::Doubtful => {
-                        let thread = body["thread"].as_str();
-                        session.notify(None, DOUBT, thread, &random())?;
-                        session.record(now, "words_doubted", None, &json!({ "arrival": id }))?;
-                    }
-                    Whose::Other => {
-                        if let (Some(rules), Some(target)) = (&rules, &target) {
-                            let matched = Matched {
-                                connection: &self.connection,
-                                account: &self.account,
-                                action: READING,
-                                target,
-                            };
-                            let rule = gate.judge(session, rules, &matched, now)?;
-                            if rule.is_some_and(|rule| rule.decision == Verdict::Never) {
-                                continue;
-                            }
-                        }
-                    }
+                body["conversation"] = arrival.conversation.to_string().into();
+                body["direct"] = arrival.direct.into();
+                body["person"] = (arrival.whose == Whose::Person).into();
+                if arrival.whose == Whose::Doubtful {
+                    body["doubtful"] = true.into();
+                }
+                if let Some(below) = arrival.below {
+                    body["below"] = below.into();
                 }
                 let queued = Queued {
                     id,
@@ -131,7 +189,7 @@ impl Ear for Hearing {
                     target,
                     body,
                 };
-                session.queue(queue, &queued, queue == Queue::Senses)?;
+                session.queue(&queued, arrival.whose != Whose::Person)?;
             }
             for (account, mut from, to) in session.drop_arrivals(most)? {
                 // One gap that grows, or the gaps would pile up instead. It
@@ -142,11 +200,7 @@ impl Ear for Hearing {
                 if let Some(before) = before {
                     from = from.min(before);
                 }
-                session.queue(
-                    Queue::Senses,
-                    &gap(&account, "dropped", from, to, now),
-                    false,
-                )?;
+                session.queue(&gap(&account, "dropped", from, to, now), false)?;
                 if !begins {
                     continue;
                 }
@@ -164,14 +218,6 @@ impl Ear for Hearing {
         Ok(())
     }
 
-    fn pressed(&self, press: &Press) -> Result<()> {
-        let gate = self.gate()?;
-        gate.0
-            .store
-            .read(|session| self.current(session).map(|_| ()))?;
-        gate.press(&self.account, press)
-    }
-
     fn connected(&self) -> Result<Option<String>> {
         let gate = self.gate()?;
         let now = gate.now();
@@ -179,7 +225,7 @@ impl Ear for Hearing {
             let mut account = self.current(session)?;
             if let Some(from) = account.heard {
                 let gap = gap(&self.account, "away", from, now, now);
-                session.queue(Queue::Senses, &gap, false)?;
+                session.queue(&gap, false)?;
             }
             account.heard = Some(now);
             session.save_account(&account)?;
@@ -254,7 +300,7 @@ fn gap(account: &str, why: &str, from: Timestamp, to: Timestamp, now: Timestamp)
         at: now,
         account: Some(account.into()),
         target: None,
-        body: json!({ "kind": "gap", "why": why, "from": from, "to": to }),
+        body: json!({ "kind": "gap", "at": to, "why": why, "from": from, "to": to }),
     }
 }
 
@@ -278,54 +324,34 @@ impl Gate {
         Ok(())
     }
 
-    /// Offers a reader what it has not confirmed, oldest first.
-    pub(super) async fn hand_over(&self, entrance: &Entrance, asked: &Asked) -> Result<Value> {
-        let queue = queue_of(entrance)?;
+    /// Offers what nobody has confirmed, oldest first.
+    pub(super) async fn hand_over(&self, asked: &Asked) -> Result<Value> {
         let limit = usize::try_from(asked.number("limit").unwrap_or(50)).unwrap_or(usize::MAX);
         let wait = Duration::from_secs(asked.number("wait").unwrap_or(0).min(300));
         let until = tokio::time::Instant::now() + wait;
         let mut news = self.0.arrived.subscribe();
         loop {
             news.mark_unchanged();
-            let rules = match queue {
-                // A rule written after something arrived holds for it too.
-                Queue::Senses => Some(self.rules().await?),
-                Queue::Reflex => None,
-            };
+            // A rule written after something arrived holds for it too. While
+            // the rules cannot be used, what they decide about stays here and
+            // the rest, the person's own words above all, is handed over.
+            let rules = self.usable_rules().await?;
             let now = self.now();
             let (arrivals, more) = self.0.store.write(|session| {
-                loop {
-                    let (arrivals, more) = session.arrivals(queue, limit)?;
-                    let mut dropped = false;
-                    for arrival in &arrivals {
-                        let (Some(rules), Some(account), Some(target)) =
-                            (&rules, &arrival.account, &arrival.target)
-                        else {
-                            continue;
-                        };
-                        let Ok(connection) = session.account(account) else {
-                            continue;
-                        };
-                        let matched = Matched {
-                            connection: &connection.connection,
-                            account,
-                            action: READING,
-                            target,
-                        };
-                        let rule = self.judge(session, rules, &matched, now)?;
-                        if rule.is_some_and(|rule| rule.decision == Verdict::Never) {
-                            session.confirm(queue, &arrival.id)?;
-                            dropped = true;
-                        }
-                    }
-                    if !dropped {
-                        let offered = arrivals
-                            .into_iter()
-                            .map(|arrival| offer(session, arrival))
-                            .collect::<Result<Vec<_>>>()?;
-                        return Ok((offered, more));
-                    }
+                if let Some(rules) = &rules {
+                    self.drop_forbidden(session, rules, limit, now)?;
+                    self.forget_forbidden(session, rules, now)?;
                 }
+                let sending = session
+                    .open_requests()?
+                    .iter()
+                    .any(|request| request.state == State::Sending);
+                let (arrivals, more) = session.arrivals(rules.is_some(), limit)?;
+                let mut offered = Vec::new();
+                for arrival in arrivals {
+                    offered.extend(offer(session, arrival, sending)?);
+                }
+                Ok((offered, more))
             })?;
             let waited = tokio::time::Instant::now() >= until;
             if !arrivals.is_empty() || waited {
@@ -335,14 +361,81 @@ impl Gate {
         }
     }
 
-    pub(super) fn confirm(&self, entrance: &Entrance, asked: &Asked) -> Result<Value> {
-        let queue = queue_of(entrance)?;
+    /// Takes out what a rule forbids to hand over, until the next `limit`
+    /// arrivals hold nothing of it.
+    fn drop_forbidden(
+        &self,
+        session: &Session,
+        rules: &[Pinned],
+        limit: usize,
+        now: Timestamp,
+    ) -> Result<()> {
+        loop {
+            let mut dropped = false;
+            for arrival in session.arrivals(true, limit)?.0 {
+                let (Some(account), Some(target)) = (&arrival.account, &arrival.target) else {
+                    continue;
+                };
+                if self.is_kept_from_akasha(session, rules, account, target, now)? {
+                    session.confirm(&arrival.id)?;
+                    dropped = true;
+                }
+            }
+            if !dropped {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Forgets what the person said where a rule now forbids to read. It was
+    /// kept before the rule, or while the rules were not at hand.
+    pub(super) fn forget_forbidden(
+        &self,
+        session: &Session,
+        rules: &[Pinned],
+        now: Timestamp,
+    ) -> Result<()> {
+        for words in session.all_words()? {
+            let (Some((account, _)), Some(target)) = (words.source.split_once(':'), &words.target)
+            else {
+                continue;
+            };
+            if self.is_kept_from_akasha(session, rules, account, target, now)? {
+                let subjects = session.change_words(&words.source, None)?;
+                self.reconsider(session, &subjects)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_kept_from_akasha(
+        &self,
+        session: &Session,
+        rules: &[Pinned],
+        account: &str,
+        target: &str,
+        now: Timestamp,
+    ) -> Result<bool> {
+        let Ok(connection) = session.account(account) else {
+            return Ok(false);
+        };
+        let matched = Matched {
+            connection: &connection.connection,
+            account,
+            action: READING,
+            target,
+        };
+        let rule = self.judge(session, rules, &matched, now)?;
+        Ok(rule.is_some_and(|rule| rule.decision == Verdict::Never))
+    }
+
+    pub(super) fn confirm(&self, asked: &Asked) -> Result<Value> {
         let ids = asked.texts("ids");
         self.0.store.write(|session| {
             let mut confirmed = Vec::new();
             let mut unknown = Vec::new();
             for id in ids {
-                match session.confirm(queue, &id)? {
+                match session.confirm(&id)? {
                     true => confirmed.push(id),
                     false => unknown.push(id),
                 }
@@ -352,28 +445,38 @@ impl Gate {
     }
 }
 
-fn queue_of(entrance: &Entrance) -> Result<Queue> {
-    match entrance {
-        Entrance::Reflex => Ok(Queue::Reflex),
-        Entrance::Senses => Ok(Queue::Senses),
-        _ => Err(GateError::NotAllowed),
-    }
-}
-
-fn offer(session: &crate::store::Session, arrival: Queued) -> Result<Value> {
+/// An arrival as its reader gets it. Nothing for now, when Gate may itself be
+/// sending it at this moment: without the request it came from, it would look
+/// like somebody else's.
+fn offer(session: &Session, arrival: Queued, sending: bool) -> Result<Option<Value>> {
     let mut body = arrival.body;
+    let account = arrival.account;
+    let connection = match &account {
+        Some(account) => session.account(account).ok().map(|one| one.connection),
+        None => None,
+    };
+    let request_of = |reference: &Value| match (&connection, reference.as_str()) {
+        (Some(connection), Some(reference)) => session.request_of(connection, reference),
+        _ => Ok(None),
+    };
     // Which request an own message belongs to is known only once the service
     // confirmed it, which may be after the message came back as an event.
-    if let (Some(reference), Some(account)) = (body["own"].as_str(), &arrival.account)
-        && let Ok(account) = session.account(account)
-    {
-        let request = session.request_of(&account.connection, reference)?;
-        body["own"] = json!({ "request": request });
+    if let Some(reference) = body.get("own").cloned() {
+        let request = request_of(&reference)?;
+        if request.is_none() && sending {
+            return Ok(None);
+        }
+        body["own"] = json!(request);
+    }
+    let below = body.as_object_mut().and_then(|body| body.remove("below"));
+    if let Some(request) = request_of(&below.unwrap_or_default())? {
+        let request = session.request(request)?;
+        body["about"] = json!({ "request": request.id, "subject": request.subject });
     }
     body["id"] = arrival.id.into();
     body["arrived"] = arrival.at.to_string().into();
-    if let Some(account) = arrival.account {
+    if let Some(account) = account {
         body["account"] = account.into();
     }
-    Ok(body)
+    Ok(Some(body))
 }

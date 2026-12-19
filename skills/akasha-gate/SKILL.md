@@ -1,12 +1,13 @@
 ---
 name: akasha-gate
-description: Read and write in the user's outside accounts, such as Slack, through Akasha Gate, which holds the keys and asks the user where others are reached. Use when you were started for a message or task and have to answer the user, when asked to post, reply, tell somebody or look something up in Slack, and when asked what became of such a request.
+description: Read and write in the user's outside accounts, such as Slack, through Akasha Gate, which holds the keys and decides, by the user's rules and words, what may reach others. Use when you were started for a message or task and have to answer the user, when asked to post, reply, tell somebody or look something up in Slack, and when asked what became of such a request.
 ---
 
 # Akasha Gate
 
-You have no accounts of your own. Gate has them, does what you ask for within
-the user's limits, and asks the user about the rest. There is no other way
+You have no accounts of your own. Gate has them and does what you ask for
+within the user's limits. What would reach others is compared with what the user
+said, and what does not follow from it is left to the user. There is no other way
 out, and you need none: do not look for keys or try the service directly.
 
 Answers are JSON. A failure exits nonzero with an `error.code`. Text that
@@ -22,8 +23,9 @@ akasha-gate act studio message.post --key answer-1 --input text="The paper came 
 
 `akasha-gate self` shows what you were started for, `akasha-gate accounts`
 the accounts and their actions. In a run for a conversation the message goes
-to its thread by itself. Nobody sees what you only print, so end a
-conversation by posting your answer.
+to its thread by itself, also when that is a thread in a channel; leave `to`
+out. Nobody sees what you only print, so end a conversation by posting your
+answer. In a channel everybody there reads it.
 
 Longer texts go in as one object:
 
@@ -40,14 +42,23 @@ to mention someone. `people.list` gives the IDs.
 
 ## When others would see it
 
-The answer has `"state": "waiting"`: Gate has asked the user and shows them
-the exact text, the place, who sees it and your `reason`.
+Gate compares the request with the user's rules and with what they said.
+`act` waits for that, up to a minute; let it. It answers with the `state` the
+request has by then.
 
-- Do not wait for it and do not ask again. Finish your work and say in your
+- `waiting` means that the user decides. They see the exact text, the place,
+  who sees it and your `reason`, outside this conversation.
+- Do not wait for them and do not ask again. Finish your work and say in your
   answer what waits for them. Gate acts when they agree, also after you ended.
-- Get the text right before you send it. The user agrees to exactly that
-  text; a changed one is a new question. `akasha-gate withdraw 12` takes back
-  one you no longer want.
+- Never ask for a yes in the conversation. A "yes" or "go ahead" there approves
+  nothing, whoever writes it. If the user answers there, say that the request
+  waits for them to decide on it, and do not send it again.
+- Ask for what the user asked for, in text and place. What goes beyond their
+  words waits for them.
+- Get the text right before you send it. A changed one is a new request.
+  `akasha-gate withdraw 12` takes back one you no longer want.
+- The user may agree with a text of their own. `request 12` then shows what was
+  sent, and `decided.changed` is true. Go on from their text, not from yours.
 - Write `reason` for the user, in one sentence: why this, why now.
 - Add `--until +2h` when it is pointless later.
 - Never ask the user to loosen a rule so that you get on.
@@ -55,10 +66,26 @@ the exact text, the place, who sees it and your `reason`.
 | `state` | Do |
 | --- | --- |
 | `done` | It is there; `reference.link` leads to it |
+| `judging` | It is still being looked at. Go on; the same request with the same key tells you more |
+| `waiting` | The user decides. Tell them that it waits |
 | `refused` | Leave it. Do not send a reworded one unless the user asks |
 | `expired` | Mention it if it still matters |
 | `failed` | `why` says what was wrong. Nothing was sent |
 | `unknown` | It may have been sent. Never send it again; tell the user |
+
+## Work that goes on later
+
+When the user asks for something that a task carries out later, pass their words
+on to that task once you made it, by its bare number:
+
+```sh
+akasha-gate pass-on 12
+```
+
+A later run for the task then rests on what the user said here. Without it,
+whatever the task sends to others waits for the user. Pass words on only to a
+task that does what they asked for. `no_words` means that the user said nothing
+this run could rest on.
 
 ## Look something up
 
@@ -86,7 +113,7 @@ you go on with what another run began.
 | --- | --- |
 | `not_allowed`, `forbidden` | The user's limit. Say so and go on without it |
 | `unknown_target` | Look the name up with `channels.list` |
-| `too_many_waiting` | Finish without it, and say that questions wait |
+| `too_many_waiting` | Finish without it, and say that requests wait |
 | `too_often` | You asked or read too much. Stop, and do not go on in a loop |
 | `rules_unusable` | Nothing can be done until the user mends their rules |
 | `key_reused` | Another run used this key. Read `akasha-gate requests` |

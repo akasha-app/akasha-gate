@@ -2,8 +2,7 @@
 //! tells it. The centre decides, records and keeps; the service names facts
 //! and carries out.
 
-use crate::error::Result;
-use crate::request::Class;
+use crate::error::{GateError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -77,6 +76,17 @@ pub trait Service: Send + Sync {
 
     fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>>;
 
+    /// Renders a planned action anew with a text the person wrote. Only plans
+    /// that are `editable` get here.
+    fn reword<'a>(
+        &'a self,
+        _target: &'a Target,
+        _payload: &'a Value,
+        _text: &'a str,
+    ) -> Task<'a, Result<Reworded>> {
+        Box::pin(async { Err(GateError::malformed("the text of this action is fixed")) })
+    }
+
     /// Carries out exactly what was planned, leaving `mark` in it where the
     /// service allows one.
     fn perform<'a>(
@@ -96,6 +106,12 @@ pub trait Service: Send + Sync {
         taken: &'a [String],
     ) -> Task<'a, Result<Option<Reference>>>;
 
+    /// Shows at a message that it was heard, or takes that away again. Where
+    /// the service has no such sign, nothing happens.
+    fn sign<'a>(&'a self, _message: &'a str, _shown: bool) -> Task<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// The direct conversation with the person, where the service has one.
     fn person(&self) -> Option<&dyn Person> {
         None
@@ -113,22 +129,19 @@ pub trait Person: Send + Sync {
     /// The channel of the conversation.
     fn channel(&self) -> &str;
 
-    fn ask<'a>(&'a self, question: &'a Question, mark: &'a str) -> Task<'a, Result<String>>;
-
-    /// Shows what became of a question, without buttons.
-    fn settle<'a>(
-        &'a self,
-        question: &'a Question,
-        at: &'a str,
-        result: &'a str,
-    ) -> Task<'a, Result<()>>;
-
+    /// Says something in Gate's name and returns where it stands.
     fn tell<'a>(
         &'a self,
-        text: &'a str,
+        note: &'a Note,
         thread: Option<&'a str>,
         mark: &'a str,
     ) -> Task<'a, Result<String>>;
+
+    /// Writes something Gate said anew, in its place.
+    fn restate<'a>(&'a self, at: &'a str, note: &'a Note, mark: &'a str) -> Task<'a, Result<()>>;
+
+    /// Takes away something Gate said.
+    fn take_back<'a>(&'a self, at: &'a str) -> Task<'a, Result<()>>;
 
     /// Finds a message of Gate's own by its mark.
     fn told<'a>(
@@ -142,10 +155,6 @@ pub trait Person: Send + Sync {
 /// was kept, and the service may be told so.
 pub trait Ear: Send + Sync {
     fn arrived(&self, arrivals: Vec<Arrival>) -> Result<()>;
-
-    /// Somebody pressed a button. The service already made sure that it was
-    /// the person, in the direct conversation.
-    fn pressed(&self, press: &Press) -> Result<()>;
 
     /// The connection stands. Returns where catching up starts: nothing on
     /// the first connection.
@@ -211,6 +220,33 @@ pub struct Plan {
     pub shows: String,
     /// The same for the service.
     pub payload: Value,
+    /// Whether `shows` is a text that can be exchanged for another.
+    pub editable: bool,
+}
+
+/// What exchanging the text of an action changed about it.
+#[derive(Debug, Clone)]
+pub struct Reworded {
+    pub notifies: Vec<String>,
+    pub shows: String,
+    pub payload: Value,
+}
+
+/// Something Gate says itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    /// An address to open, which the caller has checked.
+    pub link: Option<String>,
+}
+
+impl From<&str> for Note {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            link: None,
+        }
+    }
 }
 
 /// `None` is a fact that could not be established, and counts as the
@@ -277,7 +313,7 @@ impl std::fmt::Display for Place {
 /// belongs to its own work.
 #[derive(Debug, Clone)]
 pub enum Caller {
-    Senses,
+    Akasha,
     Run {
         /// The conversation the run was opened for.
         home: Option<Place>,
@@ -286,47 +322,34 @@ pub enum Caller {
     },
 }
 
-/// What the person is asked, in full.
-#[derive(Debug, Clone)]
-pub struct Question {
-    pub request: i64,
-    pub round: u32,
-    pub account: String,
-    pub summary: String,
-    pub target: Target,
-    pub reach: Option<Reach>,
-    pub class: Class,
-    /// An earlier request for the same that may have arrived after all.
-    pub earlier: Option<i64>,
-    pub notifies: Vec<String>,
-    pub content: String,
-    pub reason: Option<String>,
-    pub expires: jiff::Timestamp,
-    pub thread: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Press {
-    pub request: i64,
-    pub round: u32,
-    /// The message the button is on.
-    pub at: String,
-    pub yes: bool,
-}
-
-/// Something a service reported.
+/// Something a service reported about a message.
 #[derive(Debug, Clone)]
 pub struct Arrival {
-    /// For an edit, the id of the message it changed.
-    pub edits: Option<String>,
     /// Names the thing, not its delivery, within the account.
     pub id: String,
+    pub what: What,
+    /// The message it is, changes or removes, by the id that one arrived under.
+    pub message: String,
     pub whose: Whose,
+    /// Whether it came in the direct conversation with the person.
+    pub direct: bool,
+    pub conversation: Place,
+    /// The message its thread began with, as a [`Reference`] names it.
+    pub below: Option<String>,
     /// The channel or similar it arrived in, for the rules.
-    pub target: Option<Target>,
+    pub target: Target,
     /// Orders arrivals in the direct conversation, for catching up.
     pub position: Option<String>,
+    /// What the reader is given. `text` holds the words and nothing else when
+    /// they are the person's.
     pub body: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    New,
+    Edit,
+    Delete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
