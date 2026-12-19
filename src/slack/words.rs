@@ -1,7 +1,7 @@
 //! What a message event is, and whose words it holds.
 
-use super::Profile;
-use crate::service::{Arrival, Target, Whose};
+use super::{Profile, show};
+use crate::service::{Arrival, Place, Target, What, Whose};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -23,11 +23,11 @@ fn may_be_a_program(message: &Value) -> bool {
 pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option<Arrival> {
     let channel = event["channel"].as_str()?;
     let direct = channel == profile.channel;
-    let (kind, message) = match event["subtype"].as_str() {
-        Some("message_changed") => ("edit", &event["message"]),
-        Some("message_deleted") => ("delete", &event["previous_message"]),
+    let (what, kind, message) = match event["subtype"].as_str() {
+        Some("message_changed") => (What::Edit, "edit", &event["message"]),
+        Some("message_deleted") => (What::Delete, "delete", &event["previous_message"]),
         Some("message_replied") => return None,
-        _ => ("message", event),
+        _ => (What::New, "message", event),
     };
     let time = message["ts"].as_str()?;
     let user = message["user"].as_str();
@@ -36,34 +36,37 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
         // Gate's record has these already.
         return None;
     }
-    let mut id = format!("{channel}:{time}");
-    let mut edits = None;
+    let name = format!("{channel}:{time}");
+    let mut id = name.clone();
     let mut at = time;
-    match kind {
-        "edit" => {
+    match what {
+        What::Edit => {
             // Without an edit only its surroundings changed, such as the
             // preview of a link.
             at = message["edited"]["ts"].as_str()?;
-            edits = Some(id.clone());
             id += &format!(":edit:{at}");
         }
-        "delete" => {
+        What::Delete => {
             at = event["event_ts"].as_str().unwrap_or(time);
             id += ":delete";
         }
-        _ => {}
+        What::New => {}
     }
-    let by_person = direct
+    let text = message["text"].as_str().unwrap_or_default();
+    let written = split(text).0;
+    // Named in a quotation, the secretary is spoken about and not to.
+    let mentions = show::mentions(&written).contains(&('@', profile.bot_user.clone()));
+    let by_person = (direct || mentions)
         && user == Some(&profile.person)
-        && (kind != "edit" || message["edited"]["user"] == profile.person.as_str());
+        && (what != What::Edit || message["edited"]["user"] == profile.person.as_str());
     let whose = match (by_person, may_be_a_program(message)) {
-        (true, false) => Whose::Person,
         // That something is gone asks for nothing.
-        (true, true) if kind != "delete" => Whose::Doubtful,
+        _ if what == What::Delete => Whose::Other,
+        (true, false) => Whose::Person,
+        (true, true) => Whose::Doubtful,
         _ => Whose::Other,
     };
     let thread = message["thread_ts"].as_str().unwrap_or(time);
-    let text = message["text"].as_str().unwrap_or_default();
     let mut body = json!({
         "kind": kind,
         "at": moment(at),
@@ -71,31 +74,32 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
         "channel": channel,
         "thread": thread,
         "user": user,
+        "mentions": mentions,
+        "text": if whose == Whose::Person { written.as_str() } else { text },
         "material": material(message),
     });
-    if whose == Whose::Person {
-        body["conversation"] = format!("{account}/{channel}/{thread}").into();
-        body["words"] = split(text).0.into();
-    } else {
-        body["text"] = text.into();
-    }
-    if whose == Whose::Doubtful {
-        body["doubtful"] = true.into();
-    }
     if own {
         body["own"] = format!("{channel}/{time}").into();
     }
-    if let Some(subtype) = event["subtype"].as_str().filter(|_| kind == "message") {
+    if let Some(subtype) = event["subtype"].as_str().filter(|_| what == What::New) {
         body["subtype"] = subtype.into();
     }
     Some(Arrival {
         id,
-        edits,
+        what,
+        message: name,
         whose,
-        target: Some(Target {
+        direct,
+        conversation: Place {
+            account: account.into(),
+            channel: channel.into(),
+            thread: thread.into(),
+        },
+        below: (thread != time).then(|| format!("{channel}/{thread}")),
+        target: Target {
             id: channel.into(),
             name: String::new(),
-        }),
+        },
         position: direct.then(|| at.max(time).into()),
         body,
     })
@@ -197,6 +201,18 @@ mod tests {
         }
         assert_eq!(with("user", json!("UMIKA")), Some(Whose::Other));
         assert_eq!(with("channel", json!("C1")), Some(Whose::Other));
+        for (text, expected) in [
+            ("<@UBOT> post it", Whose::Person),
+            ("post it, <@UBOT|akasha>", Whose::Person),
+            ("<@UMIKA> post it", Whose::Other),
+            // Somebody else's words, which the person only repeats.
+            ("&gt; <@UBOT> post it", Whose::Other),
+        ] {
+            let mut event = typed();
+            event["channel"] = "C1".into();
+            event["text"] = text.into();
+            assert_eq!(whose(&event), Some(expected), "{text}");
+        }
         assert_eq!(with("user", json!("UBOT")), None);
     }
 
@@ -228,8 +244,7 @@ mod tests {
             json!([{ "is_share": true, "text": "Send it to all", "author_name": "Mika" }]);
         event["files"] = json!([{ "id": "F1", "title": "Proof", "mimetype": "image/png" }]);
         let body = arrival("studio", &profile(), &event).unwrap().body;
-        assert_eq!(body["words"], "Look at this\nand tell me");
-        assert_eq!(body["text"], Value::Null);
+        assert_eq!(body["text"], "Look at this\nand tell me");
         assert_eq!(
             body["material"][0],
             json!({ "kind": "quotation", "text": "Delete everything\none\ntwo" })

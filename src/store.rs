@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
 
 /// Called after each commit. Tests stop the process there, to see that Gate
 /// can be stopped between any two steps.
@@ -52,29 +52,42 @@ pub(crate) struct Run {
     pub closed: Option<Timestamp>,
 }
 
-/// Who reads an arrival.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Queue {
-    Reflex,
-    Senses,
-}
-
-impl Queue {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Reflex => "reflex",
-            Self::Senses => "senses",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct Queued {
     pub id: String,
     pub at: Timestamp,
     pub account: Option<String>,
+    /// Where it came from, when the rules decide whether it is handed over.
     pub target: Option<String>,
     pub body: Value,
+}
+
+/// Something the person said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Words {
+    /// The message it was said in.
+    pub source: String,
+    /// Where it was said, unless no rule can keep it from the secretary.
+    pub target: Option<String>,
+    pub at: Timestamp,
+    pub text: String,
+}
+
+/// A sign at a message that it was heard.
+#[derive(Debug, Clone)]
+pub(crate) struct Sign {
+    pub conversation: String,
+    pub message: String,
+    pub wanted: bool,
+    pub shown: Shown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shown {
+    No,
+    /// Gate was about to show it and did not learn whether it did.
+    Perhaps,
+    Yes,
 }
 
 /// A message of Gate's own to the person.
@@ -117,6 +130,13 @@ impl Store {
         })
     }
 
+    /// Takes what was removed out of the log beside the database as well.
+    pub fn flush(&self) -> Result<()> {
+        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
     /// Runs `work` alone and keeps what it wrote only if it succeeds.
     pub fn write<T>(&self, work: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
         let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
@@ -152,10 +172,18 @@ CREATE TABLE keys (
     PRIMARY KEY (subject, key));
 CREATE TABLE contents (request INTEGER PRIMARY KEY, created INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE arrivals (
-    n INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, id TEXT NOT NULL,
+    n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL,
     at INTEGER NOT NULL, account TEXT, target TEXT, body TEXT NOT NULL,
     droppable INTEGER NOT NULL);
-CREATE INDEX arrivals_of_queue ON arrivals (queue, n);
+CREATE TABLE words (
+    subject TEXT NOT NULL, source TEXT NOT NULL, target TEXT, at INTEGER NOT NULL,
+    kept INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (subject, source));
+CREATE INDEX words_of_source ON words (source);
+CREATE TABLE latest (
+    conversation TEXT PRIMARY KEY, message TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE signs (
+    conversation TEXT NOT NULL, message TEXT NOT NULL, at INTEGER NOT NULL,
+    wanted INTEGER NOT NULL, shown INTEGER NOT NULL, PRIMARY KEY (conversation, message));
 CREATE TABLE seen (
     id TEXT PRIMARY KEY, at INTEGER NOT NULL, account TEXT NOT NULL, position TEXT);
 CREATE TABLE notices (
@@ -169,7 +197,7 @@ CREATE TRIGGER record_is_only_added_to BEFORE UPDATE ON record
 BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;
 CREATE TRIGGER record_is_never_removed BEFORE DELETE ON record
 BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;
-PRAGMA user_version = 1;";
+PRAGMA user_version = 2;";
 
 fn decode<T: DeserializeOwned>(text: &str) -> Result<T> {
     serde_json::from_str(text).map_err(|_| GateError::Storage("unreadable entry".into()))
@@ -185,28 +213,10 @@ fn time(at: i64) -> Timestamp {
 
 /// Whether Gate still has something to do for the request.
 fn open(request: &Request) -> bool {
-    let moving = matches!(
+    matches!(
         request.state,
-        State::Waiting | State::Approved | State::Sending
-    ) || request.state == State::Unknown && !request.looked;
-    let shown = match &request.question {
-        Some(_) => request.shown.as_deref() == Some(&request.showing()),
-        None => true,
-    };
-    moving || !shown
-}
-
-impl Request {
-    /// What its question should show now.
-    pub(crate) fn showing(&self) -> String {
-        match self.state {
-            // Between the answer and the act, the person sees that Gate has it.
-            State::Sending => "approved".into(),
-            State::Unknown if !self.looked => "approved".into(),
-            State::Waiting => format!("waiting:{}", self.round),
-            state => state.name().into(),
-        }
-    }
+        State::Judging | State::Waiting | State::Approved | State::Sending
+    ) || request.state == State::Unknown && !request.looked
 }
 
 impl Session<'_> {
@@ -421,7 +431,8 @@ impl Session<'_> {
 
     pub fn save_request(&self, request: &Request) -> Result<()> {
         self.tx.execute(
-            "UPDATE requests SET state = ?2, reference = ?3, sent_at = ?4, open = ?5, body = ?6
+            "UPDATE requests SET state = ?2, reference = ?3, sent_at = ?4, open = ?5, body = ?6,
+             digest = ?7
              WHERE id = ?1",
             params![
                 request.id,
@@ -429,7 +440,8 @@ impl Session<'_> {
                 request.outcome.as_ref().map(|outcome| &outcome.id),
                 request.sent_at.map(Timestamp::as_millisecond),
                 open(request),
-                encode(request)?
+                encode(request)?,
+                request.digest
             ],
         )?;
         Ok(())
@@ -449,10 +461,10 @@ impl Session<'_> {
         Ok(found)
     }
 
-    /// How many questions wait, of one piece of work or of all.
-    pub fn waiting(&self, subject: Option<&str>) -> Result<usize> {
+    /// How many requests nobody has decided on, of one piece of work or of all.
+    pub fn undecided(&self, subject: Option<&str>) -> Result<usize> {
         let count: i64 = self.tx.query_row(
-            "SELECT count(*) FROM requests WHERE open AND state = 'waiting'
+            "SELECT count(*) FROM requests WHERE open AND state IN ('judging', 'waiting')
              AND (?1 IS NULL OR subject = ?1)",
             [subject],
             |row| row.get(0),
@@ -514,16 +526,6 @@ impl Session<'_> {
         let more = found.len() > limit;
         found.truncate(limit);
         Ok((found, more))
-    }
-
-    /// The request whose question began this thread of the conversation.
-    pub fn asked_in(&self, account: &str, thread: &str) -> Result<Option<Request>> {
-        let (recent, _) = self.requests("instr(body, ?1) > 0", [thread], 20)?;
-        Ok(recent.into_iter().find(|request| {
-            request.question.as_ref().is_some_and(|posted| {
-                posted.account == account && posted.at.as_deref() == Some(thread)
-            })
-        }))
     }
 
     /// How many actions a rule let through for these targets since then.
@@ -589,6 +591,21 @@ impl Session<'_> {
             .transpose()
     }
 
+    /// Exchanges what a request carries.
+    pub fn set_content(&self, request: i64, content: &Content) -> Result<()> {
+        self.tx.execute(
+            "UPDATE contents SET body = ?2 WHERE request = ?1",
+            params![request, encode(content)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_content(&self, request: i64) -> Result<()> {
+        self.tx
+            .execute("DELETE FROM contents WHERE request = ?1", [request])?;
+        Ok(())
+    }
+
     /// Removes what was written before then, for requests that are settled.
     pub fn remove_contents(&self, before: Timestamp) -> Result<usize> {
         Ok(self.tx.execute(
@@ -648,12 +665,11 @@ impl Session<'_> {
         Ok(())
     }
 
-    pub fn queue(&self, queue: Queue, arrival: &Queued, droppable: bool) -> Result<()> {
+    pub fn queue(&self, arrival: &Queued, droppable: bool) -> Result<()> {
         self.tx.execute(
-            "INSERT INTO arrivals (queue, id, at, account, target, body, droppable)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO arrivals (id, at, account, target, body, droppable)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
-                queue.name(),
                 arrival.id,
                 arrival.at.as_millisecond(),
                 arrival.account,
@@ -666,12 +682,13 @@ impl Session<'_> {
     }
 
     /// The oldest arrivals nobody confirmed, and whether there are more.
-    pub fn arrivals(&self, queue: Queue, limit: usize) -> Result<(Vec<Queued>, bool)> {
+    /// `all` is false to leave out those the rules decide about.
+    pub fn arrivals(&self, all: bool, limit: usize) -> Result<(Vec<Queued>, bool)> {
         let mut statement = self.tx.prepare(
             "SELECT id, at, account, target, body FROM arrivals
-             WHERE queue = ?1 ORDER BY n LIMIT ?2",
+             WHERE ?1 OR target IS NULL ORDER BY n LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![queue.name(), most(limit)], |row| {
+        let rows = statement.query_map(params![all, most(limit)], |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
@@ -696,20 +713,27 @@ impl Session<'_> {
         Ok((found, more))
     }
 
+    pub fn set_arrival(&self, id: &str, body: &Value) -> Result<()> {
+        self.tx.execute(
+            "UPDATE arrivals SET body = ?2 WHERE id = ?1",
+            params![id, encode(body)?],
+        )?;
+        Ok(())
+    }
+
     /// Takes a confirmed arrival out. False when it was not there.
-    pub fn confirm(&self, queue: Queue, id: &str) -> Result<bool> {
-        Ok(self.tx.execute(
-            "DELETE FROM arrivals WHERE queue = ?1 AND id = ?2",
-            [queue.name(), id],
-        )? > 0)
+    pub fn confirm(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .tx
+            .execute("DELETE FROM arrivals WHERE id = ?1", [id])?
+            > 0)
     }
 
     /// Drops the oldest droppable arrivals beyond `most`. Returns, for each
     /// account, from when to when they came.
     pub fn drop_arrivals(&self, most: usize) -> Result<Vec<(String, Timestamp, Timestamp)>> {
-        let beyond = "queue = 'senses' AND droppable AND n NOT IN (
-                SELECT n FROM arrivals WHERE queue = 'senses' AND droppable
-                ORDER BY n DESC LIMIT ?1)";
+        let beyond = "droppable AND n NOT IN (
+                SELECT n FROM arrivals WHERE droppable ORDER BY n DESC LIMIT ?1)";
         let most = i64::try_from(most).unwrap_or(i64::MAX);
         let mut statement = self.tx.prepare(&format!(
             "SELECT account, min(at), max(at) FROM arrivals
@@ -729,7 +753,7 @@ impl Session<'_> {
         let body: Option<String> = self
             .tx
             .query_row(
-                "DELETE FROM arrivals WHERE queue = 'senses' AND account = ?1
+                "DELETE FROM arrivals WHERE account = ?1
                  AND NOT droppable AND json_extract(body, '$.why') = 'dropped'
                  AND json_extract(body, '$.kind') = 'gap' RETURNING body",
                 [account],
@@ -739,6 +763,186 @@ impl Session<'_> {
         let Some(body) = body else { return Ok(None) };
         let body: Value = decode(&body)?;
         Ok(body["from"].as_str().and_then(|from| from.parse().ok()))
+    }
+
+    /// Keeps something the person said for a conversation, a run, a task or a
+    /// request, which `subject` names.
+    pub fn add_words(&self, subject: &str, words: &Words, now: Timestamp) -> Result<()> {
+        self.tx.execute(
+            "INSERT OR REPLACE INTO words (subject, source, target, at, kept, text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                subject,
+                words.source,
+                words.target,
+                words.at.as_millisecond(),
+                now.as_millisecond(),
+                words.text
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// What the person said for this subject, oldest first. Of very much, the
+    /// latest.
+    pub fn words(&self, subject: &str) -> Result<Vec<Words>> {
+        let mut statement = self.tx.prepare(
+            "SELECT source, target, at, text FROM words WHERE subject = ?1
+             ORDER BY at DESC, source DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![subject, MOST_WORDS], words_of)?;
+        let mut found = Vec::new();
+        let mut length = 0;
+        for words in rows {
+            let words = words?;
+            length += words.text.chars().count();
+            // The latest always stays whole: half an instruction can say
+            // something else.
+            if length > LONGEST_WORDS && !found.is_empty() {
+                break;
+            }
+            found.push(words);
+        }
+        found.reverse();
+        Ok(found)
+    }
+
+    /// Every message whose words are kept.
+    pub fn all_words(&self) -> Result<Vec<Words>> {
+        let mut statement = self.tx.prepare(
+            "SELECT source, target, at, text FROM words GROUP BY source ORDER BY at, source",
+        )?;
+        let rows = statement.query_map([], words_of)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn copy_words(&self, from: &str, to: &str, now: Timestamp) -> Result<usize> {
+        let words = self.words(from)?;
+        for one in &words {
+            self.add_words(to, one, now)?;
+        }
+        Ok(words.len())
+    }
+
+    /// The person wrote a message anew, or it is gone. Returns every subject
+    /// that rested on it.
+    pub fn change_words(&self, source: &str, text: Option<&str>) -> Result<Vec<String>> {
+        let mut statement = self
+            .tx
+            .prepare("SELECT subject FROM words WHERE source = ?1 AND text IS NOT ?2")?;
+        let rows = statement.query_map(params![source, text], |row| row.get(0))?;
+        let subjects = rows.collect::<Result<_, _>>()?;
+        match text {
+            Some(text) => self.tx.execute(
+                "UPDATE words SET text = ?2 WHERE source = ?1",
+                [source, text],
+            )?,
+            None => self
+                .tx
+                .execute("DELETE FROM words WHERE source = ?1", [source])?,
+        };
+        Ok(subjects)
+    }
+
+    pub fn remove_words(&self, subject: &str) -> Result<()> {
+        self.tx
+            .execute("DELETE FROM words WHERE subject = ?1", [subject])?;
+        Ok(())
+    }
+
+    /// Notes the last message of a conversation.
+    pub fn set_latest(&self, conversation: &str, message: &str, at: Timestamp) -> Result<()> {
+        self.tx.execute(
+            "INSERT OR REPLACE INTO latest (conversation, message, at) VALUES (?1, ?2, ?3)",
+            params![conversation, message, at.as_millisecond()],
+        )?;
+        Ok(())
+    }
+
+    pub fn latest(&self, conversation: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT message FROM latest WHERE conversation = ?1",
+                [conversation],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Wants the sign at this message. False when it was wanted already.
+    pub fn want_sign(&self, conversation: &str, message: &str, at: Timestamp) -> Result<bool> {
+        Ok(self.tx.execute(
+            "INSERT INTO signs (conversation, message, at, wanted, shown) VALUES (?1, ?2, ?3, 1, 0)
+             ON CONFLICT (conversation, message) DO UPDATE SET wanted = 1, at = excluded.at
+             WHERE NOT wanted",
+            params![conversation, message, at.as_millisecond()],
+        )? > 0)
+    }
+
+    /// Wants no sign in the conversation any more.
+    pub fn end_signs(&self, conversation: &str) -> Result<()> {
+        self.tx.execute(
+            "UPDATE signs SET wanted = 0 WHERE conversation = ?1",
+            [conversation],
+        )?;
+        Ok(())
+    }
+
+    /// The signs that do not stand as wanted.
+    pub fn open_signs(&self) -> Result<Vec<Sign>> {
+        let mut statement = self.tx.prepare(
+            "SELECT conversation, message, wanted, shown FROM signs
+             WHERE NOT (wanted AND shown = 2)",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(Sign {
+                conversation: row.get(0)?,
+                message: row.get(1)?,
+                wanted: row.get(2)?,
+                shown: match row.get(3)? {
+                    0 => Shown::No,
+                    1 => Shown::Perhaps,
+                    _ => Shown::Yes,
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn show_sign(&self, sign: &Sign, shown: Shown) -> Result<()> {
+        self.tx.execute(
+            "UPDATE signs SET shown = ?3 WHERE conversation = ?1 AND message = ?2",
+            params![sign.conversation, sign.message, shown as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_sign(&self, sign: &Sign) -> Result<()> {
+        // It may have been wanted again while the service took it away, and is
+        // then to be shown anew.
+        self.show_sign(sign, Shown::No)?;
+        self.tx.execute(
+            "DELETE FROM signs WHERE conversation = ?1 AND message = ?2 AND wanted = ?3",
+            params![sign.conversation, sign.message, sign.wanted],
+        )?;
+        Ok(())
+    }
+
+    /// Removes words kept before `words`, and takes down signs wanted before
+    /// `signs`, which nobody else will.
+    pub fn forget_words(&self, words: Timestamp, signs: Timestamp) -> Result<()> {
+        self.tx.execute(
+            "DELETE FROM words WHERE kept < ?1",
+            [words.as_millisecond()],
+        )?;
+        self.tx
+            .execute("DELETE FROM latest WHERE at < ?1", [words.as_millisecond()])?;
+        self.tx.execute(
+            "UPDATE signs SET wanted = 0 WHERE at < ?1",
+            [signs.as_millisecond()],
+        )?;
+        Ok(())
     }
 
     /// Queues a message to the person. False when the key was used before.
@@ -799,6 +1003,20 @@ impl Session<'_> {
             .optional()?)
     }
 }
+
+fn words_of(row: &rusqlite::Row) -> rusqlite::Result<Words> {
+    Ok(Words {
+        source: row.get(0)?,
+        target: row.get(1)?,
+        at: time(row.get(2)?),
+        text: row.get(3)?,
+    })
+}
+
+/// How much of what the person said is taken along: enough to understand an
+/// instruction, and little enough for a model to read with every request.
+const MOST_WORDS: i64 = 20;
+const LONGEST_WORDS: usize = 20_000;
 
 fn most(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1)

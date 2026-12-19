@@ -37,28 +37,16 @@ impl Class {
     pub fn asks(self) -> bool {
         matches!(self, Self::Final | Self::Reaching)
     }
-
-    /// Whether anybody but the person may see it.
-    pub fn reaches(self) -> bool {
-        self == Self::Reaching
-    }
-
-    pub fn words(self) -> &'static str {
-        match self {
-            Self::Read => "only reads",
-            Self::Private => "only you see it",
-            Self::Final => "cannot be undone",
-            Self::Reaching => "others see it, and it cannot be undone",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// The person was asked.
+    /// Waits for the model to compare it with what the person said.
+    Judging,
+    /// Waits for the person.
     Waiting,
-    /// The person agreed, and Gate looks once more before it acts.
+    /// It may happen, and Gate looks once more before it acts.
     Approved,
     Refused,
     Expired,
@@ -75,6 +63,7 @@ pub enum State {
 impl State {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Judging => "judging",
             Self::Waiting => "waiting",
             Self::Approved => "approved",
             Self::Refused => "refused",
@@ -100,14 +89,28 @@ pub enum Decision {
     Rule {
         rule: String,
     },
+    /// The model found that it follows from the person's words or policy.
+    Model {
+        why: Option<String>,
+    },
     Person {
         answer: String,
         via: String,
+        /// Whether they wrote the text anew.
+        #[serde(default)]
+        changed: bool,
     },
     /// The person refused the same action for the same work before.
     EarlierAnswer {
         request: i64,
     },
+}
+
+/// What the model said about a request. Why is gone once it was erased.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judged {
+    pub verdict: String,
+    pub why: Option<String>,
 }
 
 /// One request to act, in its present state.
@@ -129,6 +132,9 @@ pub struct Request {
     pub class: Class,
     pub notifies: Vec<String>,
     pub reason: Option<String>,
+    /// Whether the person can write its text anew.
+    pub editable: bool,
+    pub judged: Option<Judged>,
     pub state: State,
     /// Why it stands where it stands, as a bare code.
     pub why: Option<String>,
@@ -143,14 +149,11 @@ pub struct Request {
     pub updated: Timestamp,
     pub expires: Timestamp,
     pub sent_at: Option<Timestamp>,
-    /// How often the person was asked; an answer names the round it answers.
+    /// Grows when what there is to decide on changes. A verdict and an answer
+    /// name the round they were given for.
     pub round: u32,
-    /// Whether the person ever had to be asked.
-    pub asked: bool,
-    /// Where the question stands, once it was posted.
-    pub question: Option<Posted>,
-    /// What the question shows now.
-    pub shown: Option<String>,
+    /// No run waits for how it ends, so its end is an arrival.
+    pub unattended: bool,
     /// Whether Gate looked for an action of unknown outcome.
     pub looked: bool,
     /// The person took the refusal back.
@@ -159,20 +162,13 @@ pub struct Request {
     pub earlier: Option<i64>,
 }
 
-/// A question on its way to the conversation, or in it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Posted {
-    pub round: u32,
-    pub account: String,
-    pub thread: Option<String>,
-    /// Unset while it is not known to have arrived.
-    pub at: Option<String>,
-}
-
 /// What a request carries, kept apart because it is removed sooner.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Content {
     pub shows: String,
+    /// What it showed before the person wrote it anew.
+    #[serde(default)]
+    pub before: Option<String>,
     pub payload: serde_json::Value,
 }
 

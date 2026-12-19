@@ -60,7 +60,7 @@ or the keychain is tried there by hand.
 | Path | What lives there |
 | --- | --- |
 | `docs/` | concept, ADRs and specs |
-| `src/gate.rs`, `src/gate/` | the centre: accounts, requests, rules, questions, arrivals |
+| `src/gate.rs`, `src/gate/` | the centre: accounts, requests, decisions, rules, arrivals, erasing, and what Gate says itself |
 | `src/slack.rs`, `src/slack/` | everything about Slack, with the app's definition |
 | `src/service.rs` | what the centre expects of a service |
 | `src/` | the other parts: entrances, record, vault, keys, the command |

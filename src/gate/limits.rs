@@ -61,7 +61,18 @@ impl Gate {
             .read
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some((version, Arc::clone(&found)));
+        // What the rules decide about may have waited for them.
+        self.0.arrived.send_replace(());
         Ok(found)
+    }
+
+    /// The rules, or nothing while they cannot be used.
+    pub(super) async fn usable_rules(&self) -> Result<Option<Arc<Vec<Pinned>>>> {
+        match self.rules().await {
+            Ok(rules) => Ok(Some(rules)),
+            Err(GateError::RulesUnusable(_) | GateError::ServiceUnreachable) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The rules where they are known without asking a service.
@@ -190,6 +201,41 @@ impl Gate {
             self.0.posts.notify_one();
         }
         Ok(())
+    }
+
+    /// The sentences the person wrote for the model that judges requests.
+    pub(super) fn policy(&self) -> Result<String> {
+        let text = match std::fs::read_to_string(self.0.dir.join("policy.md")) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return Err(GateError::Configuration("policy.md cannot be read")),
+        };
+        let mark = hash(&text);
+        let now = self.now();
+        let news = self.0.store.write(|session| {
+            let before = session.settled("policy")?;
+            if before.as_ref() == Some(&mark) {
+                return Ok(false);
+            }
+            session.settle("policy", &mark)?;
+            // No file on the first start is not a change.
+            if before.is_none() && text.is_empty() {
+                return Ok(false);
+            }
+            session.record(now, "policy_changed", None, &json!({}))?;
+            let told =
+                "The policy of Gate was changed. It says what may happen without asking you.";
+            session.notify(None, told, None, &random())?;
+            Ok(true)
+        })?;
+        if news {
+            self.0.posts.notify_one();
+        }
+        Ok(text)
+    }
+
+    pub(super) fn show_policy(&self) -> Result<Value> {
+        Ok(json!({ "policy": self.policy()? }))
     }
 
     /// The strictest rule that matches an action now.

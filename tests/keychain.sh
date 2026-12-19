@@ -43,7 +43,7 @@ security find-generic-password "${item[@]}" >/dev/null || fail "the key is in th
 stop
 start "the second start finds the key"
 grep -rqs "AGE-SECRET-KEY" "$AKASHA_GATE_DIR" && fail "no file holds the key"
-[[ $("$gate" --as reflex open-run --task 12) == *'"socket"'* ]] || fail "a run opens"
+[[ $("$gate" --as akasha open-run --task 12) == *'"socket"'* ]] || fail "a run opens"
 stop
 
 [[ $(AKASHA_GATE_KEY=$("$gate" key) "$gate" serve) == *master_key* ]] ||

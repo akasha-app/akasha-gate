@@ -2,7 +2,8 @@
 //! person opens.
 
 use akasha_gate::service::{
-    Caller, Connector, Facts, Keys, Plan, Reach, Reference, Sent, Service, SignedIn, Target, Task,
+    Caller, Connector, Facts, Keys, Plan, Reach, Reference, Reworded, Sent, Service, SignedIn,
+    Target, Task,
 };
 use akasha_gate::{GateError, Result};
 use serde_json::{Value, json};
@@ -18,6 +19,8 @@ pub enum Mood {
     /// The connection breaks before the note is pinned.
     Breaks,
     Away,
+    /// Takes an hour to pin a note.
+    Slow,
 }
 
 #[derive(Default)]
@@ -27,7 +30,7 @@ pub struct State {
     pub mood: Mood,
     /// Names of places, which the person can change.
     pub names: Vec<(String, String)>,
-    /// Happens while the next action is being planned.
+    /// Happens while the next action is being planned or worded anew.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -137,6 +140,8 @@ impl Service for Board {
                 notifies: Vec::new(),
                 shows: text.clone(),
                 payload: json!({ "text": text }),
+                // What is written in ink stays as it is.
+                editable: input["ink"].is_null(),
                 target,
             })
         })
@@ -170,6 +175,25 @@ impl Service for Board {
         })
     }
 
+    fn reword<'a>(
+        &'a self,
+        _target: &'a Target,
+        _payload: &'a Value,
+        text: &'a str,
+    ) -> Task<'a, Result<Reworded>> {
+        Box::pin(async move {
+            let meanwhile = self.0.lock().unwrap().meanwhile.take();
+            if let Some(meanwhile) = meanwhile {
+                meanwhile();
+            }
+            Ok(Reworded {
+                notifies: vec!["jun".into()],
+                shows: text.into(),
+                payload: json!({ "text": text }),
+            })
+        })
+    }
+
     fn perform<'a>(
         &'a self,
         target: &'a Target,
@@ -177,12 +201,15 @@ impl Service for Board {
         mark: &'a str,
     ) -> Task<'a, Sent> {
         Box::pin(async move {
+            if self.0.lock().unwrap().mood == Mood::Slow {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
             let mut state = self.0.lock().unwrap();
             match state.mood {
                 Mood::Refuses => return Sent::Failed("board_full".into()),
                 Mood::Breaks => return Sent::Unknown,
                 Mood::Away => return Sent::Failed("not_sent".into()),
-                Mood::Fine | Mood::PinsAndBreaks => {}
+                Mood::Fine | Mood::PinsAndBreaks | Mood::Slow => {}
             }
             let text = payload["text"].as_str().unwrap().to_owned();
             state.pinned.push((target.id.clone(), text, mark.into()));

@@ -1,357 +1,216 @@
-//! Questions to the person, their answers, and Gate's own messages.
+//! Requests that wait for a decision: what the model says, what the person
+//! answers, and what happens when neither does.
 
-use super::acting::describe;
-use super::{Gate, number, place_of, plain_task, random};
+use super::acting::{describe_whole, is_undecided, words_for};
+use super::limits::hash;
+use super::{Gate, number, request_words};
+use crate::entrance::Entrance;
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
-use crate::request::{Decision, Posted, Request, State};
-use crate::service::{Person, Place, Press, Question};
-use crate::store::Notice;
-use jiff::Timestamp;
+use crate::request::{Decision, Judged, Request, State};
+use crate::service::Reworded;
+use crate::store::Session;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
-use std::sync::PoisonError;
+use std::time::Duration;
 
-/// Everything Reflex can have Gate say. The words are fixed: nothing an
-/// agent wrote reaches the person as if Gate had said it.
-const NOTICES: &[(&str, &str)] = &[
-    (
-        "delayed",
-        "I have your message but cannot start on it yet. It is kept, and I will.",
-    ),
-    (
-        "stopped",
-        "I was interrupted before I was done. It is kept, and I will go on.",
-    ),
-    (
-        "stuck",
-        "I tried several times and did not get on, so I stopped trying. Please have a look.",
-    ),
-    (
-        "paused",
-        "I reached the limit you set for today and go on when it ends.",
-    ),
-];
+/// How long a request waits for the model before the person is asked.
+const JUDGING: SignedDuration = SignedDuration::from_mins(2);
+
+const LONGEST_WHY: usize = 1_000;
 
 impl Gate {
-    /// Keeps what the person sees in step with what is kept.
-    pub(super) async fn post_forever(self) {
+    /// Shows what waits to be decided on, once it is not what the caller has
+    /// seen.
+    pub(super) async fn show_pending(&self, asked: &Asked) -> Result<Value> {
+        let seen = asked.number("seen");
+        let wait = Duration::from_secs(asked.number("wait").unwrap_or(0).min(300));
+        let until = tokio::time::Instant::now() + wait;
+        let mut news = self.0.pending.subscribe();
         loop {
-            // A service that does not answer is asked again at the next turn.
-            let _ = self.post().await;
-            let _ = tokio::time::timeout(self.0.pace, self.0.posts.notified()).await;
+            // Read before the requests: a change in between is then shown
+            // twice, and never missed.
+            let revision = *news.borrow_and_update();
+            if seen != Some(revision) || tokio::time::Instant::now() >= until {
+                // A rule written after something was said holds for it too.
+                let rules = self.usable_rules().await?;
+                let now = self.now();
+                return self.0.store.write(|session| {
+                    if let Some(rules) = &rules {
+                        self.forget_forbidden(session, rules, now)?;
+                    }
+                    let mut pending = json!({ "revision": revision, "judge": [], "waiting": [] });
+                    for request in session.open_requests()? {
+                        let list = match request.state {
+                            State::Judging => "judge",
+                            State::Waiting => "waiting",
+                            _ => continue,
+                        };
+                        let mut shown = describe_whole(&request);
+                        let content = session.content(request.id)?;
+                        shown["shows"] = json!(content.map(|content| content.shows));
+                        shown["words"] = words_for(session, request.id, rules.is_some())?.into();
+                        if let Some(list) = pending[list].as_array_mut() {
+                            list.push(shown);
+                        }
+                    }
+                    Ok(pending)
+                });
+            }
+            let _ = tokio::time::timeout_at(until, news.changed()).await;
         }
     }
 
-    async fn post(&self) -> Result<()> {
-        let open = self.0.store.read(|session| session.open_requests())?;
-        let Some((account, service)) = self.person() else {
-            for request in open {
-                self.forget_question(&request)?;
-            }
-            return Ok(());
+    /// The model's verdict. It can let a request pass that nothing forbids, or
+    /// leave it to the person.
+    pub(super) fn take_verdict(&self, asked: &Asked) -> Result<Value> {
+        let (id, round) = named(asked)?;
+        let verdict = asked.need("verdict")?;
+        let passes = match verdict {
+            "pass" => true,
+            "ask" => false,
+            _ => return Err(GateError::malformed("verdict must be pass or ask")),
         };
-        let person = service.person().ok_or(GateError::UnknownAccount)?;
-        // What cannot be shown now must not keep back what comes after it. It
-        // is tried again at the next turn.
-        for request in open {
-            if request
-                .question
-                .as_ref()
-                .is_some_and(|posted| posted.account != account)
-            {
-                self.forget_question(&request)?;
-            } else {
-                let _ = self.show(&account, person, request).await;
-            }
-        }
-        self.settle_leftovers(person).await;
-        let mut after = 0;
-        while let Some(notice) = self.0.store.read(|session| session.next_notice(after))? {
-            after = notice.n;
-            let _ = self.post_notice(person, &notice).await;
-        }
-        Ok(())
-    }
-
-    async fn post_notice(&self, person: &dyn Person, notice: &Notice) -> Result<()> {
-        let thread = notice.thread.as_deref();
-        let found = match notice.tried {
-            true => told(person, thread, &notice.mark).await?,
-            false => None,
-        };
-        let at = match found {
-            Some(at) => at,
-            None => {
-                self.0
-                    .store
-                    .write(|session| session.tried_notice(notice.n))?;
-                match person.tell(&notice.text, thread, &notice.mark).await {
-                    Ok(at) => at,
-                    Err(GateError::ServiceRefused(why)) => format!("refused:{why}"),
-                    Err(error) => return Err(error),
-                }
-            }
-        };
-        self.0
-            .store
-            .write(|session| session.sent_notice(notice.n, &at))
-    }
-
-    /// The account of the question is gone, so nobody sees it any more.
-    fn forget_question(&self, request: &Request) -> Result<()> {
-        let posted_elsewhere = request.question.is_some();
-        if !posted_elsewhere || request.shown.as_deref() == Some(&request.showing()) {
-            return Ok(());
-        }
-        self.0.store.write(|session| {
-            let mut request = session.request(request.id)?;
-            // While it waits, a newly connected account takes the question over.
-            if request.state == State::Waiting {
-                request.question = None;
-                request.shown = None;
-            } else {
-                request.shown = Some(request.showing());
-            }
-            session.save_request(&request)
-        })
-    }
-
-    async fn show(&self, account: &str, person: &dyn Person, request: Request) -> Result<()> {
-        let showing = request.showing();
-        if request.shown.as_deref() == Some(&showing) {
-            return Ok(());
-        }
-        let waits = request.state == State::Waiting;
-        let Some(posted) = &request.question else {
-            return match waits {
-                true => self.pose(account, person, request).await,
-                false => Ok(()),
-            };
-        };
-        let at = match &posted.at {
-            Some(at) => Some(at.clone()),
-            // Gate stopped, or the connection broke, while posting it.
-            None => {
-                let mark = question_mark(&request, posted.round);
-                told(person, posted.thread.as_deref(), &mark).await?
-            }
-        };
-        let current = posted.round == request.round;
-        match at {
-            None if waits => self.pose(account, person, request).await,
-            None => self.save_shown(request.id, None, &showing),
-            Some(at) if waits && current => self.save_shown(request.id, Some(&at), &showing),
-            Some(at) => {
-                let question = self.question(&request, posted.round)?;
-                let result = match waits {
-                    true => "Who can see it has changed since. I ask again below.".into(),
-                    false => result(&request),
-                };
-                match person.settle(&question, &at, &result).await {
-                    // Such as a question the person deleted.
-                    Ok(()) | Err(GateError::ServiceRefused(_)) => {}
-                    Err(error) => return Err(error),
-                }
-                match waits {
-                    true => self.pose(account, person, request).await,
-                    false => self.save_shown(request.id, Some(&at), &showing),
-                }
-            }
-        }
-    }
-
-    /// Posts the question, noting first that it is about to.
-    async fn pose(&self, account: &str, person: &dyn Person, request: Request) -> Result<()> {
-        let thread = place_of(&request.subject)
-            .filter(|place| place.account == account && place.channel == person.channel())
-            .map(|place| place.thread);
-        let round = request.round;
-        let posted = Posted {
-            round,
-            account: account.into(),
-            thread,
-            at: None,
-        };
-        self.0.store.write(|session| {
-            let mut request = session.request(request.id)?;
-            request.question = Some(posted.clone());
-            request.shown = None;
-            session.save_request(&request)
-        })?;
-        let mut question = self.question(&request, round)?;
-        question.thread = posted.thread;
-        let at = match person.ask(&question, &question_mark(&request, round)).await {
-            Ok(at) => at,
-            Err(GateError::ServiceRefused(why)) => {
-                // It can still be answered with the command.
-                self.0.store.write(|session| {
-                    session.record(
-                        self.now(),
-                        "question_refused",
-                        Some(request.id),
-                        &json!({ "why": why }),
-                    )
-                })?;
-                String::new()
-            }
-            Err(error) => return Err(error),
-        };
-        self.save_shown(request.id, Some(&at), &format!("waiting:{round}"))
-    }
-
-    fn save_shown(&self, id: i64, at: Option<&str>, shown: &str) -> Result<()> {
-        self.0.store.write(|session| {
-            let mut request = session.request(id)?;
-            if let (Some(posted), Some(at)) = (&mut request.question, at) {
-                posted.at = Some(at.into());
-            }
-            request.shown = Some(shown.into());
-            session.save_request(&request)
-        })
-    }
-
-    fn question(&self, request: &Request, round: u32) -> Result<Question> {
-        let content = self.0.store.read(|session| session.content(request.id))?;
-        Ok(Question {
-            request: request.id,
-            round,
-            account: request.account.clone(),
-            summary: request.summary.clone(),
-            target: request.target.clone(),
-            reach: request.reach.clone(),
-            class: request.class,
-            earlier: request.earlier,
-            notifies: request.notifies.clone(),
-            content: content.map(|content| content.shows).unwrap_or_default(),
-            reason: request.reason.clone(),
-            expires: request.expires,
-            thread: request
-                .question
-                .as_ref()
-                .and_then(|posted| posted.thread.clone()),
-        })
-    }
-
-    async fn settle_leftovers(&self, person: &dyn Person) {
-        let leftovers = std::mem::take(
-            &mut *self
-                .0
-                .leftovers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for (id, at) in leftovers {
-            let Ok(request) = self.0.store.read(|session| session.request(id)) else {
-                continue;
-            };
-            if let Ok(question) = self.question(&request, request.round) {
-                let text = "This question is no longer open. Nothing was done with your answer.";
-                // Only tidies up; an answer given here never counts.
-                let _ = person.settle(&question, &at, text).await;
-            }
-        }
-    }
-
-    /// A pressed button counts on the message where Gate asked, and nowhere
-    /// else.
-    pub(super) fn press(&self, account: &str, press: &Press) -> Result<()> {
-        let now = self.now();
-        let leftover = self.0.store.write(|session| {
-            let Ok(mut request) = session.request(press.request) else {
-                return Ok(true);
-            };
-            let there = request.question.as_mut().is_some_and(|posted| {
-                let same = posted.account == account && posted.round == press.round;
-                // Pressed before Gate learned that the question had arrived.
-                let first = same && posted.at.is_none();
-                if first {
-                    posted.at = Some(press.at.clone());
-                }
-                first || same && posted.at.as_deref() == Some(&press.at)
-            });
-            if !there || request.state != State::Waiting || request.round != press.round {
-                session.record(
-                    now,
-                    "press_ignored",
-                    Some(press.request),
-                    &json!({ "state": request.state, "round": press.round }),
-                )?;
-                // A second press on the question itself: that message shows
-                // what became of the request, and goes on doing so.
-                let shown = request.question.and_then(|posted| posted.at);
-                return Ok(shown.as_deref() != Some(&press.at));
-            }
-            self.settle_answer(session, &mut request, press.yes, "button", now)?;
-            Ok(false)
-        })?;
-        if leftover {
-            self.0
-                .leftovers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((press.request, press.at.clone()));
-        }
-        self.0.acts.notify_one();
-        self.0.posts.notify_one();
-        Ok(())
-    }
-
-    fn settle_answer(
-        &self,
-        session: &crate::store::Session,
-        request: &mut Request,
-        yes: bool,
-        via: &str,
-        now: Timestamp,
-    ) -> Result<()> {
-        if now >= request.expires {
-            return self.change(session, request, State::Expired, None, now);
-        }
-        request.decided = Some(Decision::Person {
-            answer: if yes { "yes" } else { "no" }.into(),
-            via: via.into(),
-        });
-        request.decided_at = Some(now);
-        session.record(
-            now,
-            "answered",
-            Some(request.id),
-            &json!({ "answer": if yes { "yes" } else { "no" }, "via": via }),
-        )?;
-        let (state, why) = match yes {
-            true => (State::Approved, None),
-            false => (State::Refused, Some("person")),
-        };
-        self.change(session, request, state, why, now)
-    }
-
-    /// The person answers on the machine. They name the round they read, so
-    /// that a question which changed meanwhile is not answered unseen.
-    pub(super) fn answer_by_command(&self, asked: &Asked, yes: bool) -> Result<Value> {
-        let (id, round) = asked.request()?;
-        if yes && round.is_none() {
-            return Err(GateError::malformed(
-                "name the request with its version, such as 12@1, as `request 12` shows it",
-            ));
-        }
+        let why: String = asked.need("why")?.chars().take(LONGEST_WHY).collect();
         let now = self.now();
         let request = self.0.store.write(|session| {
             let mut request = session.request(id)?;
+            if request.state != State::Judging {
+                return Err(GateError::NotWaiting);
+            }
+            if request.round != round {
+                return Err(GateError::StaleVersion);
+            }
+            if now >= request.expires {
+                self.change(session, &mut request, State::Expired, None, now)?;
+                return Ok(request);
+            }
+            request.judged = Some(Judged {
+                verdict: verdict.into(),
+                why: Some(why.clone()),
+            });
+            // The record cannot be erased, and the reason can repeat a text.
+            session.record(now, "judged", Some(id), &json!({ "verdict": verdict }))?;
+            if passes {
+                request.decided = Some(Decision::Model { why: Some(why) });
+                request.decided_at = Some(now);
+                self.change(session, &mut request, State::Approved, None, now)?;
+            } else {
+                self.change(session, &mut request, State::Waiting, Some("model"), now)?;
+            }
+            Ok(request)
+        })?;
+        self.decided(request)
+    }
+
+    /// The person's answer. It names the version they read, so that a request
+    /// which changed meanwhile is not approved unseen.
+    pub(super) async fn take_answer(
+        &self,
+        entrance: &Entrance,
+        asked: &Asked,
+        yes: bool,
+    ) -> Result<Value> {
+        let (id, round) = match yes {
+            true => named(asked).map(|(id, round)| (id, Some(round)))?,
+            false => asked.request()?,
+        };
+        let open = |session: &Session| {
+            let request = session.request(id)?;
             if round.is_some_and(|round| round != request.round) {
                 return Err(GateError::StaleVersion);
             }
-            if request.state != State::Waiting {
-                return Err(GateError::NotWaiting);
+            match is_undecided(request.state) {
+                true => Ok(request),
+                false => Err(GateError::NotWaiting),
             }
-            self.settle_answer(session, &mut request, yes, "command", now)?;
+        };
+        let reworded = match asked.text("text") {
+            Some(text) => {
+                let request = self.0.store.read(open)?;
+                Some(self.reword(&request, text).await?)
+            }
+            None => None,
+        };
+        let via = match entrance {
+            Entrance::Akasha => "desk",
+            _ => "command",
+        };
+        let now = self.now();
+        let request = self.0.store.write(|session| {
+            // Once more, since rendering the new text took a while.
+            let mut request = open(session)?;
+            if now >= request.expires {
+                self.change(session, &mut request, State::Expired, None, now)?;
+                return Ok(request);
+            }
+            let changed = match reworded {
+                Some(reworded) => self.put_text(session, &mut request, reworded)?,
+                None => false,
+            };
+            let answer = if yes { "yes" } else { "no" };
+            request.decided = Some(Decision::Person {
+                answer: answer.into(),
+                via: via.into(),
+                changed,
+            });
+            request.decided_at = Some(now);
+            let entry = json!({ "answer": answer, "via": via, "changed": changed });
+            session.record(now, "answered", Some(id), &entry)?;
+            let (state, why) = match yes {
+                true => (State::Approved, None),
+                false => (State::Refused, Some("person")),
+            };
+            self.change(session, &mut request, state, why, now)?;
             Ok(request)
         })?;
+        self.decided(request)
+    }
+
+    fn decided(&self, request: Request) -> Result<Value> {
         self.0.acts.notify_one();
-        self.0.posts.notify_one();
         match request.state {
             State::Expired => Err(GateError::NotWaiting),
-            _ => Ok(json!({ "request": describe(&request) })),
+            _ => Ok(json!({ "request": describe_whole(&request) })),
         }
+    }
+
+    async fn reword(&self, request: &Request, text: &str) -> Result<Reworded> {
+        if !request.editable {
+            return Err(GateError::malformed("the text of this request is fixed"));
+        }
+        let live = self.live(&request.account)?;
+        if live.connection != request.connection {
+            return Err(GateError::NotWaiting);
+        }
+        let content = self.0.store.read(|session| session.content(request.id))?;
+        let content = content.ok_or(GateError::NotWaiting)?;
+        live.service
+            .reword(&request.target, &content.payload, text)
+            .await
+    }
+
+    /// Puts the person's text in the place of the one it was asked with.
+    /// False when it is the same in the end.
+    fn put_text(
+        &self,
+        session: &Session,
+        request: &mut Request,
+        reworded: Reworded,
+    ) -> Result<bool> {
+        let mut content = session.content(request.id)?.ok_or(GateError::NotWaiting)?;
+        if content.shows == reworded.shows {
+            return Ok(content.before.is_some());
+        }
+        // A request asked about twice can have been changed twice. What counts
+        // is the text it was asked with.
+        let shown = std::mem::replace(&mut content.shows, reworded.shows);
+        content.before = Some(content.before.unwrap_or(shown)).filter(|one| *one != content.shows);
+        content.payload = reworded.payload;
+        session.set_content(request.id, &content)?;
+        request.notifies = reworded.notifies;
+        request.digest = request.digest_of(&content.payload);
+        Ok(content.before.is_some())
     }
 
     /// The person takes a refusal back, so that the same can be asked again.
@@ -371,112 +230,51 @@ impl Gate {
     }
 
     pub(super) fn expire(&self, now: Timestamp) -> Result<()> {
-        let expired = self.0.store.write(|session| {
-            let mut expired = false;
+        self.0.store.write(|session| {
             for mut request in session.open_requests()? {
-                if matches!(request.state, State::Waiting | State::Approved)
-                    && now >= request.expires
-                {
+                let undone = is_undecided(request.state) || request.state == State::Approved;
+                if undone && now >= request.expires {
                     self.change(session, &mut request, State::Expired, None, now)?;
-                    expired = true;
+                } else if request.state == State::Judging && now >= request.updated + JUDGING {
+                    let why = Some("not_judged");
+                    self.change(session, &mut request, State::Waiting, why, now)?;
                 }
             }
-            Ok(expired)
-        })?;
-        if expired {
-            self.0.posts.notify_one();
+            Ok(())
+        })
+    }
+
+    /// What the person said is no longer what it was. A verdict about a
+    /// request that rested on it is then one about something else, while the
+    /// person knows what they said.
+    pub(super) fn reconsider(&self, session: &Session, subjects: &[String]) -> Result<()> {
+        for mut request in session.open_requests()? {
+            if is_undecided(request.state) && subjects.contains(&request_words(request.id)) {
+                if request.state == State::Judging {
+                    request.round += 1;
+                    session.save_request(&request)?;
+                }
+                self.0.pending.send_modify(|count| *count += 1);
+            }
         }
         Ok(())
     }
+}
 
-    /// Reflex has Gate say one of a few fixed things.
-    pub(super) fn notify_person(&self, asked: &Asked) -> Result<Value> {
-        let name = asked.need("notice")?;
-        let key = asked.need("key")?;
-        let (_, text) = NOTICES
-            .iter()
-            .find(|(one, _)| *one == name)
-            .ok_or_else(|| {
-                GateError::malformed("notice must be delayed, stopped, stuck or paused")
-            })?;
-        let text = match asked.text("task") {
-            Some(task) => format!("Task {}: {text}", plain_task(task)?),
-            None => (*text).into(),
-        };
-        let thread = match asked.text("conversation") {
-            Some(conversation) => Some(
-                Place::parse(conversation)
-                    .filter(|place| self.is_with_person(place))
-                    .ok_or_else(|| {
-                        GateError::malformed("conversation must be one that an arrival named")
-                    })?
-                    .thread,
-            ),
-            None => None,
-        };
-        let now = self.now();
-        let news = self.0.store.write(|session| {
-            if !session.notify(Some(key), &text, thread.as_deref(), &random())? {
-                return match session.noticed(key)? {
-                    Some(before) if before == text => Ok(false),
-                    _ => Err(GateError::KeyReused),
-                };
-            }
-            session.record(
-                now,
-                "notice",
-                None,
-                &json!({ "entrance": "reflex", "notice": name, "task": asked.text("task"),
-                         "thread": thread }),
-            )?;
-            Ok(true)
-        })?;
-        self.0.posts.notify_one();
-        Ok(json!({ "notice": name, "repeat": !news }))
+impl Request {
+    /// Names an action with this payload, to notice the same one asked again.
+    pub(super) fn digest_of(&self, payload: &Value) -> String {
+        hash(&json!([self.connection, self.action, self.target.id, payload]).to_string())
     }
 }
 
-/// Finds a message of Gate's own. Where the service refuses to look, such as
-/// in a thread that is gone, it counts as not found.
-async fn told(person: &dyn Person, thread: Option<&str>, mark: &str) -> Result<Option<String>> {
-    match person.told(thread, mark).await {
-        Err(GateError::ServiceRefused(_)) => Ok(None),
-        found => found,
-    }
-}
-
-fn question_mark(request: &Request, round: u32) -> String {
-    format!("{}-q{}", request.mark, number(round.into()))
-}
-
-/// What became of a request, in the words its question ends with.
-fn result(request: &Request) -> String {
-    let link = request
-        .outcome
-        .as_ref()
-        .and_then(|outcome| outcome.link.as_ref())
-        .map(|link| format!("\n{link}"))
-        .unwrap_or_default();
-    match (request.state, &request.decided) {
-        (State::Approved | State::Sending, _) => "You agreed. I am on it.".into(),
-        (State::Done, _) => format!("Done.{link}"),
-        (State::Failed, _) => format!(
-            "You agreed, but it was not done ({}).",
-            request.why.as_deref().unwrap_or("unnamed")
-        ),
-        (State::Unknown, _) if !request.looked => "You agreed. I am on it.".into(),
-        (State::Unknown, _) => {
-            "You agreed, but I could not find out whether it was done. I will not repeat it.".into()
-        }
-        (State::Refused, Some(Decision::Rule { .. })) => {
-            "Not done: one of your rules forbids it now.".into()
-        }
-        (State::Refused, _) => "You refused. Nothing was sent.".into(),
-        (State::Expired, Some(Decision::Person { .. })) => {
-            "You agreed, but it could not be done in time. Nothing was sent.".into()
-        }
-        (State::Expired, _) => "Nobody answered in time. Nothing was sent.".into(),
-        (State::Withdrawn, _) => "Your secretary withdrew this. Nothing was sent.".into(),
-        (State::Waiting, _) => "This waits for your answer.".into(),
+/// The request with the version that was read.
+fn named(asked: &Asked) -> Result<(i64, u32)> {
+    match asked.request()? {
+        (id, Some(round)) => Ok((id, round)),
+        (id, None) => Err(GateError::malformed(format!(
+            "name the request with its version, as `request {}` shows it in `ref`",
+            number(id.unsigned_abs())
+        ))),
     }
 }

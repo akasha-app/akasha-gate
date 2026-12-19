@@ -8,15 +8,15 @@ mod words;
 
 use crate::error::{GateError, Result};
 use crate::service::{
-    Caller, Connector, Ear, Facts, Keys, Person, Plan, Question, Reach, Reference, Sent, Service,
-    SignedIn, Target, Task,
+    Caller, Connector, Ear, Facts, Keys, Note, Person, Plan, Reach, Reference, Reworded, Sent,
+    Service, SignedIn, Target, Task,
 };
 use client::{Client, Trouble};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The definition of the app, for the person to create it from.
 pub const MANIFEST: &str = include_str!("slack/app.json");
@@ -149,6 +149,7 @@ impl Connector for Slack {
             client: Client::new(&self.api, &keys)?,
             quiet: self.quiet,
             retry: self.retry,
+            names: Mutex::default(),
         }))
     }
 }
@@ -173,7 +174,20 @@ struct Workspace {
     client: Client,
     quiet: Duration,
     retry: Duration,
+    /// Names of members and channels as last looked up, or that Slack gave
+    /// none, with when.
+    names: Mutex<BTreeMap<String, (Instant, Option<String>)>>,
 }
+
+/// How long a name is taken for the present one, and how long Gate does not
+/// ask again after it got none.
+const NAME_KEPT: Duration = Duration::from_secs(60 * 60);
+const NO_NAME_KEPT: Duration = Duration::from_secs(60);
+/// A message waits no longer for the names in it.
+const NAME_PATIENCE: Duration = Duration::from_secs(5);
+
+/// The sign that a message was heard.
+const HEARD: &str = "eyes";
 
 fn is_id(text: &str, kinds: &str) -> bool {
     text.len() >= 2
@@ -368,21 +382,28 @@ impl Workspace {
         let text = fields
             .get("text")
             .ok_or_else(|| GateError::malformed("input needs `text`"))?;
-        if text.chars().count() > LONGEST_TEXT {
-            return Err(GateError::malformed(
-                "text must be at most 30000 characters",
-            ));
-        }
-        let target = self.find_target(fields.get("to").unwrap_or(PERSON)).await?;
+        check_length(text)?;
+        // A run for a thread of a channel answers there.
+        let home = match caller {
+            Caller::Run {
+                home: Some(home), ..
+            } if fields.get("to").is_none() && home.channel != self.profile.channel => Some(home),
+            _ => None,
+        };
+        let name = home.map_or(PERSON, |home| home.channel.as_str());
+        let target = self.find_target(fields.get("to").unwrap_or(name)).await?;
         let private = target.id == self.profile.channel;
-        let mut thread = fields.get("thread").map(str::to_owned);
+        let mut thread = fields
+            .get("thread")
+            .or(home.map(|home| home.thread.as_str()))
+            .map(str::to_owned);
         if thread.as_deref().is_some_and(|thread| !is_time(thread)) {
             return Err(GateError::malformed(
                 "thread must be the time of a message, such as 1797671857.904840",
             ));
         }
         if private {
-            thread = own_thread(thread, caller)?;
+            thread = self.own_thread(thread, caller)?;
         }
         let summary = match &thread {
             Some(thread) if !private => {
@@ -410,6 +431,7 @@ impl Workspace {
             notifies,
             shows: text.into(),
             payload: json!({ "channel": target.id, "thread": thread, "text": text }),
+            editable: true,
             target,
         })
     }
@@ -451,7 +473,7 @@ impl Workspace {
             let mut thread = fields.get("thread").map(str::to_owned);
             if target.id == self.profile.channel && matches!(caller, Caller::Run { .. }) {
                 // The rest of the conversation is for other runs.
-                thread = own_thread(thread, caller)?;
+                thread = self.own_thread(thread, caller)?;
                 if thread.is_none() {
                     return Err(GateError::NotAllowed);
                 }
@@ -497,6 +519,7 @@ impl Workspace {
             notifies: Vec::new(),
             shows: String::new(),
             payload,
+            editable: false,
         })
     }
 
@@ -660,15 +683,88 @@ impl Workspace {
 
     async fn catch_up(&self, since: &str, ear: &dyn Ear) -> Result<()> {
         let (missed, complete) = self.missed(since).await?;
-        let arrivals = missed
-            .into_iter()
-            .filter_map(|mut message| {
-                message["channel"] = self.profile.channel.as_str().into();
-                words::arrival(&self.account, &self.profile, &message)
-            })
-            .collect();
-        ear.arrived(arrivals)?;
+        let mut missed = missed;
+        for message in &mut missed {
+            message["channel"] = self.profile.channel.as_str().into();
+        }
+        self.hand_on(ear, &missed).await?;
         ear.caught_up(&complete)
+    }
+
+    /// Gives the ear what message events hold.
+    async fn hand_on(&self, ear: &dyn Ear, events: &[Value]) -> Result<()> {
+        let mut arrivals = Vec::new();
+        for event in events {
+            let Some(mut arrival) = words::arrival(&self.account, &self.profile, event) else {
+                continue;
+            };
+            if let Some(user) = arrival.body["user"].as_str().map(str::to_owned)
+                && let Some(name) = self.known_name(&user).await
+            {
+                arrival.body["user_name"] = name.into();
+            }
+            if !arrival.direct
+                && let Some(name) = self.known_name(&arrival.target.id).await
+            {
+                arrival.body["channel_name"] = format!("#{name}").into();
+            }
+            arrivals.push(arrival);
+        }
+        ear.arrived(arrivals)
+    }
+
+    /// The name of a member or a channel, where Slack gives it in time.
+    async fn known_name(&self, id: &str) -> Option<String> {
+        let names = || self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, name)) = names().get(id) {
+            let kept = match name {
+                Some(_) => NAME_KEPT,
+                None => NO_NAME_KEPT,
+            };
+            if at.elapsed() < kept {
+                return name.clone();
+            }
+        }
+        let name = tokio::time::timeout(NAME_PATIENCE, self.look_up_name(id)).await;
+        let name = name.ok().and_then(Result::ok).flatten();
+        names().insert(id.into(), (Instant::now(), name.clone()));
+        name
+    }
+
+    async fn look_up_name(&self, id: &str) -> Result<Option<String>, Trouble> {
+        let name = if is_id(id, "UW") {
+            let found = self.client.call("users.info", &[("user", id)]).await?;
+            name_of(&found["user"])
+        } else {
+            let form = [("channel", id)];
+            let found = self.client.call("conversations.info", &form).await?;
+            found["channel"]["name"].clone()
+        };
+        Ok(name.as_str().map(Into::into))
+    }
+
+    /// In the direct conversation a run keeps to the threads of its own work.
+    fn own_thread(&self, asked: Option<String>, caller: &Caller) -> Result<Option<String>> {
+        let Caller::Run { home, threads } = caller else {
+            return Ok(asked);
+        };
+        match asked {
+            Some(thread) if threads.contains(&thread) => Ok(Some(thread)),
+            Some(_) => Err(GateError::NotAllowed),
+            None => Ok(home
+                .as_ref()
+                .filter(|place| place.channel == self.profile.channel)
+                .map(|place| place.thread.clone())),
+        }
+    }
+}
+
+fn check_length(text: &str) -> Result<()> {
+    match text.chars().count() > LONGEST_TEXT {
+        true => Err(GateError::malformed(
+            "text must be at most 30000 characters",
+        )),
+        false => Ok(()),
     }
 }
 
@@ -677,18 +773,6 @@ fn time_of(message: &Value) -> &str {
         .as_str()
         .or_else(|| message["message"]["edited"]["ts"].as_str())
         .unwrap_or_default()
-}
-
-/// In the direct conversation a run keeps to the threads of its own work.
-fn own_thread(asked: Option<String>, caller: &Caller) -> Result<Option<String>> {
-    let Caller::Run { home, threads } = caller else {
-        return Ok(asked);
-    };
-    match asked {
-        Some(thread) if threads.contains(&thread) => Ok(Some(thread)),
-        Some(_) => Err(GateError::NotAllowed),
-        None => Ok(home.as_ref().map(|place| place.thread.clone())),
-    }
 }
 
 fn channel_target(channel: &Value) -> Result<Target> {
@@ -804,6 +888,27 @@ impl Service for Workspace {
         })
     }
 
+    fn reword<'a>(
+        &'a self,
+        target: &'a Target,
+        payload: &'a Value,
+        text: &'a str,
+    ) -> Task<'a, Result<Reworded>> {
+        Box::pin(async move {
+            check_length(text)?;
+            let mut payload = payload.clone();
+            payload["text"] = text.into();
+            Ok(Reworded {
+                notifies: match target.id == self.profile.channel {
+                    true => Vec::new(),
+                    false => self.notified(text).await?,
+                },
+                shows: text.into(),
+                payload,
+            })
+        })
+    }
+
     fn perform<'a>(
         &'a self,
         target: &'a Target,
@@ -868,6 +973,21 @@ impl Service for Workspace {
         })
     }
 
+    fn sign<'a>(&'a self, message: &'a str, shown: bool) -> Task<'a, Result<()>> {
+        Box::pin(async move {
+            let (channel, time) = message.split_once(':').ok_or(GateError::UnknownTarget)?;
+            let (method, already) = match shown {
+                true => ("reactions.add", "already_reacted"),
+                false => ("reactions.remove", "no_reaction"),
+            };
+            let form = [("channel", channel), ("timestamp", time), ("name", HEARD)];
+            match self.client.call(method, &form).await {
+                Err(Trouble::Refused(why)) if why == already => Ok(()),
+                done => Ok(done.map(|_| ())?),
+            }
+        })
+    }
+
     fn person(&self) -> Option<&dyn Person> {
         Some(self)
     }
@@ -882,56 +1002,40 @@ impl Person for Workspace {
         &self.profile.channel
     }
 
-    fn ask<'a>(&'a self, question: &'a Question, mark: &'a str) -> Task<'a, Result<String>> {
-        Box::pin(async move {
-            let (text, blocks) = show::question(question, mark);
-            Ok(self
-                .post(
-                    &self.profile.channel,
-                    question.thread.as_deref(),
-                    &text,
-                    Some(&blocks),
-                    mark,
-                )
-                .await?)
-        })
-    }
-
-    fn settle<'a>(
-        &'a self,
-        question: &'a Question,
-        at: &'a str,
-        result: &'a str,
-    ) -> Task<'a, Result<()>> {
-        Box::pin(async move {
-            let (text, blocks) = show::settled(question, result);
-            let blocks = blocks.to_string();
-            self.client
-                .call(
-                    "chat.update",
-                    &[
-                        ("channel", &self.profile.channel),
-                        ("ts", at),
-                        ("text", &text),
-                        ("blocks", &blocks),
-                    ],
-                )
-                .await?;
-            Ok(())
-        })
-    }
-
     fn tell<'a>(
         &'a self,
-        text: &'a str,
+        note: &'a Note,
         thread: Option<&'a str>,
         mark: &'a str,
     ) -> Task<'a, Result<String>> {
         Box::pin(async move {
-            let (text, blocks) = show::notice(text, mark);
+            let (text, blocks) = show::note(note, mark);
             Ok(self
                 .post(&self.profile.channel, thread, &text, Some(&blocks), mark)
                 .await?)
+        })
+    }
+
+    fn restate<'a>(&'a self, at: &'a str, note: &'a Note, mark: &'a str) -> Task<'a, Result<()>> {
+        Box::pin(async move {
+            let (text, blocks) = show::note(note, mark);
+            let blocks = blocks.to_string();
+            let form = [
+                ("channel", self.profile.channel.as_str()),
+                ("ts", at),
+                ("text", &text),
+                ("blocks", &blocks),
+            ];
+            self.client.call("chat.update", &form).await?;
+            Ok(())
+        })
+    }
+
+    fn take_back<'a>(&'a self, at: &'a str) -> Task<'a, Result<()>> {
+        Box::pin(async move {
+            let form = [("channel", self.profile.channel.as_str()), ("ts", at)];
+            self.client.call("chat.delete", &form).await?;
+            Ok(())
         })
     }
 

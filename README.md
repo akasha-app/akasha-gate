@@ -6,14 +6,21 @@ limits you set.
 An assistant that can post in Slack can also post the wrong thing to the
 wrong people, and text it read somewhere can talk it into doing so. Gate
 keeps the keys where the assistant cannot reach them. The assistant asks,
-Gate decides: what only you see happens at once, what reaches others waits
-until you press a button. Everything is recorded, and nothing is sent twice.
+Gate decides. What only you see happens at once. What reaches others follows
+your rules first. Where no rule decides, a model may let pass what follows from
+your own words, and the rest waits for you. Everything is recorded, and nothing
+is sent twice.
+
+Gate is a component of [Akasha](https://github.com/akasha-app/akasha), which
+starts the assistant, asks the model and shows you what waits. Gate itself talks
+to no model and works without Akasha too: whatever nobody judges waits for your
+command.
 
 Gate is also the secretary's ear. What you write to it in Slack is kept
 before Slack is told that it arrived, and comes up again until somebody has
 taken care of it.
 
-**First version, not released yet.** It was built and tested against a
+**First version, experimental.** It was built and tested against a
 stand-in for Slack and tried only briefly with a real workspace; see
 [what is untested](#what-is-untested).
 
@@ -77,20 +84,29 @@ akasha-gate approve 12@1
 akasha-gate record --text
 ```
 
-You answer questions with the buttons in Slack or with the command. To be
-asked less, or never:
+You decide in Akasha's Desk or with the command. Nothing you write in Slack
+approves a request; Gate only says there that something waits. To send your own
+text instead, add it: `approve 12@1 --text="..."`. To be asked less, or never:
 
 ```sh
 akasha-gate allow studio message.post --to "#proofs" --per-day 5 --until 2027-03-31
 akasha-gate never studio "*" --to "#payroll"
 ```
 
-The rules live in `rules.toml`, which you can also edit.
+The rules live in `rules.toml`, which you can also edit. What the model should go
+by, you write in sentences into `policy.md` beside it.
+
+To remove a text that should not be kept, find what holds it and erase that:
+
+```sh
+akasha-gate erase --find "some words of it"
+akasha-gate erase --ids request:12
+```
 
 ## Keep the assistant out
 
 Gate protects nothing from an assistant that runs as you without
-confinement: it could press your side of the command, or read the keychain.
+confinement: it could use your side of the command, or read the keychain.
 Whoever starts the assistant has to confine it so that it reaches
 
 - the directory of its own run's socket, and nothing else of Gate's
@@ -119,9 +135,10 @@ the vault is lost, and you connect again with new tokens.
 ## What is untested
 
 In one real workspace Gate connected, took in a message the person typed,
-answered in its thread, asked before posting to a private channel, and posted
-once after the button was pressed. Everything else was tried only against the
-stand-in. Two things in particular rest on Slack's documentation, which is
+answered in its thread, and posted once to a private channel after the person had
+agreed. Everything else was tried only against the stand-in, such as words in a
+channel that name the app, the message that says how much waits, and the reaction
+that shows that a message was heard. Two things in particular rest on Slack's documentation, which is
 silent or contradicts itself:
 
 - **How a message looks that a program posted in your name.** Until that is

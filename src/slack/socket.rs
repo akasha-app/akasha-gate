@@ -3,9 +3,9 @@
 //! An event is confirmed only after it was kept, because Slack does not send a
 //! confirmed one again.
 
-use super::{Workspace, words};
+use super::Workspace;
 use crate::error::GateError;
-use crate::service::{Ear, Press};
+use crate::service::Ear;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -68,7 +68,7 @@ async fn listen_once(workspace: &Workspace, ear: &Arc<dyn Ear>) -> Result<(), En
     let _standing = Standing(Arc::clone(ear));
     let since = ear.connected()?;
     // What was missed comes before what is new. Until it is in, new messages
-    // wait unconfirmed, while a pressed button is answered at once.
+    // wait unconfirmed.
     let catching = async {
         match since {
             Some(since) => workspace.catch_up(&since, ear.as_ref()).await,
@@ -93,7 +93,7 @@ async fn listen_once(workspace: &Workspace, ear: &Arc<dyn Ear>) -> Result<(), En
                 }
                 caught_up = true;
                 for event in std::mem::take(&mut waiting) {
-                    take(workspace, ear.as_ref(), &event)?;
+                    take(workspace, ear.as_ref(), &event).await?;
                     confirm(&mut socket, &event).await?;
                 }
                 continue;
@@ -130,7 +130,7 @@ async fn listen_once(workspace: &Workspace, ear: &Arc<dyn Ear>) -> Result<(), En
             waiting.push(event);
             continue;
         }
-        take(workspace, ear.as_ref(), &event)?;
+        take(workspace, ear.as_ref(), &event).await?;
         confirm(&mut socket, &event).await?;
     }
 }
@@ -148,46 +148,16 @@ where
 }
 
 /// Keeps what an event holds. When this fails the event stays unconfirmed.
-fn take(workspace: &Workspace, ear: &dyn Ear, event: &Value) -> Result<(), GateError> {
+async fn take(workspace: &Workspace, ear: &dyn Ear, event: &Value) -> Result<(), GateError> {
     let payload = &event["payload"];
     let profile = &workspace.profile;
     if event["type"] == "events_api" {
         let message = &payload["event"];
-        if payload["team_id"] == profile.team.as_str()
-            && message["type"] == "message"
-            && let Some(arrival) = words::arrival(&workspace.account, profile, message)
-        {
-            ear.arrived(vec![arrival])?;
+        if payload["team_id"] == profile.team.as_str() && message["type"] == "message" {
+            workspace
+                .hand_on(ear, std::slice::from_ref(message))
+                .await?;
         }
-    } else if event["type"] == "interactive"
-        && let Some(press) = press(workspace, payload)
-    {
-        ear.pressed(&press)?;
     }
     Ok(())
-}
-
-/// A button of a question, pressed by the person in the direct conversation.
-fn press(workspace: &Workspace, payload: &Value) -> Option<Press> {
-    let profile = &workspace.profile;
-    let from_person = payload["type"] == "block_actions"
-        && payload["team"]["id"] == profile.team.as_str()
-        && payload["user"]["id"] == profile.person.as_str()
-        && payload["channel"]["id"] == profile.channel.as_str();
-    if !from_person {
-        return None;
-    }
-    let action = payload["actions"].as_array()?.first()?;
-    let yes = match action["action_id"].as_str()? {
-        super::show::YES => true,
-        super::show::NO => false,
-        _ => return None,
-    };
-    let (request, round) = action["value"].as_str()?.split_once('@')?;
-    Some(Press {
-        request: request.parse().ok()?,
-        round: round.parse().ok()?,
-        at: payload["container"]["message_ts"].as_str()?.into(),
-        yes,
-    })
 }

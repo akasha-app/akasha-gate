@@ -4,9 +4,11 @@ mod accounts;
 mod acting;
 mod arriving;
 mod asking;
+mod erasing;
 mod limits;
+mod telling;
 
-use crate::entrance::{Doors, Entrance};
+use crate::entrance::{Doors, Entrance, Role};
 use crate::error::{GateError, Result};
 use crate::keys::{KeyStore, master_key};
 use crate::operation::{self, Asked};
@@ -36,6 +38,8 @@ pub struct Settings {
     /// How long Gate waits before it looks again for work that did not
     /// succeed, and for what only time changes.
     pub pace: Duration,
+    /// How long `act` waits to learn what became of a request.
+    pub patience: Duration,
     pub watch: Option<Watch>,
 }
 
@@ -47,6 +51,7 @@ impl Settings {
             connectors,
             clock: Arc::new(Timestamp::now),
             pace: Duration::from_secs(5),
+            patience: Duration::from_secs(60),
             watch: None,
         }
     }
@@ -56,13 +61,13 @@ impl Settings {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Preferences {
-    /// How long a question waits for an answer.
+    /// How long a request waits for the person.
     question_hours: u16,
-    /// How many questions can wait at once.
+    /// How many requests can wait to be decided on at once.
     questions: u16,
     /// How long the text of what was sent or refused is kept.
     content_days: u16,
-    /// How many arrivals wait for Senses before the oldest are dropped.
+    /// How many arrivals wait for Akasha before the oldest are dropped.
     arrivals: u32,
 }
 
@@ -87,20 +92,23 @@ struct Centre {
     connectors: Vec<Arc<dyn Connector>>,
     clock: Clock,
     pace: Duration,
+    patience: Duration,
     preferences: Preferences,
     live: RwLock<BTreeMap<String, accounts::Live>>,
     rules: limits::Known,
     doors: Doors,
     /// Something may have to be carried out.
     acts: Notify,
-    /// Something may have to be shown to the person.
+    /// Gate may have something to say or to show.
     posts: Notify,
-    /// Something arrived for a reader.
+    /// Something arrived.
     arrived: watch::Sender<()>,
+    /// A request changed its state.
+    moved: watch::Sender<()>,
+    /// Counts the changes to what waits to be decided on.
+    pending: watch::Sender<u64>,
     /// When each piece of work acted or read in the last hour.
     spent: Mutex<HashMap<(String, &'static str), Vec<Timestamp>>>,
-    /// Questions that a newer one replaced, still with buttons.
-    leftovers: Mutex<Vec<(i64, String)>>,
     /// One connecting, replacing or removing at a time.
     changing: tokio::sync::Mutex<()>,
     workers: Mutex<JoinSet<()>>,
@@ -130,14 +138,18 @@ impl Gate {
             connectors: settings.connectors,
             clock: settings.clock,
             pace: settings.pace,
+            patience: settings.patience,
             preferences,
             live: RwLock::default(),
             rules: limits::Known::default(),
             acts: Notify::new(),
             posts: Notify::new(),
             arrived: watch::Sender::new(()),
+            moved: watch::Sender::new(()),
+            // Begins at the time, so that a reader that outlived a stop does
+            // not take a new count for the one it knows.
+            pending: watch::Sender::new(Timestamp::now().as_millisecond().unsigned_abs()),
             spent: Mutex::default(),
-            leftovers: Mutex::default(),
             changing: tokio::sync::Mutex::default(),
             workers: Mutex::default(),
             _lock: lock,
@@ -205,8 +217,10 @@ impl Gate {
                     &json!({ "requests": removed }),
                 )?;
             }
+            session.forget_words(now - kept, now - SIGN_KEPT)?;
             session.forget_seen(now - SEEN_KEPT)
         })?;
+        let _ = self.policy();
         let _ = self.rules().await;
         Ok(())
     }
@@ -230,27 +244,32 @@ impl Gate {
             ("connect", _) => self.connect(&asked).await,
             ("rekey", _) => self.rekey(&asked).await,
             ("disconnect", _) => self.disconnect(&asked).await,
+            ("policy", _) => self.show_policy(),
             ("rules", _) => self.show_rules().await,
             ("allow", _) => self.add_rule("allow", &asked).await,
             ("ask", _) => self.add_rule("ask", &asked).await,
             ("never", _) => self.add_rule("never", &asked).await,
             ("drop-rule", _) => self.drop_rule(&asked).await,
             ("requests", run) => self.list_requests(run.as_ref(), &asked),
-            ("request", run) => self.show_request(run.as_ref(), &asked),
-            ("approve", _) => self.answer_by_command(&asked, true),
-            ("refuse", _) => self.answer_by_command(&asked, false),
+            ("request", run) => self.show_request(run.as_ref(), &asked).await,
+            ("pending", _) => self.show_pending(&asked).await,
+            ("judge", _) => self.take_verdict(&asked),
+            ("approve", _) => self.take_answer(entrance, &asked, true).await,
+            ("refuse", _) => self.take_answer(entrance, &asked, false).await,
             ("lift", _) => self.lift(&asked),
             ("record", _) => self.show_record(&asked),
+            ("erase", _) => self.erase(&asked),
             ("runs", _) => self.list_runs(),
             ("open-run", _) => self.open_run(&asked),
             ("close-run", _) => self.close_run(&asked),
-            ("notify", _) => self.notify_person(&asked),
-            ("arrivals", _) => self.hand_over(entrance, &asked).await,
-            ("confirm", _) => self.confirm(entrance, &asked),
+            ("notify", _) => self.notify(&asked).await,
+            ("arrivals", _) => self.hand_over(&asked).await,
+            ("confirm", _) => self.confirm(&asked),
             ("read", run) => self.read(entrance, run.as_ref(), &asked).await,
             ("self", Some(run)) => self.about_run(run),
             ("act", Some(run)) => self.act(run, &asked).await,
             ("withdraw", Some(run)) => self.withdraw(run, &asked),
+            ("pass-on", Some(run)) => self.pass_on(run, &asked),
             _ => Err(GateError::NotAllowed),
         }
     }
@@ -260,9 +279,12 @@ impl Gate {
             "version": env!("CARGO_PKG_VERSION"),
             "accounts": self.list_accounts(entrance)?["accounts"],
         });
-        if *entrance == Entrance::Person {
-            let waiting = self.0.store.read(|session| session.waiting(None))?;
-            status["waiting"] = waiting.into();
+        if entrance.role() != Role::Run {
+            let open = self.0.store.read(|session| session.open_requests())?;
+            for state in [State::Judging, State::Waiting] {
+                let count = open.iter().filter(|one| one.state == state).count();
+                status[state.name()] = count.into();
+            }
             status["directory"] = self.0.dir.to_string_lossy().into();
             status["rules"] = match self.rules().await {
                 Ok(rules) => json!({ "usable": true, "count": rules.len() }),
@@ -306,12 +328,7 @@ impl Gate {
         let subject = match (asked.text("task"), asked.text("conversation")) {
             (Some(task), None) => format!("task:{}", plain_task(task)?),
             (None, Some(conversation)) => {
-                let place = Place::parse(conversation)
-                    .filter(|place| self.is_with_person(place))
-                    .ok_or_else(|| {
-                        GateError::malformed("conversation must be one that an arrival named")
-                    })?;
-                format!("conversation:{place}")
+                format!("conversation:{}", self.place(conversation)?)
             }
             _ => {
                 return Err(GateError::malformed(
@@ -328,6 +345,7 @@ impl Gate {
         };
         self.0.store.write(|session| {
             session.open_run(&run)?;
+            session.copy_words(&run.subject, &run_words(&run.id), now)?;
             session.record(
                 now,
                 "run_opened",
@@ -343,15 +361,56 @@ impl Gate {
         let id = asked.need("run")?;
         let now = self.now();
         let closed = self.0.store.write(|session| {
-            session.run(id)?;
+            let run = session.run(id)?;
             let closed = session.close_run(id, now)?;
             if closed {
+                session.remove_words(&run_words(id))?;
+                if let Some(conversation) = run.subject.strip_prefix("conversation:") {
+                    session.end_signs(conversation)?;
+                }
+                self.leave_unattended(session, |request| {
+                    request.entrance == Entrance::Run(id.into()).name()
+                })?;
                 session.record(now, "run_closed", None, &json!({ "run": id }))?;
             }
             Ok(closed)
         })?;
         self.0.doors.close_run(id);
+        self.0.posts.notify_one();
         Ok(json!({ "closed": id, "repeat": !closed }))
+    }
+
+    /// Lets a task rest on the words of the person this run rests on. Gate
+    /// cannot see who made the task, and need not: the words stay the same.
+    fn pass_on(&self, run: &Run, asked: &Asked) -> Result<Value> {
+        let task = asked.need("task")?;
+        if task.len() > 18 || !task.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(GateError::malformed("task must be its bare number"));
+        }
+        let now = self.now();
+        self.0.store.write(|session| {
+            if session.run(&run.id)?.closed.is_some() {
+                return Err(GateError::RunEnded);
+            }
+            let passed = session.copy_words(&run_words(&run.id), &format!("task:{task}"), now)?;
+            if passed == 0 {
+                return Err(GateError::NoWords);
+            }
+            session.record(
+                now,
+                "words_passed_on",
+                None,
+                &json!({ "run": run.id, "subject": run.subject, "task": task }),
+            )?;
+            Ok(json!({ "task": task, "words": passed }))
+        })
+    }
+
+    /// The conversation of an account that is connected.
+    fn place(&self, conversation: &str) -> Result<Place> {
+        Place::parse(conversation)
+            .filter(|place| self.live(&place.account).is_ok())
+            .ok_or_else(|| GateError::malformed("conversation must be one that an arrival named"))
     }
 
     fn about_run(&self, run: &Run) -> Result<Value> {
@@ -391,6 +450,19 @@ fn preferences(dir: &Path) -> Result<Preferences> {
 fn place_of(subject: &str) -> Option<Place> {
     Place::parse(subject.strip_prefix("conversation:")?)
 }
+
+/// What the words a run rests on are kept for.
+fn run_words(id: &str) -> String {
+    format!("run:{id}")
+}
+
+/// What the words a request rests on are kept for.
+fn request_words(id: i64) -> String {
+    format!("request:{id}")
+}
+
+/// A sign nobody took down by then belongs to nothing any more.
+const SIGN_KEPT: SignedDuration = SignedDuration::from_hours(24);
 
 /// A task is named as short as its list names it, so that no text reaches
 /// the person through it.

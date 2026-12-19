@@ -12,32 +12,38 @@ also the one part that can be talked into things, by any text it reads.
 
 Gate stands in between. It holds the keys and the connections. The
 assistant hands it a request, and Gate works out what the request would do,
-whom it would reach and whether the person agreed to that. Only then does it
-act, once.
+whom it would reach and whether that was agreed to. Only then does it act,
+once.
 
 It listens as well. What the person writes to the assistant is kept before
 anything else happens, and offered until somebody takes it. What others
-write is kept for those who watch for news, and is never mistaken for the
-person's words.
+write is kept too, and is never mistaken for the person's words.
 
 ## Who it is for
 
 One person with an assistant that runs on their own machine or server. They
-see every question, every rule and the whole record.
+write the rules and see every request and the whole record.
 
-The assistant meets Gate as a command with a few operations. The program
-that starts the assistant meets it as the source of the person's messages,
-and the one that watches for news as the source of everything else.
+Gate is a component of Akasha. The assistant meets it as a command with a few
+operations. Akasha itself, the program that starts the assistant, takes from
+it what arrived, asks a model about the requests no rule decides, and shows
+the person the ones that are left to them.
 
 ## Principles
 
 - **The assistant never holds a key.** It cannot see one, ask for one or be
   tricked into giving one away.
+- **Rules come first.** What a rule forbids stays forbidden, whatever a model
+  or the assistant thinks of it.
+- **A model compares, and does not permit.** It lets pass what follows from
+  the person's own words, and leaves the rest to the person.
 - **Consent is for one thing.** A yes covers the text, the place and the
   people that were shown, and is used once. When more people would see it,
   the person is asked again.
-- **Words are not consent.** The person agrees with a button or a command.
-  No text, however it reads, agrees to anything.
+- **What was read is what is sent.** Nobody can change a text after it was
+  agreed to, except the person, as a part of agreeing.
+- **Words in a conversation are not consent.** The person agrees in Akasha's
+  Desk or with a command.
 - **Once or not at all.** Nothing is sent twice. When it cannot be found out
   whether something was sent, the person is told so.
 - **Doubt counts against.** An action Gate does not know, people it cannot
@@ -45,12 +51,13 @@ and the one that watches for news as the source of everything else.
 - **Nothing the person said is lost.** Not when Gate stops, not when nobody
   has time for it.
 - **The person can see everything.** What was asked, decided and done stays
-  in the record, which only grows.
+  in the record, which only grows. The texts are kept apart from it and can
+  be erased.
 
 ## What it does not do
 
-It does not judge whether something is a good idea. It shows what would
-happen and leaves that to the person.
+It does not judge whether something is a good idea, and talks to no model. It
+shows what would happen and leaves that to Akasha and the person.
 
 It does not confine the assistant. Gate closes its own door; that there is
 no other way out is up to whoever starts the assistant.

@@ -1,23 +1,26 @@
 //! Requests to act: deciding on them, and acting once.
 
 use super::limits::{Matched, hash};
-use super::{Gate, is_settled, place_of, random};
+use super::{Gate, is_settled, place_of, random, request_words, run_words};
 use crate::entrance::Entrance;
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::request::{Class, Content, Decision, Request, State};
 use crate::rules::Verdict;
 use crate::service::{Caller, Sent};
-use crate::store::{Queue, Queued, Run, Session};
+use crate::store::{Queued, Run, Session};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::sync::PoisonError;
+use std::time::Duration;
 
 const LONGEST_REASON: usize = 500;
 /// Far more than work needs, and little enough that a run in a loop neither
 /// buries the person nor fills the disk.
 const ACTIONS_AN_HOUR: usize = 60;
 const READS_AN_HOUR: usize = 600;
+/// How long a run waits at most for what needs no verdict to be sent.
+const SENDING: Duration = Duration::from_secs(60);
 
 impl Gate {
     /// Moves a request to another state and leaves its trace.
@@ -29,9 +32,14 @@ impl Gate {
         why: Option<&str>,
         now: Timestamp,
     ) -> Result<()> {
+        if is_undecided(request.state) || is_undecided(state) {
+            self.0.pending.send_modify(|count| *count += 1);
+        }
         request.state = state;
         request.why = why.map(Into::into);
         request.updated = now;
+        // What the person decides on takes longer than any run waits.
+        request.unattended |= state == State::Waiting;
         let was_unknown = request.looked;
         session.save_request(request)?;
         let mut entry = json!({ "state": state.name() });
@@ -42,12 +50,19 @@ impl Gate {
             entry["reference"] = json!(outcome);
         }
         session.record(now, "state", Some(request.id), &entry)?;
-        // A run that waited has long ended, so Senses reports how it went.
+        if state == State::Done
+            && let Some(conversation) = request.subject.strip_prefix("conversation:")
+        {
+            session.end_signs(conversation)?;
+        }
+        self.0.moved.send_replace(());
+        // A message Gate sent may have come back before this was known.
+        self.0.arrived.send_replace(());
         // What a run withdrew itself is no news.
         let news = match state {
             State::Unknown => request.looked,
             State::Withdrawn => false,
-            state => is_settled(state) && (request.asked || was_unknown),
+            state => is_settled(state) && (request.unattended || was_unknown),
         };
         if news {
             self.queue_outcome(session, request, now)?;
@@ -55,26 +70,51 @@ impl Gate {
         Ok(())
     }
 
+    /// Notes for requests nobody has an answer to yet that nobody waits for it.
+    pub(super) fn leave_unattended(
+        &self,
+        session: &Session,
+        of: impl Fn(&Request) -> bool,
+    ) -> Result<()> {
+        for mut request in session.open_requests()? {
+            if is_under_way(request.state) && !request.unattended && of(&request) {
+                request.unattended = true;
+                session.save_request(&request)?;
+            }
+        }
+        Ok(())
+    }
+
     fn queue_outcome(&self, session: &Session, request: &Request, now: Timestamp) -> Result<()> {
+        let mut body = json!({
+            "kind": "outcome",
+            "at": now,
+            "request": request.id,
+            "subject": request.subject,
+            "account": request.account,
+            "action": request.action,
+            "target": request.target,
+            "state": request.state,
+            "why": request.why,
+            "decided": request.decided,
+            "reference": request.outcome,
+            "changed": false,
+        });
+        if let Some(content) = session.content(request.id)?
+            && let Some(before) = content.before
+        {
+            body["changed"] = true.into();
+            body["text_before"] = before.into();
+            body["text_sent"] = content.shows.into();
+        }
         let arrival = Queued {
             id: format!("request:{}:{}", request.id, request.state.name()),
             at: now,
             account: None,
             target: None,
-            body: json!({
-                "kind": "outcome",
-                "request": request.id,
-                "subject": request.subject,
-                "account": request.account,
-                "action": request.action,
-                "target": request.target,
-                "state": request.state,
-                "why": request.why,
-                "decided": request.decided,
-                "reference": request.outcome,
-            }),
+            body,
         };
-        session.queue(Queue::Senses, &arrival, false)?;
+        session.queue(&arrival, false)?;
         self.0.arrived.send_replace(());
         Ok(())
     }
@@ -82,24 +122,24 @@ impl Gate {
     /// What a run may see of the direct conversation.
     fn caller(&self, run: Option<&Run>, account: &str) -> Result<Caller> {
         let Some(run) = run else {
-            return Ok(Caller::Senses);
+            return Ok(Caller::Akasha);
         };
         let home = place_of(&run.subject).filter(|place| place.account == account);
-        let mut threads: Vec<String> = home.iter().map(|place| place.thread.clone()).collect();
+        let mut threads: Vec<String> = home
+            .iter()
+            .filter(|place| self.is_with_person(place))
+            .map(|place| place.thread.clone())
+            .collect();
         let (requests, _) = self
             .0
             .store
             .read(|session| session.list_requests(Some(&run.subject), None, 500))?;
         for request in requests {
-            let asked_at = request
-                .question
-                .filter(|posted| posted.account == account && posted.thread.is_none())
-                .and_then(|posted| posted.at);
             let posted_at = request
                 .outcome
                 .filter(|_| request.account == account)
                 .and_then(|outcome| Some(outcome.id.rsplit_once('/')?.1.to_owned()));
-            threads.extend(asked_at.into_iter().chain(posted_at));
+            threads.extend(posted_at);
         }
         Ok(Caller::Run { home, threads })
     }
@@ -203,6 +243,7 @@ impl Gate {
     }
 
     pub(super) async fn act(&self, run: &Run, asked: &Asked) -> Result<Value> {
+        let patient_until = tokio::time::Instant::now() + self.0.patience;
         let account = asked.need("account")?;
         let action = asked.need("action")?;
         let key = asked.need("key")?;
@@ -223,7 +264,7 @@ impl Gate {
             .store
             .read(|session| repeated(session, run, key, &as_asked))?
         {
-            return self.answer(answer, true);
+            return self.attend(answer.id, true, patient_until).await;
         }
 
         let live = self.live(account)?;
@@ -271,7 +312,9 @@ impl Gate {
             class,
             notifies: plan.notifies,
             reason: reason.map(Into::into),
-            state: State::Waiting,
+            editable: plan.editable,
+            judged: None,
+            state: State::Judging,
             why: None,
             decided: None,
             decided_at: None,
@@ -281,16 +324,15 @@ impl Gate {
             updated: now,
             expires,
             sent_at: None,
-            round: 0,
-            asked: false,
-            question: None,
-            shown: None,
+            round: 1,
+            unattended: false,
             looked: false,
             lifted: false,
             earlier: None,
         };
         let content = Content {
             shows: plan.shows,
+            before: None,
             payload: plan.payload,
         };
         let (request, repeat) = self.0.store.write(|session| {
@@ -301,9 +343,13 @@ impl Gate {
             if let Some(request) = repeated(session, run, key, &as_asked)? {
                 return Ok((request, true));
             }
+            self.forget_forbidden(session, &rules, now)?;
             let before = session.same_request(&run.subject, &request.digest)?;
             if let Some(before) = &before
-                && matches!(before.state, State::Waiting | State::Approved)
+                && matches!(
+                    before.state,
+                    State::Judging | State::Waiting | State::Approved
+                )
             {
                 session.set_key(&run.subject, key, &as_asked, before.id)?;
                 return Ok((before.clone(), true));
@@ -351,19 +397,22 @@ impl Gate {
                     }),
                 ),
                 (None, None) if !class.asks() => (State::Sending, None, Some(Decision::Class)),
-                _ => (State::Waiting, None, None),
+                (Some(rule), None) if rule.decision == Verdict::Ask => {
+                    (State::Waiting, Some("rule"), None)
+                }
+                // Only the person can say whether it is there already.
+                _ if earlier.is_some() => (State::Waiting, Some("earlier"), None),
+                _ => (State::Judging, None, None),
             };
-            if state == State::Waiting {
+            if is_undecided(state) {
                 let most = usize::from(self.0.preferences.questions);
-                // One piece of work leaves room for the questions of others.
-                if session.waiting(None)? >= most
-                    || session.waiting(Some(&run.subject))? >= most.div_ceil(2)
+                // One piece of work leaves room for the requests of others.
+                if session.undecided(None)? >= most
+                    || session.undecided(Some(&run.subject))? >= most.div_ceil(2)
                 {
                     return Err(GateError::TooManyWaiting);
                 }
                 request.earlier = earlier;
-                request.round = 1;
-                request.asked = true;
             }
             if state == State::Sending {
                 request.sent_at = Some(now);
@@ -372,6 +421,7 @@ impl Gate {
             request.decided = decided;
             session.add_request(&mut request, Some(&content))?;
             session.set_key(&run.subject, key, &as_asked, request.id)?;
+            session.copy_words(&run_words(&run.id), &request_words(request.id), now)?;
             session.record(
                 now,
                 "requested",
@@ -391,16 +441,35 @@ impl Gate {
             let gate = self.clone();
             // Apart from the caller, who may go away while it is under way.
             let sending = tokio::spawn(async move { gate.perform(id).await });
-            let _ = sending.await;
-            let request = self.0.store.read(|session| session.request(id))?;
-            return self.answer(request, false);
+            let _ = tokio::time::timeout(SENDING, sending).await;
         }
-        self.0.posts.notify_one();
-        self.answer(request, repeat)
+        self.attend(request.id, repeat, patient_until).await
     }
 
-    fn answer(&self, request: Request, repeat: bool) -> Result<Value> {
-        Ok(json!({ "request": describe(&request), "repeat": repeat }))
+    /// Waits a while for what becomes of a request, and tells it. Whoever
+    /// stops waiting before the end is told by an arrival.
+    async fn attend(&self, id: i64, repeat: bool, until: tokio::time::Instant) -> Result<Value> {
+        let mut moved = self.0.moved.subscribe();
+        loop {
+            moved.mark_unchanged();
+            let request = self.0.store.read(|session| session.request(id))?;
+            if !is_under_way(request.state) {
+                return Ok(answer(&request, repeat));
+            }
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            let _ = tokio::time::timeout_at(until, moved.changed()).await;
+        }
+        let request = self.0.store.write(|session| {
+            let mut request = session.request(id)?;
+            if is_under_way(request.state) {
+                request.unattended = true;
+                session.save_request(&request)?;
+            }
+            Ok(request)
+        })?;
+        Ok(answer(&request, repeat))
     }
 
     /// Sends what was recorded as `sending`, and records how it went.
@@ -460,11 +529,11 @@ impl Gate {
                     )?;
                 }
             }
-            Ok(())
+            self.leave_unattended(session, |_| true)
         })
     }
 
-    /// Carries out what the person approved, and looks for what is unknown.
+    /// Carries out what was approved, and looks for what is unknown.
     pub(super) async fn act_forever(self) {
         loop {
             let pending = self
@@ -484,7 +553,7 @@ impl Gate {
         }
     }
 
-    /// Between question and answer the world can move.
+    /// Between the decision and the act the world can move.
     async fn check_again(&self, request: Request) -> Result<()> {
         let live = self
             .live(&request.account)
@@ -516,15 +585,25 @@ impl Gate {
                 action: &request.action,
                 target: &request.target.id,
             };
-            if let Some(rule) = self.judge(session, &rules, &matched, now)?
-                && rule.decision == Verdict::Never
-            {
-                request.decided = Some(Decision::Rule {
-                    rule: rule.describe(),
-                });
-                request.decided_at = Some(now);
-                self.change(session, &mut request, State::Refused, Some("rule"), now)?;
-                return Ok(false);
+            let rule = self.judge(session, &rules, &matched, now)?;
+            match rule {
+                Some(rule) if rule.decision == Verdict::Never => {
+                    request.decided = Some(Decision::Rule {
+                        rule: rule.describe(),
+                    });
+                    request.decided_at = Some(now);
+                    self.change(session, &mut request, State::Refused, Some("rule"), now)?;
+                    return Ok(false);
+                }
+                // The rule wants the person, and only the model has agreed.
+                Some(rule)
+                    if rule.decision == Verdict::Ask
+                        && !matches!(request.decided, Some(Decision::Person { .. })) =>
+                {
+                    self.ask_person(session, &mut request, "rule", now)?;
+                    return Ok(false);
+                }
+                _ => {}
             }
             let grew = match (&request.reach, &reach) {
                 (Some(before), Some(after)) => after.grew_since(before),
@@ -533,27 +612,31 @@ impl Gate {
             };
             if grew {
                 request.reach = reach;
-                request.decided = None;
-                request.decided_at = None;
                 request.round += 1;
-                self.change(
-                    session,
-                    &mut request,
-                    State::Waiting,
-                    Some("reach_grew"),
-                    now,
-                )?;
+                self.ask_person(session, &mut request, "reach_grew", now)?;
                 return Ok(false);
             }
             request.sent_at = Some(now);
             self.change(session, &mut request, State::Sending, None, now)?;
             Ok(true)
         })?;
-        self.0.posts.notify_one();
         match goes {
             true => self.perform(request.id).await,
             false => Ok(()),
         }
+    }
+
+    /// Takes a decision back and puts the request before the person.
+    fn ask_person(
+        &self,
+        session: &Session,
+        request: &mut Request,
+        why: &str,
+        now: Timestamp,
+    ) -> Result<()> {
+        request.decided = None;
+        request.decided_at = None;
+        self.change(session, request, State::Waiting, Some(why), now)
     }
 
     fn give_up(&self, id: i64, why: &str) -> Result<()> {
@@ -566,9 +649,7 @@ impl Gate {
                 }
                 _ => Ok(()),
             }
-        })?;
-        self.0.posts.notify_one();
-        Ok(())
+        })
     }
 
     /// Asks the service whether an action of unknown outcome arrived. Gate
@@ -596,6 +677,9 @@ impl Gate {
             }
             _ => None,
         };
+        let thread = place_of(&request.subject)
+            .filter(|place| self.is_with_person(place))
+            .map(|place| place.thread);
         let now = self.now();
         self.0.store.write(|session| {
             let mut request = session.request(request.id)?;
@@ -612,7 +696,7 @@ impl Gate {
                  Please look there. I will not repeat it.",
                 request.id, request.summary, request.target.name
             );
-            session.notify(None, &text, request.question_thread(), &random())?;
+            session.notify(None, &text, thread.as_deref(), &random())?;
             self.change(
                 session,
                 &mut request,
@@ -635,15 +719,14 @@ impl Gate {
             }
             match request.state {
                 State::Withdrawn => Ok((request, true)),
-                State::Waiting | State::Approved => {
+                State::Judging | State::Waiting | State::Approved => {
                     self.change(session, &mut request, State::Withdrawn, None, now)?;
                     Ok((request, false))
                 }
                 _ => Err(GateError::NotWaiting),
             }
         })?;
-        self.0.posts.notify_one();
-        self.answer(request, repeat)
+        Ok(answer(&request, repeat))
     }
 
     pub(super) fn list_requests(&self, run: Option<&Run>, asked: &Asked) -> Result<Value> {
@@ -658,14 +741,23 @@ impl Gate {
         let (requests, more) = self.0.store.read(|session| {
             session.list_requests(run.map(|run| run.subject.as_str()), state, limit)
         })?;
+        let describe = match run {
+            Some(_) => describe,
+            None => describe_whole,
+        };
         Ok(json!({
             "requests": requests.iter().map(describe).collect::<Vec<_>>(), "more": more,
         }))
     }
 
-    pub(super) fn show_request(&self, run: Option<&Run>, asked: &Asked) -> Result<Value> {
+    pub(super) async fn show_request(&self, run: Option<&Run>, asked: &Asked) -> Result<Value> {
         let (id, _) = asked.request()?;
-        self.0.store.read(|session| {
+        let rules = self.usable_rules().await?;
+        let now = self.now();
+        self.0.store.write(|session| {
+            if let Some(rules) = &rules {
+                self.forget_forbidden(session, rules, now)?;
+            }
             let request = session.request(id)?;
             // Another run's request is as good as none.
             if run.is_some_and(|run| run.subject != request.subject) {
@@ -673,16 +765,42 @@ impl Gate {
             }
             let content = session.content(id)?.map(|content| content.shows);
             let (entries, _) = session.entries(Some(id), None, 500)?;
-            Ok(json!({ "request": describe(&request), "content": content, "record": entries }))
+            if run.is_some() {
+                return Ok(json!({
+                    "request": describe(&request), "content": content, "record": entries,
+                }));
+            }
+            Ok(json!({
+                "request": describe_whole(&request), "content": content,
+                "words": words_for(session, id, rules.is_some())?, "record": entries,
+            }))
         })
     }
 }
 
-impl Request {
-    /// The thread of the direct conversation it belongs to.
-    pub(super) fn question_thread(&self) -> Option<&str> {
-        self.question.as_ref()?.thread.as_deref()
-    }
+/// Whether nobody has decided on it yet.
+pub(super) fn is_undecided(state: State) -> bool {
+    matches!(state, State::Judging | State::Waiting)
+}
+
+/// Whether it can end without the person.
+pub(super) fn is_under_way(state: State) -> bool {
+    matches!(state, State::Judging | State::Approved | State::Sending)
+}
+
+fn answer(request: &Request, repeat: bool) -> Value {
+    json!({ "request": describe(request), "repeat": repeat })
+}
+
+/// What the person said that a request rests on. Without `all`, only what no
+/// rule can keep from Akasha.
+pub(super) fn words_for(session: &Session, request: i64, all: bool) -> Result<Vec<Value>> {
+    let words = session.words(&request_words(request))?;
+    Ok(words
+        .iter()
+        .filter(|one| all || one.target.is_none())
+        .map(|one| json!({ "at": one.at, "text": one.text }))
+        .collect())
 }
 
 /// The request the key was used for, if it was.
@@ -731,8 +849,24 @@ fn reach_in_short(reach: &crate::service::Reach) -> Value {
             "apps": reach.apps })
 }
 
-/// A request as callers see it, without its content.
+/// A request as those see it who decide on it. A run is not shown what the
+/// model said: it could learn from it how to word the next try.
+pub(super) fn describe_whole(request: &Request) -> Value {
+    let mut whole = describe(request);
+    whole["judged"] = json!(request.judged);
+    whole["editable"] = request.editable.into();
+    whole["decided"] = json!(request.decided);
+    whole
+}
+
+/// A request as a run sees it, without its content.
 pub(super) fn describe(request: &Request) -> Value {
+    let mut decided = json!(request.decided);
+    if let (Some(Decision::Model { .. }), Some(fields)) =
+        (&request.decided, decided.as_object_mut())
+    {
+        fields.remove("why");
+    }
     json!({
         "id": request.id,
         "ref": format!("{}@{}", request.id, request.round),
@@ -748,7 +882,7 @@ pub(super) fn describe(request: &Request) -> Value {
         "notifies": request.notifies,
         "reason": request.reason,
         "earlier": request.earlier,
-        "decided": request.decided,
+        "decided": decided,
         "decided_at": request.decided_at,
         "reference": request.outcome,
         "created": request.created,

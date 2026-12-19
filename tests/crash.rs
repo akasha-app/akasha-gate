@@ -15,8 +15,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use support::slack::{APP, BOT, DIRECT, PERSON, Workspace, button, typed};
-use support::{Desk, Pocket, say, say_in};
+use support::slack::{APP, BOT, DIRECT, PERSON, Workspace, typed};
+use support::{Desk, Pocket, akasha, judge, say, say_in};
 
 const PATIENCE: Duration = Duration::from_secs(40);
 
@@ -25,7 +25,8 @@ fn kill_myself() {
     unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
 }
 
-/// Gate, with a Reflex and a secretary that do what the person says.
+/// Gate, with an Akasha that does what the person says and judges what it asks
+/// for.
 #[tokio::test]
 #[ignore = "the other tests start it as a process of its own"]
 async fn the_process_that_is_killed() {
@@ -42,6 +43,8 @@ async fn the_process_that_is_killed() {
     );
     let settings = Settings {
         pace: Duration::from_millis(20),
+        // Whoever asks here is also the one who decides.
+        patience: Duration::ZERO,
         watch: Some(Arc::new(move || {
             if commits.fetch_add(1, Ordering::SeqCst) + 1 == last {
                 kill_myself();
@@ -61,19 +64,16 @@ async fn the_process_that_is_killed() {
         let _ = person(request).await;
     }
     loop {
-        let arrived = gate
-            .call(&Entrance::Reflex, &json!({ "op": "arrivals" }))
-            .await
-            .unwrap();
+        let arrived = akasha(&gate, json!({ "op": "arrivals" })).await.unwrap();
         for words in arrived["arrivals"].as_array().unwrap() {
-            answer(&gate, words).await;
+            if words["person"] == true {
+                answer(&gate, words).await;
+            }
         }
+        decide(&gate).await;
         let requests = person(json!({ "op": "requests" })).await.unwrap();
-        let outcomes = gate
-            .call(&Entrance::Senses, &json!({ "op": "arrivals" }))
-            .await
-            .unwrap();
-        let report = json!({ "requests": requests["requests"], "outcomes": outcomes["arrivals"] });
+        let arrived = akasha(&gate, json!({ "op": "arrivals" })).await.unwrap();
+        let report = json!({ "requests": requests["requests"], "arrived": arrived["arrivals"] });
         std::fs::write(dir.join("new"), report.to_string()).unwrap();
         std::fs::rename(dir.join("new"), dir.join("report")).unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -82,9 +82,9 @@ async fn the_process_that_is_killed() {
 
 async fn answer(gate: &Gate, words: &Value) {
     let open = json!({ "op": "open-run", "conversation": words["conversation"] });
-    let opened = gate.call(&Entrance::Reflex, &open).await.unwrap();
+    let opened = akasha(gate, open).await.unwrap();
     let run = Entrance::Run(opened["run"]["id"].as_str().unwrap().into());
-    let said = words["words"].as_str().unwrap();
+    let said = words["text"].as_str().unwrap();
     for request in [
         say("answer", &format!("answer to {said}")),
         say_in("announce", "#proofs", &format!("news of {said}")),
@@ -92,8 +92,26 @@ async fn answer(gate: &Gate, words: &Value) {
         gate.call(&run, &request).await.unwrap();
     }
     let confirm = json!({ "op": "confirm", "ids": [words["id"]] });
-    gate.call(&Entrance::Reflex, &confirm).await.unwrap();
+    akasha(gate, confirm).await.unwrap();
 }
+
+/// The model lets pass what the first words asked for and leaves the rest to
+/// the person, who agrees to it with a text of their own.
+async fn decide(gate: &Gate) {
+    let pending = akasha(gate, json!({ "op": "pending" })).await.unwrap();
+    // A request can have moved on since, and is then seen at the next turn.
+    for request in pending["judge"].as_array().unwrap() {
+        let passes = request["shows"] == "news of first";
+        let _ = judge(gate, request, if passes { "pass" } else { "ask" }).await;
+    }
+    for request in pending["waiting"].as_array().unwrap() {
+        let text = format!("{}{CORRECTION}", request["shows"].as_str().unwrap());
+        let answer = json!({ "op": "approve", "request": request["ref"], "text": text });
+        let _ = akasha(gate, answer).await;
+    }
+}
+
+const CORRECTION: &str = ", corrected";
 
 struct Process(Child);
 
@@ -122,7 +140,6 @@ struct Scene {
     workspace: Workspace,
     desk: Desk,
     said: Vec<&'static str>,
-    pressed: Option<Instant>,
 }
 
 impl Scene {
@@ -131,25 +148,14 @@ impl Scene {
             workspace: Workspace::open().await,
             desk: Desk::new(Vec::new()),
             said: Vec::new(),
-            pressed: None,
         }
     }
 
-    /// What the person does: says something once Gate is there, and agrees to
-    /// whatever is asked, again if a question is still there a while later.
+    /// The person says something once Gate is there.
     fn play(&mut self) {
         if self.said.is_empty() && self.workspace.is_listened_to() {
             self.workspace.says(DIRECT, PERSON, "first");
             self.said.push("first");
-        }
-        if self
-            .pressed
-            .is_none_or(|at| at.elapsed() > Duration::from_millis(300))
-        {
-            for question in self.workspace.questions() {
-                self.workspace.press(question["ts"].as_str().unwrap(), true);
-                self.pressed = Some(Instant::now());
-            }
         }
     }
 
@@ -170,7 +176,6 @@ impl Scene {
         !self.said.is_empty()
             && requests.len() == 2 * self.said.len()
             && requests.iter().all(settled)
-            && self.workspace.questions().is_empty()
             && self.workspace.unconfirmed() == 0
     }
 
@@ -207,13 +212,16 @@ impl Scene {
     fn check(&self, at: &str) {
         let report = self.report();
         let requests = report["requests"].as_array().unwrap();
-        let outcomes = report["outcomes"].as_array().unwrap();
+        let arrived = report["arrived"].as_array().unwrap();
         assert_eq!(requests.len(), 2 * self.said.len(), "{at}: {report}");
         let mut contents = BTreeSet::new();
         for (channel, begins) in [(DIRECT, "answer to"), ("C1", "news of")] {
             let texts = self.workspace.texts(channel);
             for said in &self.said {
-                let text = format!("{begins} {said}");
+                let mut text = format!("{begins} {said}");
+                if channel != DIRECT && *said != "first" {
+                    text += CORRECTION;
+                }
                 let posted = texts.iter().filter(|one| **one == text).count();
                 assert!(posted <= 1, "{at}: {text} was posted {posted} times");
                 contents.insert((text, posted));
@@ -224,12 +232,12 @@ impl Scene {
         assert_eq!(posted, done, "{at}: {contents:?} {report}");
         for request in requests {
             let id = &request["id"];
-            let told = outcomes
+            let told = arrived
                 .iter()
                 .filter(|one| one["kind"] == "outcome" && one["request"] == *id)
                 .count();
             if request["target"]["id"] == "C1" {
-                assert!(told >= 1, "{at}: no outcome of {request} in {outcomes:?}");
+                assert!(told >= 1, "{at}: no outcome of {request} in {arrived:?}");
             }
             if request["state"] == "unknown" {
                 let notice = format!("whether request {id} was carried out");
@@ -237,8 +245,9 @@ impl Scene {
                 assert!(texts.iter().any(|text| text.contains(&notice)), "{at}");
             }
         }
-        for message in self.workspace.messages(DIRECT) {
-            assert!(button(&message, true).is_none(), "{at}: {message}");
+        // The text the person did not want is posted nowhere.
+        for text in self.workspace.texts("C1") {
+            assert_ne!(text, "news of second", "{at}");
         }
     }
 }

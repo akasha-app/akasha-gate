@@ -59,7 +59,7 @@ fn the_command_finds_the_entrance_it_was_given() {
     let key = String::from_utf8(key.stdout).unwrap();
     let _serving = serve(at.path(), key.trim());
 
-    let opened = command(at.path(), &["--as", "reflex", "open-run", "--task", "12"])
+    let opened = command(at.path(), &["--as", "akasha", "open-run", "--task", "12"])
         .output()
         .unwrap();
     let socket = answer(&opened)["run"]["socket"]

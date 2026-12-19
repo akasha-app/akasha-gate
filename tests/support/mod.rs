@@ -44,6 +44,8 @@ pub struct Desk {
     pub key: String,
     pub watch: Watch,
     pub connectors: Vec<Arc<dyn akasha_gate::service::Connector>>,
+    /// How long `act` waits. None by default, so that a test sees every state.
+    pub patience: Duration,
 }
 
 impl Desk {
@@ -53,6 +55,7 @@ impl Desk {
             key: MasterKey::generate(),
             watch: Watch::new(),
             connectors,
+            patience: Duration::ZERO,
         }
     }
 
@@ -61,6 +64,7 @@ impl Desk {
         Settings {
             clock: Arc::new(move || watch.now()),
             pace: Duration::from_millis(50),
+            patience: self.patience,
             ..Settings::new(
                 self.dir.path().into(),
                 Box::new(Pocket(self.key.clone())),
@@ -82,18 +86,47 @@ pub async fn person(gate: &Gate, request: Value) -> Result<Value> {
     gate.call(&Entrance::Person, &request).await
 }
 
-pub async fn reflex(gate: &Gate, request: Value) -> Result<Value> {
-    gate.call(&Entrance::Reflex, &request).await
+pub async fn akasha(gate: &Gate, request: Value) -> Result<Value> {
+    gate.call(&Entrance::Akasha, &request).await
 }
 
-pub async fn senses(gate: &Gate, request: Value) -> Result<Value> {
-    gate.call(&Entrance::Senses, &request).await
+pub async fn judge(gate: &Gate, request: &Value, verdict: &str) -> Result<Value> {
+    let why = "because it follows";
+    akasha(
+        gate,
+        json!({ "op": "judge", "request": request["ref"], "verdict": verdict, "why": why }),
+    )
+    .await
+}
+
+pub async fn act(gate: &Gate, run: &Entrance, request: Value) -> Value {
+    gate.call(run, &request).await.unwrap()["request"].clone()
+}
+
+/// Asks to act, with a model that leaves everything to the person.
+pub async fn asked(gate: &Gate, run: &Entrance, request: Value) -> Value {
+    let request = act(gate, run, request).await;
+    match request["state"] == "judging" {
+        true => judge(gate, &request, "ask").await.unwrap()["request"].clone(),
+        false => request,
+    }
+}
+
+pub async fn approve(gate: &Gate, request: &Value) {
+    person(gate, json!({ "op": "approve", "request": request["ref"] }))
+        .await
+        .unwrap();
+}
+
+/// What waits to be decided on now.
+pub async fn pending(gate: &Gate) -> Value {
+    akasha(gate, json!({ "op": "pending" })).await.unwrap()
 }
 
 pub async fn open_run(gate: &Gate, what: Value) -> Entrance {
     let mut request = what;
     request["op"] = "open-run".into();
-    let opened = reflex(gate, request).await.unwrap();
+    let opened = akasha(gate, request).await.unwrap();
     Entrance::Run(opened["run"]["id"].as_str().unwrap().into())
 }
 
@@ -168,21 +201,25 @@ pub async fn connect_slack(gate: &Gate) -> Value {
     .unwrap()
 }
 
-/// What the reader has not confirmed yet.
-pub async fn arrivals(gate: &Gate, reader: &Entrance) -> Vec<Value> {
-    let found = gate
-        .call(reader, &json!({ "op": "arrivals" }))
-        .await
-        .unwrap();
+/// What nobody has confirmed yet.
+pub async fn arrivals(gate: &Gate) -> Vec<Value> {
+    let found = akasha(gate, json!({ "op": "arrivals" })).await.unwrap();
     found["arrivals"].as_array().unwrap().clone()
 }
 
 /// Waits for an arrival that fits and leaves it unconfirmed.
-pub async fn arrival(gate: &Gate, reader: &Entrance, fits: impl Fn(&Value) -> bool) -> Value {
+pub async fn arrival(gate: &Gate, fits: impl Fn(&Value) -> bool) -> Value {
     eventually("it arrives", async || {
-        arrivals(gate, reader).await.into_iter().find(&fits)
+        arrivals(gate).await.into_iter().find(&fits)
     })
     .await
+}
+
+/// What the person said and nobody has confirmed yet.
+pub async fn said(gate: &Gate) -> Vec<Value> {
+    let mut arrivals = arrivals(gate).await;
+    arrivals.retain(|one| one["person"] == true);
+    arrivals
 }
 
 /// Opens a run for the conversation the words came in.
