@@ -2,11 +2,6 @@
 //! holds, one file per key in a directory of their own. Only Gate opens one,
 //! when a call to a service needs it. The person can open a key without Gate,
 //! with the master key and an age tool.
-//!
-//! Derived from `crates/gateway/src/gateway/vault.rs` of Famulen
-//! (<https://github.com/lambdalisue/famulen>, revision 3c8abbb),
-//! Copyright (c) 2026 Alisue, under the MIT license reproduced in
-//! `notices/famulen-MIT.txt`.
 
 use crate::error::{GateError, Result};
 use crate::root::{make_private, replace};

@@ -1,10 +1,7 @@
 //! The socket Slack delivers on.
 //!
-//! The loop is derived from `crates/gateway/src/gateway/receive/opened.rs` of
-//! Famulen (<https://github.com/lambdalisue/famulen>, revision 3c8abbb),
-//! Copyright (c) 2026 Alisue, under the MIT license reproduced in
-//! `notices/famulen-MIT.txt`. Unlike there, an event is confirmed only after
-//! it was kept, because Slack does not send a confirmed one again.
+//! An event is confirmed only after it was kept, because Slack does not send a
+//! confirmed one again.
 
 use super::{Workspace, words};
 use crate::error::GateError;

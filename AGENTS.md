@@ -67,7 +67,6 @@ or the keychain is tried there by hand.
 | `tests/` | behaviour tests, with the stand-ins in `tests/support/` |
 | `skills/` | the agent skill the command installs |
 | `scripts/` | the version stamp the release runs and `just ci` checks |
-| `notices/` | licences of code taken from elsewhere |
 | `.github/` | CI workflows |
 
 ## Language
@@ -98,7 +97,7 @@ Scoped Commits:
 | --- | --- |
 | `adr` | `docs/adr/` |
 | `spec` | `docs/spec/` |
-| `docs` | README, concept, notices and writing conventions |
+| `docs` | README, concept and writing conventions |
 | `gate` | the centre, its entrances, record and vault |
 | `slack` | `src/slack.rs`, `src/slack/` |
 | `command` | `src/main.rs`, `src/install.rs`, `src/text.rs` |

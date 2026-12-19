@@ -158,5 +158,4 @@ Enter `nix develop` and run `just ci` for formatting, lint and tests.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and, for the parts that come from another
-project, [notices](notices/).
+MIT. See [LICENSE](LICENSE).
