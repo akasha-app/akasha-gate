@@ -11,8 +11,13 @@ use crate::service::{Caller, Sent};
 use crate::store::{Queue, Queued, Run, Session};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
+use std::sync::PoisonError;
 
 const LONGEST_REASON: usize = 500;
+/// Far more than work needs, and little enough that a run in a loop neither
+/// buries the person nor fills the disk.
+const ACTIONS_AN_HOUR: usize = 60;
+const READS_AN_HOUR: usize = 600;
 
 impl Gate {
     /// Moves a request to another state and leaves its trace.
@@ -99,6 +104,23 @@ impl Gate {
         Ok(Caller::Run { home, threads })
     }
 
+    /// Counts what is done for one piece of work, however many runs it has.
+    fn spend(&self, run: &Run, what: &'static str, most: usize) -> Result<()> {
+        let now = self.now();
+        let hour_ago = now - SignedDuration::from_hours(1);
+        let mut spent = self.0.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        spent.retain(|_, times| {
+            times.retain(|at| *at > hour_ago);
+            !times.is_empty()
+        });
+        let times = spent.entry((run.subject.clone(), what)).or_default();
+        if times.len() >= most {
+            return Err(GateError::TooOften);
+        }
+        times.push(now);
+        Ok(())
+    }
+
     pub(super) async fn read(
         &self,
         entrance: &Entrance,
@@ -122,10 +144,14 @@ impl Gate {
             }
             None => return Err(GateError::UnknownAction),
         }
-        let rules = self.rules().await?;
+        if let Some(run) = run {
+            self.spend(run, "read", READS_AN_HOUR)?;
+        }
         let input = asked.object("input");
         let caller = self.caller(run, account)?;
         let plan = live.service.plan(action, &input, &caller).await?;
+        // After what takes long, so that a rule written meanwhile holds.
+        let rules = self.rules().await?;
         if Class::of(plan.facts) != Class::Read {
             return Err(GateError::NotAllowed);
         }
@@ -213,15 +239,21 @@ impl Gate {
             }
             None => return Err(GateError::UnknownAction),
         }
+        self.spend(run, "act", ACTIONS_AN_HOUR)?;
         let now = self.now();
         let longest = SignedDuration::from_hours(i64::from(self.0.preferences.question_hours));
         let expires = match until {
             Some(until) => parse_until(until, now)?.min(now + longest),
             None => now + longest,
         };
-        let rules = self.rules().await?;
         let caller = self.caller(Some(run), account)?;
         let plan = live.service.plan(action, &input, &caller).await?;
+        // After what takes long, so that a rule written meanwhile holds.
+        let rules = self.rules().await?;
+        let now = self.now();
+        if now >= expires {
+            return Err(GateError::malformed("until has passed already"));
+        }
         let class = Class::of(plan.facts);
         let mut request = Request {
             id: 0,
@@ -255,6 +287,7 @@ impl Gate {
             shown: None,
             looked: false,
             lifted: false,
+            earlier: None,
         };
         let content = Content {
             shows: plan.shows,
@@ -275,10 +308,21 @@ impl Gate {
                 session.set_key(&run.subject, key, &as_asked, before.id)?;
                 return Ok((before.clone(), true));
             }
-            let refused = match before {
-                Some(before) => refusal_in_force(session, &before)?,
-                None => None,
-            };
+            let mut earlier = None;
+            if let Some(before) = before
+                && matches!(before.state, State::Sending | State::Unknown)
+            {
+                // It may have arrived. Under a new key it is still the same,
+                // so nobody but the person can have it sent again.
+                if before.state == State::Sending || !class.asks() {
+                    session.set_key(&run.subject, key, &as_asked, before.id)?;
+                    return Ok((before, true));
+                }
+                earlier = Some(before.id);
+            }
+            let refused = session
+                .refusal(&run.subject, &request.digest)?
+                .map(|one| one.id);
             let matched = Matched {
                 connection: &request.connection,
                 account,
@@ -299,7 +343,7 @@ impl Gate {
                     Some("refused_before"),
                     Some(Decision::EarlierAnswer { request: id }),
                 ),
-                (Some(rule), None) if rule.decision == Verdict::Allow => (
+                (Some(rule), None) if rule.decision == Verdict::Allow && earlier.is_none() => (
                     State::Sending,
                     None,
                     Some(Decision::Rule {
@@ -310,9 +354,14 @@ impl Gate {
                 _ => (State::Waiting, None, None),
             };
             if state == State::Waiting {
-                if session.waiting()? >= usize::from(self.0.preferences.questions) {
+                let most = usize::from(self.0.preferences.questions);
+                // One piece of work leaves room for the questions of others.
+                if session.waiting(None)? >= most
+                    || session.waiting(Some(&run.subject))? >= most.div_ceil(2)
+                {
                     return Err(GateError::TooManyWaiting);
                 }
+                request.earlier = earlier;
                 request.round = 1;
                 request.asked = true;
             }
@@ -444,13 +493,13 @@ impl Gate {
         let Some(live) = live else {
             return self.give_up(request.id, "account_removed");
         };
-        let rules = self.rules().await?;
         let reach = match live.service.reach(&request.target).await {
             Ok(reach) => reach,
             Err(GateError::ServiceUnreachable) => return Err(GateError::ServiceUnreachable),
             Err(GateError::ServiceRefused(why)) => return self.give_up(request.id, &why),
             Err(_) => return self.give_up(request.id, "target_gone"),
         };
+        let rules = self.rules().await?;
         let now = self.now();
         let goes = self.0.store.write(|session| {
             let mut request = session.request(request.id)?;
@@ -525,12 +574,10 @@ impl Gate {
     /// Asks the service whether an action of unknown outcome arrived. Gate
     /// never repeats it: what reaches somebody twice cannot be taken back.
     async fn look_for(&self, request: Request) -> Result<()> {
-        let (content, taken) = self.0.store.read(|session| {
-            Ok((
-                session.content(request.id)?,
-                session.taken(&request.connection, request.id)?,
-            ))
-        })?;
+        let (content, taken) = self
+            .0
+            .store
+            .read(|session| Ok((session.content(request.id)?, session.taken(request.id)?)))?;
         let live = self
             .live(&request.account)
             .ok()
@@ -647,19 +694,6 @@ fn repeated(session: &Session, run: &Run, key: &str, digest: &str) -> Result<Opt
     }
 }
 
-/// The request in which the person refused the same, unless they took it back.
-pub(super) fn refusal_in_force(session: &Session, before: &Request) -> Result<Option<i64>> {
-    if before.state != State::Refused {
-        return Ok(None);
-    }
-    let root = match &before.decided {
-        Some(Decision::Person { .. }) => before.clone(),
-        Some(Decision::EarlierAnswer { request }) => session.request(*request)?,
-        _ => return Ok(None),
-    };
-    Ok((!root.lifted).then_some(root.id))
-}
-
 fn parse_until(text: &str, now: Timestamp) -> Result<Timestamp> {
     let wrong = || {
         GateError::malformed(
@@ -713,6 +747,7 @@ pub(super) fn describe(request: &Request) -> Value {
         "class": request.class,
         "notifies": request.notifies,
         "reason": request.reason,
+        "earlier": request.earlier,
         "decided": request.decided,
         "decided_at": request.decided_at,
         "reference": request.outcome,

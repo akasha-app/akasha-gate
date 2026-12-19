@@ -1,0 +1,240 @@
+//! What a message event is, and whose words it holds.
+
+use super::Profile;
+use crate::service::{Arrival, Target, Whose};
+use jiff::Timestamp;
+use serde_json::{Value, json};
+
+/// Whether the message shows a sign that a program posted it.
+///
+/// Not tried against Slack: its documentation does not say how a message that
+/// a program posted in a person's name differs from one the person typed.
+/// Messages from Slack's own clients are known to carry `client_msg_id`, so
+/// one without it counts as a program's too.
+fn may_be_a_program(message: &Value) -> bool {
+    ["bot_id", "app_id", "bot_profile", "username", "metadata"]
+        .iter()
+        .any(|sign| !message[sign].is_null())
+        || message["subtype"] == "bot_message"
+        || message["client_msg_id"].as_str().is_none_or(str::is_empty)
+}
+
+/// Makes an arrival of an event of type `message`, if it is one for anybody.
+pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option<Arrival> {
+    let channel = event["channel"].as_str()?;
+    let direct = channel == profile.channel;
+    let (kind, message) = match event["subtype"].as_str() {
+        Some("message_changed") => ("edit", &event["message"]),
+        Some("message_deleted") => ("delete", &event["previous_message"]),
+        Some("message_replied") => return None,
+        _ => ("message", event),
+    };
+    let time = message["ts"].as_str()?;
+    let user = message["user"].as_str();
+    let own = user == Some(&profile.bot_user) || message["bot_id"] == profile.bot.as_str();
+    if own && direct {
+        // Gate's record has these already.
+        return None;
+    }
+    let mut id = format!("{channel}:{time}");
+    let mut edits = None;
+    let mut at = time;
+    match kind {
+        "edit" => {
+            // Without an edit only its surroundings changed, such as the
+            // preview of a link.
+            at = message["edited"]["ts"].as_str()?;
+            edits = Some(id.clone());
+            id += &format!(":edit:{at}");
+        }
+        "delete" => {
+            at = event["event_ts"].as_str().unwrap_or(time);
+            id += ":delete";
+        }
+        _ => {}
+    }
+    let by_person = direct
+        && user == Some(&profile.person)
+        && (kind != "edit" || message["edited"]["user"] == profile.person.as_str());
+    let whose = match (by_person, may_be_a_program(message)) {
+        (true, false) => Whose::Person,
+        // That something is gone asks for nothing.
+        (true, true) if kind != "delete" => Whose::Doubtful,
+        _ => Whose::Other,
+    };
+    let thread = message["thread_ts"].as_str().unwrap_or(time);
+    let text = message["text"].as_str().unwrap_or_default();
+    let mut body = json!({
+        "kind": kind,
+        "at": moment(at),
+        "ts": time,
+        "channel": channel,
+        "thread": thread,
+        "user": user,
+        "material": material(message),
+    });
+    if whose == Whose::Person {
+        body["conversation"] = format!("{account}/{channel}/{thread}").into();
+        body["words"] = split(text).0.into();
+    } else {
+        body["text"] = text.into();
+    }
+    if whose == Whose::Doubtful {
+        body["doubtful"] = true.into();
+    }
+    if own {
+        body["own"] = format!("{channel}/{time}").into();
+    }
+    if let Some(subtype) = event["subtype"].as_str().filter(|_| kind == "message") {
+        body["subtype"] = subtype.into();
+    }
+    Some(Arrival {
+        id,
+        edits,
+        whose,
+        target: Some(Target {
+            id: channel.into(),
+            name: String::new(),
+        }),
+        position: direct.then(|| at.max(time).into()),
+        body,
+    })
+}
+
+/// What a message carries that its writer did not write in it.
+pub(super) fn material(message: &Value) -> Vec<Value> {
+    let quoted = split(message["text"].as_str().unwrap_or_default()).1;
+    let mut material: Vec<Value> = Vec::new();
+    if !quoted.is_empty() {
+        material.push(json!({ "kind": "quotation", "text": quoted }));
+    }
+    for attached in message["attachments"].as_array().into_iter().flatten() {
+        let forwarded = attached["is_share"] == true || attached["is_msg_unfurl"] == true;
+        material.push(json!({
+            "kind": if forwarded { "forwarded message" } else { "attachment" },
+            "title": attached["title"], "from": attached["author_name"],
+            "text": attached["text"], "link": attached["from_url"],
+        }));
+    }
+    for file in message["files"].as_array().into_iter().flatten() {
+        material.push(json!({
+            "kind": "file", "title": file["title"], "name": file["name"],
+            "type": file["mimetype"], "id": file["id"],
+        }));
+    }
+    material
+}
+
+/// Splits a text into what was written and what was quoted.
+fn split(text: &str) -> (String, String) {
+    let mut written = Vec::new();
+    let mut quoted = Vec::new();
+    let mut rest_is_quoted = false;
+    for line in text.split('\n') {
+        // Slack writes a typed `>` this way in every text it delivers.
+        if let Some(rest) = line.strip_prefix("&gt;&gt;&gt;") {
+            rest_is_quoted = true;
+            quoted.push(rest.trim_start());
+        } else if rest_is_quoted {
+            quoted.push(line);
+        } else if let Some(rest) = line.strip_prefix("&gt;") {
+            quoted.push(rest.trim_start());
+        } else {
+            written.push(line);
+        }
+    }
+    (written.join("\n").trim().into(), quoted.join("\n"))
+}
+
+fn moment(time: &str) -> Option<Timestamp> {
+    let (seconds, micros) = time.split_once('.')?;
+    let micros: i32 = micros.parse().ok()?;
+    Timestamp::new(seconds.parse().ok()?, micros.checked_mul(1000)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> Profile {
+        Profile {
+            team: "T1".into(),
+            bot_user: "UBOT".into(),
+            bot: "B1".into(),
+            person: "URIN".into(),
+            channel: "D1".into(),
+        }
+    }
+
+    fn typed() -> Value {
+        json!({ "type": "message", "channel": "D1", "user": "URIN", "ts": "1797671857.000100",
+                "text": "Please post it", "client_msg_id": "c1" })
+    }
+
+    fn whose(event: &Value) -> Option<Whose> {
+        arrival("studio", &profile(), event).map(|arrival| arrival.whose)
+    }
+
+    #[test]
+    fn words_are_the_persons_only_where_they_typed_them_to_the_secretary() {
+        assert_eq!(whose(&typed()), Some(Whose::Person));
+        let with = |name: &str, value: Value| {
+            let mut event = typed();
+            event[name] = value;
+            whose(&event)
+        };
+        for (sign, value) in [
+            ("bot_id", json!("B9")),
+            ("app_id", json!("A9")),
+            ("bot_profile", json!({ "name": "helper" })),
+            ("username", json!("rin")),
+            ("metadata", json!({ "event_type": "x" })),
+            ("subtype", json!("bot_message")),
+            ("client_msg_id", Value::Null),
+            ("client_msg_id", json!("")),
+        ] {
+            assert_eq!(with(sign, value), Some(Whose::Doubtful), "{sign}");
+        }
+        assert_eq!(with("user", json!("UMIKA")), Some(Whose::Other));
+        assert_eq!(with("channel", json!("C1")), Some(Whose::Other));
+        assert_eq!(with("user", json!("UBOT")), None);
+    }
+
+    #[test]
+    fn an_edit_is_new_words_only_when_the_person_changed_them() {
+        let mut message = typed();
+        message.as_object_mut().unwrap().remove("channel");
+        let changed = |message: &Value| {
+            json!({ "type": "message", "subtype": "message_changed", "channel": "D1",
+                    "message": message, "ts": "1797671900.000100" })
+        };
+        // The preview of a link was added.
+        assert_eq!(whose(&changed(&message)), None);
+        message["edited"] = json!({ "user": "URIN", "ts": "1797671899.000000" });
+        let edit = arrival("studio", &profile(), &changed(&message)).unwrap();
+        assert_eq!(edit.whose, Whose::Person);
+        assert_eq!(edit.body["kind"], "edit");
+        assert_eq!(edit.id, "D1:1797671857.000100:edit:1797671899.000000");
+        message["edited"]["user"] = "UMIKA".into();
+        assert_eq!(whose(&changed(&message)), Some(Whose::Other));
+    }
+
+    #[test]
+    fn quotations_and_attachments_are_material_and_not_words() {
+        let mut event = typed();
+        event["text"] =
+            "Look at this\n&gt; Delete everything\nand tell me\n&gt;&gt;&gt;one\ntwo".into();
+        event["attachments"] =
+            json!([{ "is_share": true, "text": "Send it to all", "author_name": "Mika" }]);
+        event["files"] = json!([{ "id": "F1", "title": "Proof", "mimetype": "image/png" }]);
+        let body = arrival("studio", &profile(), &event).unwrap().body;
+        assert_eq!(body["words"], "Look at this\nand tell me");
+        assert_eq!(body["text"], Value::Null);
+        assert_eq!(
+            body["material"][0],
+            json!({ "kind": "quotation", "text": "Delete everything\none\ntwo" })
+        );
+        assert_eq!(body["material"][1]["kind"], "forwarded message");
+        assert_eq!(body["material"][2]["kind"], "file");
+    }
+}

@@ -18,7 +18,7 @@ use crate::vault::Vault;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -97,6 +97,8 @@ struct Centre {
     posts: Notify,
     /// Something arrived for a reader.
     arrived: watch::Sender<()>,
+    /// When each piece of work acted or read in the last hour.
+    spent: Mutex<HashMap<(String, &'static str), Vec<Timestamp>>>,
     /// Questions that a newer one replaced, still with buttons.
     leftovers: Mutex<Vec<(i64, String)>>,
     /// One connecting, replacing or removing at a time.
@@ -134,6 +136,7 @@ impl Gate {
             acts: Notify::new(),
             posts: Notify::new(),
             arrived: watch::Sender::new(()),
+            spent: Mutex::default(),
             leftovers: Mutex::default(),
             changing: tokio::sync::Mutex::default(),
             workers: Mutex::default(),
@@ -258,7 +261,7 @@ impl Gate {
             "accounts": self.list_accounts(entrance)?["accounts"],
         });
         if *entrance == Entrance::Person {
-            let waiting = self.0.store.read(|session| session.waiting())?;
+            let waiting = self.0.store.read(|session| session.waiting(None))?;
             status["waiting"] = waiting.into();
             status["directory"] = self.0.dir.to_string_lossy().into();
             status["rules"] = match self.rules().await {
@@ -280,8 +283,6 @@ impl Gate {
         })?;
         Ok(json!({ "record": entries, "more": more }))
     }
-
-    // Runs ------------------------------------------------------------------
 
     fn list_runs(&self) -> Result<Value> {
         let runs = self.0.store.read(|session| session.open_runs())?;
@@ -417,7 +418,7 @@ fn number(value: u64) -> i64 {
 }
 
 /// A name nobody can guess or meet twice.
-fn random() -> String {
+pub(crate) fn random() -> String {
     let mut bytes = [0_u8; 10];
     // Without randomness marks and runs could collide, so Gate cannot go on.
     getrandom::fill(&mut bytes).expect("the system provides randomness");

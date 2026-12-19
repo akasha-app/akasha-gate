@@ -11,6 +11,7 @@ mod request;
 mod root;
 mod rules;
 pub mod service;
+pub mod slack;
 mod store;
 pub mod text;
 mod vault;

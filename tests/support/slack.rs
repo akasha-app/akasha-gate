@@ -1,0 +1,610 @@
+//! A stand-in for Slack: the Web API calls Gate makes, and the socket.
+//!
+//! It is as strict as the documentation: forms only, the right token for each
+//! call, pages, and events that come again until they are confirmed.
+
+use axum::Router;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Form, Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, post};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const BOT: &str = "xoxb-fictional-bot-token";
+pub const APP: &str = "xapp-fictional-app-token";
+pub const PERSON: &str = "URIN";
+pub const DIRECT: &str = "D1";
+
+#[derive(Debug, Clone)]
+pub enum Fault {
+    /// Nothing happens, and the answer is lost.
+    LostBefore,
+    /// It happens, and the answer is lost.
+    LostAfter,
+    Status(u16),
+    Error(&'static str),
+    Limited,
+    /// Too many calls, and Slack wants no more for long.
+    LimitedForLong,
+}
+
+type Hook = Arc<dyn Fn(&str, bool) + Send + Sync>;
+
+#[derive(Default)]
+pub struct Room {
+    pub messages: BTreeMap<String, Vec<Value>>,
+    pub members: BTreeMap<String, Vec<String>>,
+    pub faults: HashMap<String, VecDeque<Fault>>,
+    pub calls: Vec<String>,
+    pub no_metadata: bool,
+    clock: u64,
+    envelopes: u64,
+    /// Sent and not confirmed, in order.
+    open: Vec<(String, Value)>,
+    pub confirmed: Vec<String>,
+    sockets: Vec<tokio::sync::mpsc::UnboundedSender<Option<String>>>,
+    pub deaf: bool,
+    pub hook: Option<Hook>,
+}
+
+#[derive(Clone)]
+pub struct Workspace {
+    pub room: Arc<Mutex<Room>>,
+    pub address: String,
+}
+
+impl Workspace {
+    pub async fn open() -> Self {
+        let mut room = Room {
+            clock: 1_797_671_857_000_000,
+            ..Room::default()
+        };
+        for (channel, members) in [
+            (DIRECT, vec![PERSON, "UBOT"]),
+            (
+                "C1",
+                vec![PERSON, "UBOT", "UMIKA", "UJUN", "UGUEST", "UHELPER"],
+            ),
+            ("C2", vec![PERSON, "UBOT", "UMIKA"]),
+        ] {
+            room.messages.insert(channel.into(), Vec::new());
+            room.members.insert(
+                channel.into(),
+                members.into_iter().map(Into::into).collect(),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let workspace = Self {
+            room: Arc::new(Mutex::new(room)),
+            address: listener.local_addr().unwrap().to_string(),
+        };
+        let router = Router::new()
+            .route("/api/{method}", post(call))
+            .route("/socket", any(socket))
+            .with_state(workspace.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        workspace
+    }
+
+    pub fn api(&self) -> String {
+        format!("http://{}/api", self.address)
+    }
+
+    pub fn connector(&self) -> Arc<dyn akasha_gate::service::Connector> {
+        Arc::new(akasha_gate::slack::Slack::at(
+            self.api(),
+            Duration::from_millis(400),
+            Duration::from_millis(50),
+        ))
+    }
+
+    pub fn fault(&self, method: &str, fault: Fault) {
+        let mut room = self.room.lock().unwrap();
+        room.faults
+            .entry(method.into())
+            .or_default()
+            .push_back(fault);
+    }
+
+    pub fn messages(&self, channel: &str) -> Vec<Value> {
+        self.room.lock().unwrap().messages[channel].clone()
+    }
+
+    pub fn texts(&self, channel: &str) -> Vec<String> {
+        self.messages(channel)
+            .iter()
+            .map(|message| message["text"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Adds a message without anybody being told.
+    pub fn put(&self, channel: &str, mut message: Value) -> String {
+        let mut room = self.room.lock().unwrap();
+        let time = room.next_time();
+        message["ts"] = time.clone().into();
+        message["type"] = "message".into();
+        room.messages.get_mut(channel).unwrap().push(message);
+        time
+    }
+
+    /// Delivers a message as an event, as often as this is called.
+    pub fn deliver(&self, channel: &str, time: &str) {
+        let mut room = self.room.lock().unwrap();
+        let mut event = room.find(channel, time).unwrap();
+        event["channel"] = channel.into();
+        event["channel_type"] = if channel == DIRECT { "im" } else { "channel" }.into();
+        event["event_ts"] = time.into();
+        room.event(event);
+    }
+
+    pub fn says(&self, channel: &str, user: &str, text: &str) -> String {
+        self.says_in(channel, user, text, None)
+    }
+
+    pub fn says_in(&self, channel: &str, user: &str, text: &str, thread: Option<&str>) -> String {
+        let mut message = typed(user, text);
+        if let Some(thread) = thread {
+            message["thread_ts"] = thread.into();
+        }
+        let time = self.put(channel, message);
+        self.deliver(channel, &time);
+        time
+    }
+
+    /// Changes a message as its writer would. Returns the event.
+    pub fn edit(&self, channel: &str, time: &str, text: &str) -> Value {
+        let mut room = self.room.lock().unwrap();
+        let edited = room.next_time();
+        let messages = room.messages.get_mut(channel).unwrap();
+        let message = messages.iter_mut().find(|one| one["ts"] == time).unwrap();
+        let before = message.clone();
+        message["text"] = text.into();
+        message["edited"] = json!({ "user": message["user"], "ts": edited });
+        json!({ "type": "message", "subtype": "message_changed", "channel": channel,
+                "ts": edited, "event_ts": edited, "message": message, "previous_message": before })
+    }
+
+    pub fn send_event(&self, event: Value) {
+        self.room.lock().unwrap().event(event);
+    }
+
+    pub fn press(&self, at: &str, yes: bool) -> bool {
+        self.press_as(PERSON, DIRECT, at, yes)
+    }
+
+    /// Presses a button as Slack reports it. False when there is none.
+    pub fn press_as(&self, user: &str, channel: &str, at: &str, yes: bool) -> bool {
+        let message = self.room.lock().unwrap().find(DIRECT, at);
+        let Some(button) = message.and_then(|message| button(&message, yes)) else {
+            return false;
+        };
+        self.press_button(user, channel, at, &button);
+        true
+    }
+
+    /// A press on a button that may have been taken away in the meantime.
+    pub fn press_button(&self, user: &str, channel: &str, at: &str, button: &Value) {
+        let mut room = self.room.lock().unwrap();
+        let payload = json!({
+            "type": "block_actions", "team": { "id": "T1" }, "user": { "id": user },
+            "channel": { "id": channel }, "container": { "message_ts": at },
+            "actions": [{ "action_id": button["action_id"], "value": button["value"] }],
+        });
+        room.envelope("interactive", payload);
+    }
+
+    /// The messages that still have a button to agree.
+    pub fn questions(&self) -> Vec<Value> {
+        self.messages(DIRECT)
+            .into_iter()
+            .filter(|message| button(message, true).is_some())
+            .collect()
+    }
+
+    pub fn unconfirmed(&self) -> usize {
+        self.room.lock().unwrap().open.len()
+    }
+
+    pub fn is_listened_to(&self) -> bool {
+        let mut room = self.room.lock().unwrap();
+        room.sockets.retain(|socket| !socket.is_closed());
+        !room.sockets.is_empty()
+    }
+
+    /// Closes every socket, as Slack does from time to time.
+    pub fn hang_up(&self) {
+        for socket in self.room.lock().unwrap().sockets.drain(..) {
+            let _ = socket.send(None);
+        }
+    }
+}
+
+pub fn typed(user: &str, text: &str) -> Value {
+    json!({ "user": user, "text": text, "client_msg_id": format!("c-{text}"), "team": "T1" })
+}
+
+pub fn button(message: &Value, yes: bool) -> Option<Value> {
+    let action = if yes {
+        "akasha_gate_yes"
+    } else {
+        "akasha_gate_no"
+    };
+    message["blocks"]
+        .as_array()?
+        .iter()
+        .flat_map(|block| block["elements"].as_array().cloned().unwrap_or_default())
+        .find(|element| element["action_id"] == action)
+}
+
+impl Room {
+    fn next_time(&mut self) -> String {
+        self.clock += 1_000_100;
+        format!("{}.{:06}", self.clock / 1_000_000, self.clock % 1_000_000)
+    }
+
+    fn find(&self, channel: &str, time: &str) -> Option<Value> {
+        self.messages
+            .get(channel)?
+            .iter()
+            .find(|one| one["ts"] == time)
+            .cloned()
+    }
+
+    fn event(&mut self, event: Value) {
+        self.envelope(
+            "events_api",
+            json!({ "team_id": "T1", "type": "event_callback", "event": event }),
+        );
+    }
+
+    fn envelope(&mut self, kind: &str, payload: Value) {
+        self.envelopes += 1;
+        let id = format!("e{}", self.envelopes);
+        let envelope = json!({ "envelope_id": id, "type": kind, "payload": payload });
+        self.open.push((id, envelope.clone()));
+        if !self.deaf {
+            for socket in &self.sockets {
+                let _ = socket.send(Some(envelope.to_string()));
+            }
+        }
+    }
+
+    fn answer(&mut self, method: &str, form: &HashMap<String, String>) -> Result<Value, String> {
+        let field = |name: &str| form.get(name).map(String::as_str);
+        let need = |name: &str| field(name).ok_or_else(|| "invalid_arguments".to_owned());
+        let channel = || need("channel").map(str::to_owned);
+        match method {
+            "auth.test" => Ok(
+                json!({ "team_id": "T1", "team": "Studio", "user_id": "UBOT",
+                                      "user": "akasha", "bot_id": "B1" }),
+            ),
+            "users.info" => user(need("user")?)
+                .map(|user| json!({ "user": user }))
+                .ok_or("user_not_found".into()),
+            "users.list" => {
+                let users: Vec<Value> = ["URIN", "UBOT", "UMIKA", "UJUN", "UGUEST", "UHELPER"]
+                    .iter()
+                    .filter_map(|id| user(id))
+                    .collect();
+                page("members", users, form)
+            }
+            "conversations.open" => Ok(json!({ "channel": { "id": DIRECT } })),
+            "conversations.list" => page(
+                "channels",
+                vec![about("C1").unwrap(), about("C2").unwrap()],
+                form,
+            ),
+            "conversations.info" => about(&channel()?)
+                .map(|channel| json!({ "channel": channel }))
+                .ok_or("channel_not_found".into()),
+            "conversations.members" => {
+                let members = self.members.get(&channel()?).ok_or("channel_not_found")?;
+                let members = members.iter().map(|one| one.as_str().into()).collect();
+                page("members", members, form)
+            }
+            "conversations.history" => {
+                let all = self.messages.get(&channel()?).ok_or("channel_not_found")?;
+                let oldest = field("oldest").unwrap_or("0");
+                let mut found: Vec<Value> = all
+                    .iter()
+                    .filter(|one| {
+                        one["thread_ts"].is_null() && one["ts"].as_str().unwrap() > oldest
+                    })
+                    .cloned()
+                    .collect();
+                for message in &mut found {
+                    let replies: Vec<&Value> = all
+                        .iter()
+                        .filter(|one| one["thread_ts"] == message["ts"])
+                        .collect();
+                    if let Some(last) = replies.last() {
+                        message["latest_reply"] = last["ts"].clone();
+                        message["reply_count"] = replies.len().into();
+                    }
+                }
+                found.reverse();
+                page("messages", self.without_metadata(found, form), form)
+            }
+            "conversations.replies" => {
+                let thread = need("ts")?;
+                let oldest = field("oldest").unwrap_or("0");
+                let all = self.messages.get(&channel()?).ok_or("channel_not_found")?;
+                let found: Vec<Value> = all
+                    .iter()
+                    .filter(|one| {
+                        one["ts"] == thread
+                            || one["thread_ts"] == thread && one["ts"].as_str().unwrap() > oldest
+                    })
+                    .cloned()
+                    .collect();
+                page("messages", self.without_metadata(found, form), form)
+            }
+            "chat.getPermalink" => {
+                let time = need("message_ts")?;
+                let channel = channel()?;
+                self.find(&channel, time).ok_or("message_not_found")?;
+                Ok(json!({ "permalink": format!("https://studio.example/{channel}/{time}") }))
+            }
+            "chat.postMessage" => {
+                let channel = channel()?;
+                if !self
+                    .members
+                    .get(&channel)
+                    .is_some_and(|all| all.iter().any(|one| one == "UBOT"))
+                {
+                    return Err("not_in_channel".into());
+                }
+                let mut message = json!({ "type": "message", "user": "UBOT", "bot_id": "B1",
+                                          "text": need("text")?, "channel": channel });
+                if let Some(metadata) = field("metadata") {
+                    if self.no_metadata {
+                        return Err("metadata_must_be_sent_from_app".into());
+                    }
+                    message["metadata"] = serde_json::from_str(metadata).unwrap();
+                }
+                self.dress(&mut message, form)?;
+                if let Some(thread) = field("thread_ts") {
+                    message["thread_ts"] = thread.into();
+                }
+                let time = self.next_time();
+                message["ts"] = time.clone().into();
+                self.messages
+                    .get_mut(&channel)
+                    .unwrap()
+                    .push(message.clone());
+                self.event(message);
+                Ok(json!({ "ts": time, "channel": channel }))
+            }
+            "chat.update" => {
+                let mut new = json!({});
+                self.dress(&mut new, form)?;
+                let channel = channel()?;
+                let time = need("ts")?;
+                let text = need("text")?;
+                let message = self
+                    .messages
+                    .get_mut(&channel)
+                    .and_then(|all| all.iter_mut().find(|one| one["ts"] == time))
+                    .ok_or("message_not_found")?;
+                message["text"] = text.into();
+                message["blocks"] = new["blocks"].clone();
+                Ok(json!({ "ts": time }))
+            }
+            _ => Err("unknown_method".into()),
+        }
+    }
+
+    /// Takes the blocks, within the limits Slack documents.
+    fn dress(&self, message: &mut Value, form: &HashMap<String, String>) -> Result<(), String> {
+        let Some(blocks) = form.get("blocks") else {
+            return Ok(());
+        };
+        let blocks: Value = serde_json::from_str(blocks).map_err(|_| "invalid_blocks_format")?;
+        let list = blocks.as_array().ok_or("invalid_blocks")?;
+        let fine = list.len() <= 50
+            && list.iter().all(|block| {
+                let length = |text: &Value| text.as_str().unwrap_or_default().chars().count();
+                length(&block["block_id"]) <= 255
+                    && match block["type"].as_str() {
+                        Some("header") => (1..=150).contains(&length(&block["text"]["text"])),
+                        Some("section") => (1..=3000).contains(&length(&block["text"]["text"])),
+                        Some("rich_text" | "actions" | "context" | "divider") => true,
+                        _ => false,
+                    }
+            });
+        if !fine {
+            return Err("invalid_blocks".into());
+        }
+        message["blocks"] = blocks;
+        Ok(())
+    }
+
+    fn without_metadata(
+        &self,
+        mut found: Vec<Value>,
+        form: &HashMap<String, String>,
+    ) -> Vec<Value> {
+        if form.get("include_all_metadata").map(String::as_str) != Some("true") {
+            for message in &mut found {
+                message.as_object_mut().unwrap().remove("metadata");
+            }
+        }
+        found
+    }
+}
+
+fn user(id: &str) -> Option<Value> {
+    let name = match id {
+        "URIN" => "Rin",
+        "UBOT" => "akasha",
+        "UMIKA" => "Mika",
+        "UJUN" => "Jun",
+        "UGUEST" => "Guest",
+        "UHELPER" => "helper",
+        _ => return None,
+    };
+    let program = ["UBOT", "UHELPER"].contains(&id);
+    Some(
+        json!({ "id": id, "name": name, "real_name": name, "team_id": "T1",
+                 "is_bot": program, "deleted": false,
+                 "is_restricted": id == "UGUEST" }),
+    )
+}
+
+fn about(channel: &str) -> Option<Value> {
+    let name = match channel {
+        "C1" => "proofs",
+        "C2" => "payroll",
+        _ => return None,
+    };
+    Some(json!({ "id": channel, "name": name, "is_private": channel == "C2", "is_member": true }))
+}
+
+/// Two to a page, so that nothing works only as long as it fits on one.
+fn page(name: &str, items: Vec<Value>, form: &HashMap<String, String>) -> Result<Value, String> {
+    let limit: usize = form
+        .get("limit")
+        .map_or(100, |limit| limit.parse().unwrap());
+    let size = if limit > 2 && name != "messages" {
+        2
+    } else {
+        limit
+    };
+    let from: usize = form
+        .get("cursor")
+        .map_or(0, |cursor| cursor.parse().unwrap());
+    let next = if from + size < items.len() {
+        (from + size).to_string()
+    } else {
+        String::new()
+    };
+    let items: Vec<Value> = items.into_iter().skip(from).take(size).collect();
+    Ok(json!({ name: items, "has_more": !next.is_empty(),
+               "response_metadata": { "next_cursor": next } }))
+}
+
+async fn call(
+    State(workspace): State<Workspace>,
+    Path(method): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let hook = workspace.room.lock().unwrap().hook.clone();
+    if let Some(hook) = &hook {
+        hook(&method, false);
+    }
+    let answer = {
+        let mut room = workspace.room.lock().unwrap();
+        room.calls.push(method.clone());
+        let key = if method.starts_with("apps.") {
+            APP
+        } else {
+            BOT
+        };
+        let sent = headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok());
+        // A refusal of the mark comes first and is not the fault waited for.
+        let fault = match room.no_metadata && form.contains_key("metadata") {
+            true => None,
+            false => room.faults.get_mut(&method).and_then(VecDeque::pop_front),
+        };
+        if sent != Some(&format!("Bearer {key}")) {
+            json!({ "ok": false, "error": "invalid_auth" })
+        } else {
+            match fault {
+                Some(Fault::LostBefore) => return lost(),
+                Some(Fault::Status(code)) => {
+                    return StatusCode::from_u16(code).unwrap().into_response();
+                }
+                Some(Fault::Limited) => {
+                    return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")]).into_response();
+                }
+                Some(Fault::LimitedForLong) => {
+                    return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")])
+                        .into_response();
+                }
+                Some(Fault::Error(code)) => json!({ "ok": false, "error": code }),
+                fault => {
+                    let answer = if method == "apps.connections.open" {
+                        Ok(json!({ "url": format!("ws://{}/socket", workspace.address) }))
+                    } else {
+                        room.answer(&method, &form)
+                    };
+                    if matches!(fault, Some(Fault::LostAfter)) {
+                        return lost();
+                    }
+                    match answer {
+                        Ok(mut answer) => {
+                            answer["ok"] = true.into();
+                            answer
+                        }
+                        Err(code) => json!({ "ok": false, "error": code }),
+                    }
+                }
+            }
+        }
+    };
+    if let Some(hook) = &hook {
+        hook(&method, true);
+    }
+    axum::Json(answer).into_response()
+}
+
+/// An answer that breaks off in the middle.
+fn lost() -> Response {
+    ([(header::CONTENT_LENGTH, "100")], "{\"ok\":").into_response()
+}
+
+async fn socket(State(workspace): State<Workspace>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(|socket| serve(workspace, socket))
+}
+
+async fn serve(workspace: Workspace, mut socket: WebSocket) {
+    let (to, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let hello = json!({ "type": "hello" }).to_string();
+    let _ = socket.send(Message::Text(hello.into())).await;
+    {
+        let mut room = workspace.room.lock().unwrap();
+        // What nobody confirmed comes again.
+        for (_, envelope) in &room.open {
+            let _ = to.send(Some(envelope.to_string()));
+        }
+        room.sockets.push(to);
+    }
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(Some(event)) => {
+                    if socket.send(Message::Text(event.into())).await.is_err() {
+                        return;
+                    }
+                }
+                _ => {
+                    let bye = json!({ "type": "disconnect", "reason": "refresh_requested" });
+                    let _ = socket.send(Message::Text(bye.to_string().into())).await;
+                    return;
+                }
+            },
+            frame = socket.recv() => match frame {
+                Some(Ok(Message::Text(text))) => {
+                    let sent: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let id = sent["envelope_id"].as_str().unwrap().to_owned();
+                    let hook = workspace.room.lock().unwrap().hook.clone();
+                    if let Some(hook) = hook {
+                        hook("confirmation", true);
+                    }
+                    let mut room = workspace.room.lock().unwrap();
+                    room.open.retain(|(open, _)| *open != id);
+                    room.confirmed.push(id);
+                }
+                Some(Ok(_)) => {}
+                _ => return,
+            },
+        }
+    }
+}

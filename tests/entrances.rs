@@ -1,12 +1,16 @@
-//! Each entrance from the outside: through the sockets and with the command.
+//! Each entrance from the outside, through the sockets.
+//!
+//! No test here starts a process. Until it runs its own program, a new process
+//! holds what is open in this one, the lock and the sockets of a Gate in another
+//! test included, and that Gate could not be started again. Those that do are in
+//! `tests/command.rs`.
 
 mod support;
 
 use akasha_gate::{Gate, ask, socket};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
 use support::Desk;
 use support::board::Board;
 
@@ -168,6 +172,44 @@ async fn the_sockets_are_closed_to_other_accounts_and_open_again_after_a_restart
 }
 
 #[tokio::test]
+async fn a_run_that_holds_its_entrance_shuts_out_nobody_else() {
+    let (desk, _gate) = open().await;
+    let (_, run) = run_socket(&desk, "12").await;
+    let mut held = Vec::new();
+    for _ in 0..60 {
+        held.push(tokio::net::UnixStream::connect(&run).await.unwrap());
+    }
+    // What one entrance takes in at once is limited, so it waits for the others.
+    let mut beyond = tokio::spawn({
+        let run = run.clone();
+        async move { ask(&run, &json!({ "op": "self" })).await }
+    });
+    let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut beyond).await;
+    assert!(early.is_err(), "{early:?}");
+    let person = socket(desk.dir.path(), "person").unwrap();
+    let status = ask(&person, &json!({ "op": "status" })).await.unwrap();
+    assert!(status["version"].is_string());
+    drop(held);
+    let about = beyond.await.unwrap().unwrap();
+    assert_eq!(about["run"]["subject"], "task:12");
+}
+
+#[tokio::test]
+async fn a_run_cannot_keep_gate_from_starting_again() {
+    let (desk, gate) = open().await;
+    let (_, spoilt) = run_socket(&desk, "12").await;
+    let (_, fine) = run_socket(&desk, "13").await;
+    gate.stop().await;
+    drop(gate);
+    std::fs::remove_file(&spoilt).unwrap();
+    std::fs::create_dir(&spoilt).unwrap();
+    let gate = desk.gate().await;
+    gate.listen().unwrap();
+    let about = ask(&fine, &json!({ "op": "self" })).await.unwrap();
+    assert_eq!(about["run"]["subject"], "task:13");
+}
+
+#[tokio::test]
 async fn what_is_no_request_is_answered_and_does_no_harm() {
     let (desk, _gate) = open().await;
     let path = socket(desk.dir.path(), "person").unwrap();
@@ -193,128 +235,4 @@ async fn what_is_no_request_is_answered_and_does_no_harm() {
     }
     let status = ask(&path, &json!({ "op": "status" })).await.unwrap();
     assert!(status["version"].is_string());
-}
-
-// The command -----------------------------------------------------------------
-
-fn command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_akasha-gate"));
-    command
-        .args(args)
-        .env_clear()
-        .env("HOME", dir)
-        .env("AKASHA_GATE_DIR", dir.join("gate"))
-        .stdin(Stdio::null());
-    command
-}
-
-fn answer(output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|_| panic!("{output:?} is no JSON answer"))
-}
-
-struct Serving(std::process::Child);
-
-impl Drop for Serving {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn serve(dir: &Path, key: &str) -> Serving {
-    let child = command(dir, &["serve"])
-        .env("AKASHA_GATE_KEY", key)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let serving = Serving(child);
-    for _ in 0..500 {
-        if command(dir, &["status"]).output().unwrap().status.success() {
-            return serving;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    panic!("it does not answer");
-}
-
-#[test]
-fn the_command_finds_the_entrance_it_was_given() {
-    let at = tempfile::Builder::new().prefix("g").tempdir().unwrap();
-    let key = command(at.path(), &["key"]).output().unwrap();
-    let key = String::from_utf8(key.stdout).unwrap();
-    let _serving = serve(at.path(), key.trim());
-
-    let opened = command(at.path(), &["--as", "reflex", "open-run", "--task", "12"])
-        .output()
-        .unwrap();
-    let socket = answer(&opened)["run"]["socket"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let in_run = |args: &[&str]| {
-        command(at.path(), args)
-            .env("AKASHA_GATE_SOCKET", &socket)
-            .output()
-            .unwrap()
-    };
-    assert_eq!(answer(&in_run(&["self"]))["run"]["subject"], "task:12");
-    let refused = in_run(&["rules"]);
-    assert!(!refused.status.success());
-    assert_eq!(answer(&refused)["error"]["code"], "not_allowed");
-
-    let rules = command(at.path(), &["rules", "--text"]).output().unwrap();
-    assert!(
-        String::from_utf8(rules.stdout)
-            .unwrap()
-            .starts_with("no rules")
-    );
-
-    // Without a terminal no key is asked for, and none is echoed back.
-    let keys = command(at.path(), &["connect", "studio", "--person", "U1"])
-        .output()
-        .unwrap();
-    assert!(!keys.status.success());
-}
-
-#[test]
-fn without_gate_the_command_says_so() {
-    let at = tempfile::Builder::new().prefix("g").tempdir().unwrap();
-    let output = command(at.path(), &["status"]).output().unwrap();
-    assert!(!output.status.success());
-    assert_eq!(answer(&output)["error"]["code"], "not_running");
-}
-
-#[test]
-fn gate_does_not_start_beside_what_the_agent_can_write_or_without_its_key() {
-    let at = tempfile::Builder::new().prefix("g").tempdir().unwrap();
-    let key = akasha_gate::MasterKey::generate();
-    let inside = command(at.path(), &["serve"])
-        .env("AKASHA_GATE_KEY", &key)
-        .env("AKASHA_DATA", at.path())
-        .output()
-        .unwrap();
-    assert_eq!(answer(&inside)["error"]["code"], "invalid_configuration");
-    drop(serve(at.path(), &key));
-    let other = command(at.path(), &["serve"])
-        .env("AKASHA_GATE_KEY", akasha_gate::MasterKey::generate())
-        .output()
-        .unwrap();
-    assert_eq!(answer(&other)["error"]["code"], "master_key");
-}
-
-#[test]
-fn the_skill_is_installed_once_and_never_over_an_edited_one() {
-    let at = tempfile::tempdir().unwrap();
-    let dir = at.path().to_str().unwrap();
-    let install = || {
-        command(at.path(), &["install", "skills", dir])
-            .output()
-            .unwrap()
-    };
-    assert_eq!(answer(&install())["installed"], json!(["akasha-gate"]));
-    assert_eq!(answer(&install())["unchanged"], json!(["akasha-gate"]));
-    std::fs::write(at.path().join("akasha-gate/SKILL.md"), "mine").unwrap();
-    assert_eq!(answer(&install())["error"]["code"], "skill_conflict");
 }

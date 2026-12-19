@@ -38,6 +38,11 @@ impl Class {
         matches!(self, Self::Final | Self::Reaching)
     }
 
+    /// Whether anybody but the person may see it.
+    pub fn reaches(self) -> bool {
+        self == Self::Reaching
+    }
+
     pub fn words(self) -> &'static str {
         match self {
             Self::Read => "only reads",
@@ -150,6 +155,8 @@ pub struct Request {
     pub looked: bool,
     /// The person took the refusal back.
     pub lifted: bool,
+    /// The same action, asked before, that may have arrived after all.
+    pub earlier: Option<i64>,
 }
 
 /// A question on its way to the conversation, or in it.

@@ -2,6 +2,9 @@ use crate::error::{GateError, Result};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+/// What fits into the address of a Unix socket, its final zero left out.
+const LONGEST_SOCKET: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+
 /// The directory Gate keeps its data in, as the environment names it.
 ///
 /// It must be apart from the root the other components share: the agent can
@@ -35,6 +38,11 @@ pub fn directory() -> Result<PathBuf> {
         None => below_home(".local/share/akasha")?,
     };
     apart(&dir, &shared)?;
+    if crate::entrance::longest_socket(&dir) > LONGEST_SOCKET {
+        return Err(GateError::Configuration(
+            "Gate's directory has too long a path for the system's sockets; set AKASHA_GATE_DIR",
+        ));
+    }
     Ok(dir)
 }
 

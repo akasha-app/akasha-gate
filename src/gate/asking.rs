@@ -1,11 +1,12 @@
 //! Questions to the person, their answers, and Gate's own messages.
 
-use super::acting::{describe, refusal_in_force};
+use super::acting::describe;
 use super::{Gate, number, place_of, plain_task, random};
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::request::{Decision, Posted, Request, State};
 use crate::service::{Person, Place, Press, Question};
+use crate::store::Notice;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::sync::PoisonError;
@@ -50,6 +51,8 @@ impl Gate {
             return Ok(());
         };
         let person = service.person().ok_or(GateError::UnknownAccount)?;
+        // What cannot be shown now must not keep back what comes after it. It
+        // is tried again at the next turn.
         for request in open {
             if request
                 .question
@@ -58,34 +61,40 @@ impl Gate {
             {
                 self.forget_question(&request)?;
             } else {
-                self.show(&account, person, request).await?;
+                let _ = self.show(&account, person, request).await;
             }
         }
         self.settle_leftovers(person).await;
-        while let Some(notice) = self.0.store.read(|session| session.next_notice())? {
-            let thread = notice.thread.as_deref();
-            let found = match notice.tried {
-                true => person.told(thread, &notice.mark).await?,
-                false => None,
-            };
-            let at = match found {
-                Some(at) => at,
-                None => {
-                    self.0
-                        .store
-                        .write(|session| session.tried_notice(notice.n))?;
-                    match person.tell(&notice.text, thread, &notice.mark).await {
-                        Ok(at) => at,
-                        Err(GateError::ServiceRefused(why)) => format!("refused:{why}"),
-                        Err(error) => return Err(error),
-                    }
-                }
-            };
-            self.0
-                .store
-                .write(|session| session.sent_notice(notice.n, &at))?;
+        let mut after = 0;
+        while let Some(notice) = self.0.store.read(|session| session.next_notice(after))? {
+            after = notice.n;
+            let _ = self.post_notice(person, &notice).await;
         }
         Ok(())
+    }
+
+    async fn post_notice(&self, person: &dyn Person, notice: &Notice) -> Result<()> {
+        let thread = notice.thread.as_deref();
+        let found = match notice.tried {
+            true => told(person, thread, &notice.mark).await?,
+            false => None,
+        };
+        let at = match found {
+            Some(at) => at,
+            None => {
+                self.0
+                    .store
+                    .write(|session| session.tried_notice(notice.n))?;
+                match person.tell(&notice.text, thread, &notice.mark).await {
+                    Ok(at) => at,
+                    Err(GateError::ServiceRefused(why)) => format!("refused:{why}"),
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        self.0
+            .store
+            .write(|session| session.sent_notice(notice.n, &at))
     }
 
     /// The account of the question is gone, so nobody sees it any more.
@@ -124,7 +133,7 @@ impl Gate {
             // Gate stopped, or the connection broke, while posting it.
             None => {
                 let mark = question_mark(&request, posted.round);
-                person.told(posted.thread.as_deref(), &mark).await?
+                told(person, posted.thread.as_deref(), &mark).await?
             }
         };
         let current = posted.round == request.round;
@@ -210,7 +219,8 @@ impl Gate {
             summary: request.summary.clone(),
             target: request.target.clone(),
             reach: request.reach.clone(),
-            class: request.class.words().into(),
+            class: request.class,
+            earlier: request.earlier,
             notifies: request.notifies.clone(),
             content: content.map(|content| content.shows).unwrap_or_default(),
             reason: request.reason.clone(),
@@ -246,9 +256,9 @@ impl Gate {
     /// else.
     pub(super) fn press(&self, account: &str, press: &Press) -> Result<()> {
         let now = self.now();
-        let counted = self.0.store.write(|session| {
+        let leftover = self.0.store.write(|session| {
             let Ok(mut request) = session.request(press.request) else {
-                return Ok(false);
+                return Ok(true);
             };
             let there = request.question.as_mut().is_some_and(|posted| {
                 let same = posted.account == account && posted.round == press.round;
@@ -266,12 +276,15 @@ impl Gate {
                     Some(press.request),
                     &json!({ "state": request.state, "round": press.round }),
                 )?;
-                return Ok(false);
+                // A second press on the question itself: that message shows
+                // what became of the request, and goes on doing so.
+                let shown = request.question.and_then(|posted| posted.at);
+                return Ok(shown.as_deref() != Some(&press.at));
             }
             self.settle_answer(session, &mut request, press.yes, "button", now)?;
-            Ok(true)
+            Ok(false)
         })?;
-        if !counted {
+        if leftover {
             self.0
                 .leftovers
                 .lock()
@@ -347,8 +360,9 @@ impl Gate {
         let now = self.now();
         self.0.store.write(|session| {
             let request = session.request(id)?;
-            let root = refusal_in_force(session, &request)?.ok_or(GateError::NotWaiting)?;
-            let mut root = session.request(root)?;
+            let mut root = session
+                .refusal(&request.subject, &request.digest)?
+                .ok_or(GateError::NotWaiting)?;
             root.lifted = true;
             session.save_request(&root)?;
             session.record(now, "refusal_lifted", Some(root.id), &json!({}))?;
@@ -422,6 +436,15 @@ impl Gate {
     }
 }
 
+/// Finds a message of Gate's own. Where the service refuses to look, such as
+/// in a thread that is gone, it counts as not found.
+async fn told(person: &dyn Person, thread: Option<&str>, mark: &str) -> Result<Option<String>> {
+    match person.told(thread, mark).await {
+        Err(GateError::ServiceRefused(_)) => Ok(None),
+        found => found,
+    }
+}
+
 fn question_mark(request: &Request, round: u32) -> String {
     format!("{}-q{}", request.mark, number(round.into()))
 }
@@ -449,6 +472,9 @@ fn result(request: &Request) -> String {
             "Not done: one of your rules forbids it now.".into()
         }
         (State::Refused, _) => "You refused. Nothing was sent.".into(),
+        (State::Expired, Some(Decision::Person { .. })) => {
+            "You agreed, but it could not be done in time. Nothing was sent.".into()
+        }
         (State::Expired, _) => "Nobody answered in time. Nothing was sent.".into(),
         (State::Withdrawn, _) => "Your secretary withdrew this. Nothing was sent.".into(),
         (State::Waiting, _) => "This waits for your answer.".into(),

@@ -1,6 +1,7 @@
 mod install;
 
 use akasha_gate::service::Connector;
+use akasha_gate::slack::{MANIFEST, Slack};
 use akasha_gate::{
     Gate, GateError, MasterKey, Result, SOCKET_VARIABLE, Settings, ask, directory, harden, keys,
     parse, socket, text,
@@ -21,6 +22,7 @@ usage: akasha-gate serve
 Run it:
   serve                    hold accounts and entrances until stopped
   key                      print a new master key, for AKASHA_GATE_KEY on a server
+  manifest                 print the definition of the Slack app to create
   status                   whether it runs, what is connected, what waits
 
 You:
@@ -59,7 +61,7 @@ Reflex and Senses, with --as reflex or --as senses:
 Answers are JSON. Add --text to read them yourself.";
 
 fn connectors() -> Vec<Arc<dyn Connector>> {
-    Vec::new()
+    vec![Arc::new(Slack::default())]
 }
 
 /// Options that are not part of a request.
@@ -129,10 +131,11 @@ fn answer(args: &[String], manner: &Manner) -> Result<Value> {
             }
             _ => Err(GateError::Malformed("use install skills <dir>".into())),
         },
-        Some("serve" | "key") if args.len() > 1 => {
+        Some("serve" | "key" | "manifest") if args.len() > 1 => {
             Err(GateError::Malformed("it takes no arguments".into()))
         }
         Some("key") => Ok(MasterKey::generate().into()),
+        Some("manifest") => Ok(MANIFEST.trim_end().into()),
         Some("serve") => runtime(tokio::runtime::Builder::new_multi_thread())?.block_on(serve()),
         _ => {
             let mut request = parse(args, stdin)?;

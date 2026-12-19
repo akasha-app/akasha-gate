@@ -31,6 +31,8 @@ pub enum GateError {
     KeyReused,
     #[error("too many requests wait for the person; withdraw one or wait for an answer")]
     TooManyWaiting,
+    #[error("too much was asked for this work within an hour; go on later")]
+    TooOften,
     #[error("a rule of the person forbids this")]
     Forbidden,
     #[error("the rules cannot be used, so nothing is done until the person mends them: {0}")]
@@ -79,6 +81,7 @@ impl GateError {
             Self::RunEnded => "run_ended",
             Self::KeyReused => "key_reused",
             Self::TooManyWaiting => "too_many_waiting",
+            Self::TooOften => "too_often",
             Self::Forbidden => "forbidden",
             Self::RulesUnusable(_) => "rules_unusable",
             Self::UnknownRule => "unknown_rule",

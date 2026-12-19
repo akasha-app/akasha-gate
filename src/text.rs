@@ -117,6 +117,15 @@ fn details(out: &mut String, request: &Value) {
             reach["apps"]
         );
     }
+    if request["reach"].is_null() && request["class"] == "reaching" {
+        *out += "  reaches: Gate could not find out who can see it\n";
+    }
+    if let Some(earlier) = request["earlier"].as_i64() {
+        let _ = writeln!(
+            out,
+            "  it may be there already: request {earlier} was the same, and its outcome is unknown"
+        );
+    }
     for told in request["notifies"].as_array().into_iter().flatten() {
         let _ = writeln!(out, "  notifies: {}", word(told));
     }

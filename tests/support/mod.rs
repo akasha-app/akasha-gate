@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod board;
+pub mod slack;
 
 use akasha_gate::keys::KeyStore;
 use akasha_gate::{Entrance, Gate, GateError, MasterKey, Result, Settings};
@@ -142,4 +143,65 @@ pub fn files(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
         }
     }
     found
+}
+
+/// A Gate connected to the stand-in for Slack, and listening to it.
+pub async fn office() -> (slack::Workspace, Desk, Gate) {
+    let workspace = slack::Workspace::open().await;
+    let desk = Desk::new(vec![workspace.connector()]);
+    let gate = desk.gate().await;
+    connect_slack(&gate).await;
+    eventually("Gate listens", async || {
+        workspace.is_listened_to().then_some(())
+    })
+    .await;
+    (workspace, desk, gate)
+}
+
+pub async fn connect_slack(gate: &Gate) -> Value {
+    person(
+        gate,
+        json!({ "op": "connect", "account": "studio", "kind": "slack", "person": slack::PERSON,
+                "keys": { "bot": slack::BOT, "app": slack::APP } }),
+    )
+    .await
+    .unwrap()
+}
+
+/// What the reader has not confirmed yet.
+pub async fn arrivals(gate: &Gate, reader: &Entrance) -> Vec<Value> {
+    let found = gate
+        .call(reader, &json!({ "op": "arrivals" }))
+        .await
+        .unwrap();
+    found["arrivals"].as_array().unwrap().clone()
+}
+
+/// Waits for an arrival that fits and leaves it unconfirmed.
+pub async fn arrival(gate: &Gate, reader: &Entrance, fits: impl Fn(&Value) -> bool) -> Value {
+    eventually("it arrives", async || {
+        arrivals(gate, reader).await.into_iter().find(&fits)
+    })
+    .await
+}
+
+/// Opens a run for the conversation the words came in.
+pub async fn run_for(gate: &Gate, words: &Value) -> Entrance {
+    open_run(gate, json!({ "conversation": words["conversation"] })).await
+}
+
+pub fn say(key: &str, text: &str) -> Value {
+    json!({ "op": "act", "account": "studio", "action": "message.post", "key": key,
+            "input": { "text": text } })
+}
+
+pub fn say_in(key: &str, to: &str, text: &str) -> Value {
+    let mut request = say(key, text);
+    request["input"]["to"] = to.into();
+    request
+}
+
+/// Gives what is under way time to happen, to see that it does not.
+pub async fn a_while() {
+    tokio::time::sleep(Duration::from_millis(400)).await;
 }

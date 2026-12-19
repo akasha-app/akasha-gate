@@ -210,8 +210,6 @@ impl Request {
 }
 
 impl Session<'_> {
-    // Single values ---------------------------------------------------------
-
     pub fn settled(&self, name: &str) -> Result<Option<String>> {
         Ok(self
             .tx
@@ -229,8 +227,6 @@ impl Session<'_> {
         )?;
         Ok(())
     }
-
-    // The record ------------------------------------------------------------
 
     pub fn record(
         &self,
@@ -287,8 +283,6 @@ impl Session<'_> {
         Ok((entries, more))
     }
 
-    // Accounts --------------------------------------------------------------
-
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut statement = self.tx.prepare("SELECT body FROM accounts ORDER BY name")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
@@ -323,8 +317,6 @@ impl Session<'_> {
         )?;
         Ok(())
     }
-
-    // Names in rules --------------------------------------------------------
 
     pub fn pin(&self, connection: &str, name: &str) -> Result<Option<String>> {
         Ok(self
@@ -361,8 +353,6 @@ impl Session<'_> {
         }
         Ok(())
     }
-
-    // Runs ------------------------------------------------------------------
 
     pub fn open_run(&self, run: &Run) -> Result<()> {
         self.tx.execute(
@@ -403,8 +393,6 @@ impl Session<'_> {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
-
-    // Requests --------------------------------------------------------------
 
     pub fn add_request(&self, request: &mut Request, content: Option<&Content>) -> Result<()> {
         self.tx.execute(
@@ -461,10 +449,12 @@ impl Session<'_> {
         Ok(found)
     }
 
-    pub fn waiting(&self) -> Result<usize> {
+    /// How many questions wait, of one piece of work or of all.
+    pub fn waiting(&self, subject: Option<&str>) -> Result<usize> {
         let count: i64 = self.tx.query_row(
-            "SELECT count(*) FROM requests WHERE open AND state = 'waiting'",
-            [],
+            "SELECT count(*) FROM requests WHERE open AND state = 'waiting'
+             AND (?1 IS NULL OR subject = ?1)",
+            [subject],
             |row| row.get(0),
         )?;
         Ok(usize::try_from(count).unwrap_or(usize::MAX))
@@ -484,12 +474,21 @@ impl Session<'_> {
         )
     }
 
-    /// The latest request for the same resolved action and the same work.
+    /// The latest request for the same resolved action and the same work that
+    /// was or may yet be carried out.
     pub fn same_request(&self, subject: &str, digest: &str) -> Result<Option<Request>> {
-        Ok(self
-            .requests("subject = ?1 AND digest = ?2", [subject, digest], 1)?
-            .0
-            .pop())
+        let which = "subject = ?1 AND digest = ?2
+             AND state NOT IN ('refused', 'expired', 'withdrawn', 'failed')";
+        Ok(self.requests(which, [subject, digest], 1)?.0.pop())
+    }
+
+    /// The request in which the person refused the same, unless they took
+    /// that back.
+    pub fn refusal(&self, subject: &str, digest: &str) -> Result<Option<Request>> {
+        let which = "subject = ?1 AND digest = ?2 AND state = 'refused'
+             AND json_extract(body, '$.decided.by') = 'person'
+             AND NOT json_extract(body, '$.lifted')";
+        Ok(self.requests(which, [subject, digest], 1)?.0.pop())
     }
 
     fn requests(
@@ -557,12 +556,12 @@ impl Session<'_> {
     }
 
     /// References that belong to other requests.
-    pub fn taken(&self, connection: &str, not: i64) -> Result<Vec<String>> {
+    pub fn taken(&self, not: i64) -> Result<Vec<String>> {
         let mut statement = self.tx.prepare(
             "SELECT reference FROM requests
-             WHERE connection = ?1 AND id <> ?2 AND reference IS NOT NULL",
+             WHERE id <> ?1 AND reference IS NOT NULL",
         )?;
-        let rows = statement.query_map(params![connection, not], |row| row.get(0))?;
+        let rows = statement.query_map([not], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -618,8 +617,6 @@ impl Session<'_> {
         )?;
         Ok(())
     }
-
-    // Arrivals --------------------------------------------------------------
 
     /// Notes that the thing arrived. False when it had arrived before.
     pub fn see(
@@ -727,7 +724,22 @@ impl Session<'_> {
         Ok(dropped)
     }
 
-    // Notices ---------------------------------------------------------------
+    /// Takes out the account's gap of dropped arrivals and returns its start.
+    pub fn take_gap(&self, account: &str) -> Result<Option<Timestamp>> {
+        let body: Option<String> = self
+            .tx
+            .query_row(
+                "DELETE FROM arrivals WHERE queue = 'senses' AND account = ?1
+                 AND NOT droppable AND json_extract(body, '$.why') = 'dropped'
+                 AND json_extract(body, '$.kind') = 'gap' RETURNING body",
+                [account],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(body) = body else { return Ok(None) };
+        let body: Value = decode(&body)?;
+        Ok(body["from"].as_str().and_then(|from| from.parse().ok()))
+    }
 
     /// Queues a message to the person. False when the key was used before.
     pub fn notify(
@@ -744,13 +756,14 @@ impl Session<'_> {
         )? > 0)
     }
 
-    pub fn next_notice(&self) -> Result<Option<Notice>> {
+    /// The first unsent message after the one numbered.
+    pub fn next_notice(&self, after: i64) -> Result<Option<Notice>> {
         Ok(self
             .tx
             .query_row(
                 "SELECT n, text, thread, mark, tried FROM notices
-                 WHERE sent IS NULL ORDER BY n LIMIT 1",
-                [],
+                 WHERE sent IS NULL AND n > ?1 ORDER BY n LIMIT 1",
+                [after],
                 |row| {
                     Ok(Notice {
                         n: row.get(0)?,

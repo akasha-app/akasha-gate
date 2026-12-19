@@ -317,10 +317,11 @@ async fn senses_hears_how_a_request_ended_that_had_to_wait() {
 #[tokio::test]
 async fn too_many_questions_are_not_asked() {
     let (_board, _desk, gate) = studio().await;
-    let run = run_for_task(&gate, "12").await;
     for n in 0..10 {
-        act(&gate, &run, pin(&n.to_string(), "#proofs", &n.to_string())).await;
+        let run = run_for_task(&gate, &n.to_string()).await;
+        act(&gate, &run, pin("a", "#proofs", "hello")).await;
     }
+    let run = run_for_task(&gate, "12").await;
     assert_eq!(
         code(gate.call(&run, &pin("x", "#proofs", "x")).await),
         "too_many_waiting"
@@ -416,4 +417,103 @@ async fn one_gate_at_a_time_and_a_run_outlives_it() {
     let gate = desk.gate().await;
     let about = gate.call(&run, &json!({ "op": "self" })).await.unwrap();
     assert_eq!(about["run"]["subject"], "task:12");
+}
+
+async fn allow_proofs(gate: &Gate) {
+    let rule = json!({ "op": "allow", "account": "studio", "action": "note.pin",
+                       "to": ["#proofs"], "per_day": 5 });
+    person(gate, rule).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rule_written_while_an_action_is_planned_holds_for_it() {
+    let (board, desk, gate) = studio().await;
+    allow_proofs(&gate).await;
+    let rules = desk.dir.path().join("rules.toml");
+    board.0.lock().unwrap().meanwhile = Some(Box::new(move || {
+        let never = "[[rule]]\naccount = \"studio\"\naction = \"*\"\ndecision = \"never\"\n";
+        std::fs::write(rules, never).unwrap();
+    }));
+    let run = run_for_task(&gate, "12").await;
+    let request = act(&gate, &run, pin("a", "#proofs", "hello")).await;
+    assert_eq!(request["state"], "refused");
+    assert!(board.pinned().is_empty());
+}
+
+#[tokio::test]
+async fn the_same_under_a_new_key_is_not_sent_again_while_the_first_may_have_arrived() {
+    let (board, _desk, gate) = studio().await;
+    allow_proofs(&gate).await;
+    board.set(Mood::Breaks);
+    let run = run_for_task(&gate, "12").await;
+    let lost = act(&gate, &run, pin("a", "#proofs", "for all")).await;
+    assert_eq!(lost["state"], "unknown");
+    let private = act(&gate, &run, pin("b", "drawer", "for you")).await;
+    board.set(Mood::Fine);
+
+    // Others would read it twice, so the person decides, whatever the rule.
+    let again = act(&gate, &run, pin("c", "#proofs", "for all")).await;
+    assert_eq!(again["state"], "waiting");
+    assert_eq!(again["earlier"], lost["id"]);
+    let same = act(&gate, &run, pin("d", "drawer", "for you")).await;
+    assert_eq!(same["id"], private["id"]);
+    assert!(board.pinned().is_empty());
+    approve(&gate, &again).await;
+    until_state(&gate, &again["id"], "done").await;
+    assert_eq!(board.pinned(), ["for all"]);
+}
+
+#[tokio::test]
+async fn a_refusal_outlives_a_rule_that_refused_the_same() {
+    let (board, _desk, gate) = studio().await;
+    let run = run_for_task(&gate, "12").await;
+    let first = act(&gate, &run, pin("a", "#proofs", "hello")).await;
+    person(&gate, json!({ "op": "refuse", "request": first["id"] }))
+        .await
+        .unwrap();
+    let never = json!({ "op": "never", "account": "studio", "action": "*" });
+    person(&gate, never).await.unwrap();
+    act(&gate, &run, pin("b", "#proofs", "hello")).await;
+    person(&gate, json!({ "op": "drop-rule", "rule": 1 }))
+        .await
+        .unwrap();
+    allow_proofs(&gate).await;
+    let third = act(&gate, &run, pin("c", "#proofs", "hello")).await;
+    assert_eq!(third["state"], "refused");
+    assert_eq!(third["decided"]["request"], first["id"]);
+    assert!(board.pinned().is_empty());
+}
+
+#[tokio::test]
+async fn one_piece_of_work_leaves_room_for_the_questions_of_others() {
+    let (_board, _desk, gate) = studio().await;
+    let run = run_for_task(&gate, "12").await;
+    for n in 0..5 {
+        let text = n.to_string();
+        act(&gate, &run, pin(&text, "#proofs", &text)).await;
+    }
+    let more = gate.call(&run, &pin("more", "#proofs", "more")).await;
+    assert_eq!(code(more), "too_many_waiting");
+    let other = run_for_task(&gate, "13").await;
+    let request = act(&gate, &other, pin("a", "#proofs", "other")).await;
+    assert_eq!(request["state"], "waiting");
+}
+
+#[tokio::test]
+async fn a_run_in_a_loop_is_stopped_and_other_work_is_not() {
+    let (board, desk, gate) = studio().await;
+    let run = run_for_task(&gate, "12").await;
+    for n in 0..60 {
+        let text = n.to_string();
+        act(&gate, &run, pin(&text, "drawer", &text)).await;
+    }
+    // Neither a new run for the same work nor another place helps.
+    let next = run_for_task(&gate, "12").await;
+    let more = gate.call(&next, &pin("more", "drawer", "more")).await;
+    assert_eq!(code(more), "too_often");
+    let other = run_for_task(&gate, "13").await;
+    act(&gate, &other, pin("a", "drawer", "other")).await;
+    desk.watch.turn(SignedDuration::from_hours(2));
+    act(&gate, &next, pin("more", "drawer", "more")).await;
+    assert_eq!(board.pinned().len(), 62);
 }

@@ -3,6 +3,7 @@
 //! and carries out.
 
 use crate::error::Result;
+use crate::request::Class;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -156,6 +157,9 @@ pub trait Ear: Send + Sync {
     /// Everything up to this point of the direct conversation was taken.
     fn caught_up(&self, until: &str) -> Result<()>;
 
+    /// The service refused to show what was missed.
+    fn missed(&self, why: &str) -> Result<()>;
+
     fn disconnected(&self);
 }
 
@@ -291,7 +295,9 @@ pub struct Question {
     pub summary: String,
     pub target: Target,
     pub reach: Option<Reach>,
-    pub class: String,
+    pub class: Class,
+    /// An earlier request for the same that may have arrived after all.
+    pub earlier: Option<i64>,
     pub notifies: Vec<String>,
     pub content: String,
     pub reason: Option<String>,
@@ -311,6 +317,8 @@ pub struct Press {
 /// Something a service reported.
 #[derive(Debug, Clone)]
 pub struct Arrival {
+    /// For an edit, the id of the message it changed.
+    pub edits: Option<String>,
     /// Names the thing, not its delivery, within the account.
     pub id: String,
     pub whose: Whose,

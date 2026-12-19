@@ -11,11 +11,15 @@ use crate::service::{Arrival, Ear, Press, Whose};
 use crate::store::{Account, Queue, Queued};
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 const DOUBT: &str = "I cannot tell whether you wrote this yourself or a program did it in your \
     name, so I do not treat it as your words. Nothing was started.";
+
+const MISSED: &str = "I was away and could not read what you wrote to me in that time. \
+    If I do not answer something, please write it again.";
 
 /// The ear one connection of an account speaks to.
 pub(super) struct Hearing {
@@ -75,11 +79,17 @@ impl Ear for Hearing {
         let most = gate.0.preferences.arrivals as usize;
         gate.0.store.write(|session| {
             self.current(session)?;
+            let mut new = HashSet::new();
             for arrival in arrivals {
                 let id = format!("{}:{}", self.account, arrival.id);
                 if !session.see(&id, now, &self.account, arrival.position.as_deref())? {
                     continue;
                 }
+                // The message came in this very batch, with its latest words.
+                if arrival.edits.is_some_and(|message| new.contains(&message)) {
+                    continue;
+                }
+                new.insert(arrival.id);
                 let target = arrival.target.as_ref().map(|target| target.id.clone());
                 let mut body = arrival.body;
                 let mut queue = Queue::Senses;
@@ -123,12 +133,23 @@ impl Ear for Hearing {
                 };
                 session.queue(queue, &queued, queue == Queue::Senses)?;
             }
-            for (account, from, to) in session.drop_arrivals(most)? {
+            for (account, mut from, to) in session.drop_arrivals(most)? {
+                // One gap that grows, or the gaps would pile up instead. It
+                // gets a new id, so that confirming it as it was before does
+                // not confirm what was added.
+                let before = session.take_gap(&account)?;
+                let begins = before.is_none();
+                if let Some(before) = before {
+                    from = from.min(before);
+                }
                 session.queue(
                     Queue::Senses,
                     &gap(&account, "dropped", from, to, now),
                     false,
                 )?;
+                if !begins {
+                    continue;
+                }
                 session.record(
                     now,
                     "arrivals_dropped",
@@ -187,6 +208,27 @@ impl Ear for Hearing {
             account.caught_up = Some(until.into());
             session.save_account(&account)
         })
+    }
+
+    fn missed(&self, why: &str) -> Result<()> {
+        let gate = self.gate()?;
+        let now = gate.now();
+        gate.0.store.write(|session| {
+            let since = self.current(session)?.caught_up.unwrap_or_default();
+            // Once for what is missing, not for every new connection.
+            let key = format!("gate:missed:{}:{since}", self.connection);
+            if session.notify(Some(&key), MISSED, None, &random())? {
+                session.record(
+                    now,
+                    "not_caught_up",
+                    None,
+                    &json!({ "account": self.account, "since": since, "why": why }),
+                )?;
+            }
+            Ok(())
+        })?;
+        gate.0.posts.notify_one();
+        Ok(())
     }
 
     fn disconnected(&self) {

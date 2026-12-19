@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 
 /// The environment variable that names a run's entrance. It is no secret.
@@ -20,6 +21,8 @@ pub const SOCKET_VARIABLE: &str = "AKASHA_GATE_SOCKET";
 
 const LONGEST_REQUEST: u64 = 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How many callers one entrance serves at once.
+const CALLERS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -79,6 +82,16 @@ pub(crate) struct Doors {
     open: Mutex<Open>,
 }
 
+fn run_socket(entrances: &Path, id: &str) -> PathBuf {
+    entrances.join("runs").join(id).join("gate.sock")
+}
+
+/// The length of the longest path a socket of Gate in `dir` will have.
+pub(crate) fn longest_socket(dir: &Path) -> usize {
+    let path = run_socket(&dir.join("entrances"), &crate::gate::random());
+    path.as_os_str().len()
+}
+
 impl Doors {
     pub fn new(dir: &Path) -> Self {
         Self {
@@ -91,7 +104,7 @@ impl Doors {
     /// the directory still finds the socket after Gate was started anew,
     /// which a single file bound into it would not allow.
     pub fn run_socket(&self, id: &str) -> PathBuf {
-        self.dir.join("runs").join(id).join("gate.sock")
+        run_socket(&self.dir, id)
     }
 
     pub fn open<'a>(&self, gate: &Gate, runs: impl Iterator<Item = &'a String>) -> Result<()> {
@@ -102,7 +115,8 @@ impl Doors {
         for left in std::fs::read_dir(&below)? {
             let left = left?;
             if !kept.iter().any(|id| left.file_name() == id.as_str()) {
-                std::fs::remove_dir_all(left.path())?;
+                // What cannot be removed leads nowhere all the same.
+                let _ = std::fs::remove_dir_all(left.path());
             }
         }
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
@@ -112,8 +126,14 @@ impl Doors {
         }
         for id in kept {
             let path = self.run_socket(id);
-            open.runs
-                .insert(id.clone(), serve(gate, Entrance::Run(id.clone()), &path)?);
+            // A run may be able to write here, and must not keep Gate from
+            // starting.
+            match serve(gate, Entrance::Run(id.clone()), &path) {
+                Ok(door) => {
+                    open.runs.insert(id.clone(), door);
+                }
+                Err(error) => eprintln!("akasha-gate: run {id} stays closed: {error}"),
+            }
         }
         open.listening = true;
         Ok(())
@@ -164,13 +184,23 @@ fn serve(gate: &Gate, entrance: Entrance, path: &Path) -> Result<AbortHandle> {
     })?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     let gate = gate.clone();
+    let places = Arc::new(Semaphore::new(CALLERS));
     Ok(tokio::spawn(async move {
         loop {
+            // Callers beyond these wait at their own entrance, so that one
+            // run cannot use up the files Gate needs for everybody.
+            let Ok(place) = Arc::clone(&places).acquire_owned().await else {
+                return;
+            };
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    let (gate, entrance) = (gate.clone(), entrance.clone());
                     // A task of its own: a caller that goes away, or a run
                     // whose entrance closes, leaves no request half done.
-                    tokio::spawn(attend(gate.clone(), entrance.clone(), stream));
+                    tokio::spawn(async move {
+                        attend(gate, entrance, stream).await;
+                        drop(place);
+                    });
                 }
                 // Such as too many open files, which passes.
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,

@@ -27,6 +27,8 @@ pub struct State {
     pub mood: Mood,
     /// Names of places, which the person can change.
     pub names: Vec<(String, String)>,
+    /// Happens while the next action is being planned.
+    pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Clone, Default)]
@@ -115,6 +117,10 @@ impl Service for Board {
         _caller: &'a Caller,
     ) -> Task<'a, Result<Plan>> {
         Box::pin(async move {
+            let meanwhile = self.0.lock().unwrap().meanwhile.take();
+            if let Some(meanwhile) = meanwhile {
+                meanwhile();
+            }
             let target = self.find(input["to"].as_str().unwrap_or("drawer"))?;
             let reads = action == "messages.list";
             let text = input["text"].as_str().unwrap_or_default().to_owned();
