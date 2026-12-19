@@ -13,8 +13,8 @@ Gate is also the secretary's ear. What you write to it in Slack is kept
 before Slack is told that it arrived, and comes up again until somebody has
 taken care of it.
 
-**First version, not released yet. It has never been connected to a real
-Slack workspace.** It was built and tested against a stand-in; see
+**First version, not released yet.** It was built and tested against a
+stand-in for Slack and tried only briefly with a real workspace; see
 [what is untested](#what-is-untested).
 
 ## Install
@@ -118,8 +118,11 @@ the vault is lost, and you connect again with new tokens.
 
 ## What is untested
 
-Nothing was tried against Slack itself. Two things in particular rest on
-its documentation, which is silent or contradicts itself:
+In one real workspace Gate connected, took in a message the person typed,
+answered in its thread, asked before posting to a private channel, and posted
+once after the button was pressed. Everything else was tried only against the
+stand-in. Two things in particular rest on Slack's documentation, which is
+silent or contradicts itself:
 
 - **How a message looks that a program posted in your name.** Until that is
   known, anything in the direct message that shows a sign of a program, or
