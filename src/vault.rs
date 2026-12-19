@@ -1,0 +1,244 @@
+//! The vault: keys of accounts, sealed with an age key only this process
+//! holds, one file per key in a directory of their own. Only Gate opens one,
+//! when a call to a service needs it. The person can open a key without Gate,
+//! with the master key and an age tool.
+//!
+//! Derived from `crates/gateway/src/gateway/vault.rs` of Famulen
+//! (<https://github.com/lambdalisue/famulen>, revision 3c8abbb),
+//! Copyright (c) 2026 Alisue, under the MIT license reproduced in
+//! `notices/famulen-MIT.txt`.
+
+use crate::error::{GateError, Result};
+use crate::root::{make_private, replace};
+use age::secrecy::ExposeSecret;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// The list of keys beside the sealed files. It holds no key.
+const INDEX: &str = "index.toml";
+
+/// The key the vault is sealed with: an age identity
+/// (`AGE-SECRET-KEY-PQ-1…`).
+#[derive(Clone)]
+pub struct MasterKey(Arc<age::pq::Identity>);
+
+impl MasterKey {
+    pub fn parse(text: &str) -> Result<Self> {
+        text.trim()
+            .parse::<age::pq::Identity>()
+            .map(|identity| Self(Arc::new(identity)))
+            .map_err(|_| GateError::MasterKey("what was found is not an age key"))
+    }
+
+    /// A new key, written the way [`Self::parse`] reads it.
+    pub fn generate() -> String {
+        age::pq::Identity::generate()
+            .to_string()
+            .expose_secret()
+            .to_owned()
+    }
+
+    fn recipient(&self) -> age::pq::Recipient {
+        self.0.to_public()
+    }
+}
+
+impl std::fmt::Debug for MasterKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MasterKey(…)")
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Index {
+    /// The public half of the master key, to tell a wrong one at once.
+    #[serde(default)]
+    recipient: String,
+    #[serde(default)]
+    keys: BTreeMap<String, Kept>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Kept {
+    file: String,
+    created: Timestamp,
+    updated: Timestamp,
+}
+
+pub struct Vault {
+    dir: PathBuf,
+    key: MasterKey,
+    /// Writes to the index one at a time.
+    lock: Mutex<()>,
+}
+
+impl Vault {
+    /// Whether a vault was begun in `dir`, so that a missing master key is a
+    /// loss and not a first start.
+    pub fn exists(dir: &Path) -> bool {
+        dir.join(INDEX).exists()
+    }
+
+    /// Opens the vault in `dir`, or begins one for this key.
+    pub fn open(dir: &Path, key: &MasterKey) -> Result<Self> {
+        make_private(dir)?;
+        let vault = Self {
+            dir: dir.into(),
+            key: key.clone(),
+            lock: Mutex::default(),
+        };
+        let mut index = vault.index()?;
+        let recipient = key.recipient().to_string();
+        if index.recipient.is_empty() {
+            index.recipient = recipient;
+            vault.write_index(&index)?;
+        } else if index.recipient != recipient {
+            return Err(GateError::MasterKey(
+                "the vault was sealed with another key",
+            ));
+        }
+        Ok(vault)
+    }
+
+    /// Puts a key in, replacing one of the same name.
+    pub fn put(&self, name: &str, value: &str, at: Timestamp) -> Result<()> {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_:.".contains(&byte))
+        {
+            return Err(GateError::malformed(
+                "a key's name is letters, digits and - _ : .",
+            ));
+        }
+        if value.is_empty() {
+            return Err(GateError::malformed("a key must not be empty"));
+        }
+        let sealed = age::encrypt(&self.key.recipient(), value.as_bytes())
+            .map_err(|_| GateError::MasterKey("a key could not be sealed"))?;
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut index = self.index()?;
+        let file = format!("{}.age", name.replace(':', "="));
+        replace(&self.dir.join(&file), &sealed)?;
+        let created = index.keys.get(name).map_or(at, |kept| kept.created);
+        index.keys.insert(
+            name.into(),
+            Kept {
+                file,
+                created,
+                updated: at,
+            },
+        );
+        self.write_index(&index)
+    }
+
+    /// Takes a key out. Whether there was one.
+    pub fn delete(&self, name: &str) -> Result<bool> {
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut index = self.index()?;
+        let Some(kept) = index.keys.remove(name) else {
+            return Ok(false);
+        };
+        self.write_index(&index)?;
+        match std::fs::remove_file(self.dir.join(&kept.file)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(true),
+        }
+    }
+
+    /// The names of the keys, and when each was last replaced.
+    pub fn list(&self) -> Result<BTreeMap<String, Timestamp>> {
+        Ok(self
+            .index()?
+            .keys
+            .into_iter()
+            .map(|(name, kept)| (name, kept.updated))
+            .collect())
+    }
+
+    /// The key itself, for a call to a service.
+    pub(crate) fn reveal(&self, name: &str) -> Result<Option<String>> {
+        let Some(kept) = self.index()?.keys.remove(name) else {
+            return Ok(None);
+        };
+        let sealed = std::fs::read(self.dir.join(&kept.file))?;
+        let open = age::decrypt(self.key.0.as_ref(), &sealed)
+            .map_err(|_| GateError::MasterKey("a key in the vault cannot be opened"))?;
+        String::from_utf8(open)
+            .map(Some)
+            .map_err(|_| GateError::MasterKey("a key in the vault is damaged"))
+    }
+
+    fn index(&self) -> Result<Index> {
+        match std::fs::read_to_string(self.dir.join(INDEX)) {
+            Ok(text) => toml::from_str(&text)
+                .map_err(|_| GateError::Configuration("the vault's index is damaged")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn write_index(&self, index: &Index) -> Result<()> {
+        let text = toml::to_string(index)
+            .map_err(|_| GateError::Configuration("the vault's index cannot be written"))?;
+        replace(&self.dir.join(INDEX), text.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> MasterKey {
+        MasterKey::parse(&MasterKey::generate()).unwrap()
+    }
+
+    #[test]
+    fn a_key_is_listed_by_its_name_alone_and_no_file_holds_it_in_the_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path(), &key()).unwrap();
+        vault
+            .put("studio:bot", "xoxb-correct-horse", Timestamp::UNIX_EPOCH)
+            .unwrap();
+
+        assert_eq!(
+            vault.list().unwrap().into_keys().collect::<Vec<_>>(),
+            ["studio:bot"]
+        );
+        assert_eq!(
+            vault.reveal("studio:bot").unwrap().as_deref(),
+            Some("xoxb-correct-horse")
+        );
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            assert!(!bytes.windows(5).any(|part| part == b"horse"));
+        }
+    }
+
+    #[test]
+    fn another_master_key_is_refused_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        Vault::open(dir.path(), &key()).unwrap();
+        assert!(matches!(
+            Vault::open(dir.path(), &key()),
+            Err(GateError::MasterKey(_))
+        ));
+    }
+
+    #[test]
+    fn names_that_differ_only_in_punctuation_do_not_share_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path(), &key()).unwrap();
+        let at = Timestamp::UNIX_EPOCH;
+        vault.put("a:b", "one", at).unwrap();
+        vault.put("a-b", "two", at).unwrap();
+        assert_eq!(vault.reveal("a:b").unwrap().as_deref(), Some("one"));
+        assert!(vault.put("a/b", "three", at).is_err());
+        assert!(vault.delete("a:b").unwrap());
+        assert_eq!(vault.reveal("a:b").unwrap(), None);
+        assert_eq!(vault.reveal("a-b").unwrap().as_deref(), Some("two"));
+    }
+}

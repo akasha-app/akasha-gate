@@ -1,0 +1,331 @@
+//! What the centre of Gate asks of the code for a service, and what that code
+//! tells it. The centre decides, records and keeps; the service names facts
+//! and carries out.
+
+use crate::error::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::pin::Pin;
+use std::sync::Arc;
+
+pub type Task<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The keys of one account by name. They are never printed.
+#[derive(Clone, Default)]
+pub struct Keys(pub BTreeMap<String, String>);
+
+impl std::fmt::Debug for Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keys(…)")
+    }
+}
+
+impl Keys {
+    pub fn get(&self, name: &str) -> &str {
+        self.0.get(name).map_or("", String::as_str)
+    }
+}
+
+/// A kind of service Gate has code for.
+pub trait Connector: Send + Sync {
+    fn kind(&self) -> &'static str;
+
+    /// The names of the keys an account of this kind needs.
+    fn keys(&self) -> &'static [&'static str];
+
+    /// Whether more than one account of this kind can be connected.
+    fn many(&self) -> bool {
+        true
+    }
+
+    /// Signs in and returns what Gate keeps about the account. `person` says
+    /// which member of the service the person is.
+    fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>>;
+
+    fn open(&self, account: &str, profile: &Value, keys: Keys) -> Result<Arc<dyn Service>>;
+}
+
+pub struct SignedIn {
+    /// What identifies the account at the service, whatever its keys.
+    pub identity: String,
+    /// What the service needs to know again later. It holds no key.
+    pub profile: Value,
+    /// What the person checks: whom and what Gate signed in as.
+    pub shows: Value,
+}
+
+/// One connected account.
+pub trait Service: Send + Sync {
+    /// Every action Gate has code for, and whether it only reads.
+    fn actions(&self) -> &'static [(&'static str, bool)];
+
+    /// Looks up what a name in a rule stands for.
+    fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>>;
+
+    /// Resolves and renders an action and establishes the facts about it.
+    fn plan<'a>(
+        &'a self,
+        action: &'a str,
+        input: &'a Value,
+        caller: &'a Caller,
+    ) -> Task<'a, Result<Plan>>;
+
+    /// Looks up again who a target reaches.
+    fn reach<'a>(&'a self, target: &'a Target) -> Task<'a, Result<Option<Reach>>>;
+
+    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>>;
+
+    /// Carries out exactly what was planned, leaving `mark` in it where the
+    /// service allows one.
+    fn perform<'a>(
+        &'a self,
+        target: &'a Target,
+        payload: &'a Value,
+        mark: &'a str,
+    ) -> Task<'a, Sent>;
+
+    /// Looks for an action that may have arrived. `taken` are references that
+    /// belong to other requests.
+    fn find<'a>(
+        &'a self,
+        target: &'a Target,
+        payload: &'a Value,
+        mark: &'a str,
+        taken: &'a [String],
+    ) -> Task<'a, Result<Option<Reference>>>;
+
+    /// The direct conversation with the person, where the service has one.
+    fn person(&self) -> Option<&dyn Person> {
+        None
+    }
+
+    /// Holds the connection that things arrive over, for as long as the
+    /// future is kept.
+    fn listen(self: Arc<Self>, _ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
+        None
+    }
+}
+
+/// The direct conversation with the person.
+pub trait Person: Send + Sync {
+    /// The channel of the conversation.
+    fn channel(&self) -> &str;
+
+    fn ask<'a>(&'a self, question: &'a Question, mark: &'a str) -> Task<'a, Result<String>>;
+
+    /// Shows what became of a question, without buttons.
+    fn settle<'a>(
+        &'a self,
+        question: &'a Question,
+        at: &'a str,
+        result: &'a str,
+    ) -> Task<'a, Result<()>>;
+
+    fn tell<'a>(
+        &'a self,
+        text: &'a str,
+        thread: Option<&'a str>,
+        mark: &'a str,
+    ) -> Task<'a, Result<String>>;
+
+    /// Finds a message of Gate's own by its mark.
+    fn told<'a>(
+        &'a self,
+        thread: Option<&'a str>,
+        mark: &'a str,
+    ) -> Task<'a, Result<Option<String>>>;
+}
+
+/// What arrives is given to this. When a call returns without an error, it
+/// was kept, and the service may be told so.
+pub trait Ear: Send + Sync {
+    fn arrived(&self, arrivals: Vec<Arrival>) -> Result<()>;
+
+    /// Somebody pressed a button. The service already made sure that it was
+    /// the person, in the direct conversation.
+    fn pressed(&self, press: &Press) -> Result<()>;
+
+    /// The connection stands. Returns where catching up starts: nothing on
+    /// the first connection.
+    fn connected(&self) -> Result<Option<String>>;
+
+    /// The service was just heard from.
+    fn heard(&self);
+
+    /// Everything up to this point of the direct conversation was taken.
+    fn caught_up(&self, until: &str) -> Result<()>;
+
+    fn disconnected(&self);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    /// The service's own identity, which a new name does not change.
+    pub id: String,
+    pub name: String,
+}
+
+/// Who sees what is sent to a target.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reach {
+    /// Such as “public channel”.
+    pub kind: String,
+    pub people: usize,
+    /// How many of them are guests or belong to another organization.
+    pub outside: usize,
+    /// Programs, Gate's own left out.
+    pub apps: usize,
+    /// Everyone who may see it besides the person, programs included.
+    pub members: Vec<String>,
+}
+
+impl Reach {
+    /// Whether somebody can see it now who could not before.
+    pub fn grew_since(&self, before: &Reach) -> bool {
+        self.kind != before.kind
+            || self.outside > before.outside
+            || self
+                .members
+                .iter()
+                .any(|member| !before.members.contains(member))
+    }
+}
+
+/// An action with every name resolved and its content rendered.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Plan {
+    pub action: String,
+    pub target: Target,
+    pub reach: Option<Reach>,
+    pub facts: Facts,
+    /// What is done, such as “Post a message”.
+    pub summary: String,
+    /// Whom the content notifies besides those who read the target.
+    pub notifies: Vec<String>,
+    /// The content as it will be sent, for the person to read.
+    pub shows: String,
+    /// The same for the service.
+    pub payload: Value,
+}
+
+/// `None` is a fact that could not be established, and counts as the
+/// stricter answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Facts {
+    pub only_reads: bool,
+    pub reaches_others: Option<bool>,
+    pub can_be_undone: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reference {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sent {
+    Done(Reference),
+    /// The service refused it, or it certainly never left. Holds a bare code.
+    Failed(String),
+    Unknown,
+}
+
+/// A thread of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub account: String,
+    pub channel: String,
+    pub thread: String,
+}
+
+impl Place {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('/');
+        let place = Self {
+            account: parts.next()?.into(),
+            channel: parts.next()?.into(),
+            thread: parts.next()?.into(),
+        };
+        let plain = |part: &String| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+        };
+        (parts.next().is_none()
+            && [&place.account, &place.channel, &place.thread]
+                .into_iter()
+                .all(plain))
+        .then_some(place)
+    }
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}/{}", self.account, self.channel, self.thread)
+    }
+}
+
+/// Who asks for a plan. A run sees of the direct conversation only what
+/// belongs to its own work.
+#[derive(Debug, Clone)]
+pub enum Caller {
+    Senses,
+    Run {
+        /// The conversation the run was opened for.
+        home: Option<Place>,
+        /// Threads of the direct conversation that belong to the same work.
+        threads: Vec<String>,
+    },
+}
+
+/// What the person is asked, in full.
+#[derive(Debug, Clone)]
+pub struct Question {
+    pub request: i64,
+    pub round: u32,
+    pub account: String,
+    pub summary: String,
+    pub target: Target,
+    pub reach: Option<Reach>,
+    pub class: String,
+    pub notifies: Vec<String>,
+    pub content: String,
+    pub reason: Option<String>,
+    pub expires: jiff::Timestamp,
+    pub thread: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Press {
+    pub request: i64,
+    pub round: u32,
+    /// The message the button is on.
+    pub at: String,
+    pub yes: bool,
+}
+
+/// Something a service reported.
+#[derive(Debug, Clone)]
+pub struct Arrival {
+    /// Names the thing, not its delivery, within the account.
+    pub id: String,
+    pub whose: Whose,
+    /// The channel or similar it arrived in, for the rules.
+    pub target: Option<Target>,
+    /// Orders arrivals in the direct conversation, for catching up.
+    pub position: Option<String>,
+    pub body: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// The person's words to the secretary.
+    Person,
+    /// Looks like the person's words, but a program may have written it.
+    Doubtful,
+    Other,
+}
