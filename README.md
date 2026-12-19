@@ -1,0 +1,148 @@
+# Akasha Gate
+
+Akasha Gate is the only way from your assistant to the outside, within
+limits you set.
+
+An assistant that can post in Slack can also post the wrong thing to the
+wrong people, and text it read somewhere can talk it into doing so. Gate
+keeps the keys where the assistant cannot reach them. The assistant asks,
+Gate decides: what only you see happens at once, what reaches others waits
+until you press a button. Everything is recorded, and nothing is sent twice.
+
+Gate is also the secretary's ear. What you write to it in Slack is kept
+before Slack is told that it arrived, and comes up again until somebody has
+taken care of it.
+
+**First version, not released yet. It has never been connected to a real
+Slack workspace.** It was built and tested against a stand-in; see
+[what is untested](#what-is-untested).
+
+## Install
+
+With Nix, on macOS with Apple Silicon or Linux on x86_64 or ARM64, or with
+a current stable Rust and a C compiler, from a checkout:
+
+```sh
+nix profile install .
+cargo install --locked --path .
+```
+
+To teach an assistant how to use it, install its skill:
+
+```sh
+akasha-gate install skills "$HOME/.claude/skills"  # Claude Code
+akasha-gate install skills "$HOME/.agents/skills"  # Codex
+```
+
+## Connect a workspace
+
+Start with a Slack workspace nobody else is in.
+
+1. Print the definition of the app and create it on
+   <https://api.slack.com/apps> with *Create New App*, *From a manifest*:
+
+   ```sh
+   akasha-gate manifest
+   ```
+
+2. Install the app to the workspace and copy its *Bot User OAuth Token*
+   (`xoxb-…`). Under *Basic Information*, *App-Level Tokens*, generate one
+   with the scope `connections:write` (`xapp-…`).
+3. Run Gate and leave it running:
+
+   ```sh
+   akasha-gate serve
+   ```
+
+4. In another terminal, connect. `--person` is your member ID, from *Copy
+   member ID* in your Slack profile. The tokens are asked for and not shown:
+
+   ```sh
+   akasha-gate connect studio --person U012AB3CD --text
+   ```
+
+   The answer names the workspace, the app and you. The app greets you in a
+   direct message.
+5. Invite the app to the channels it should know about: `/invite @Akasha`.
+
+To undo it, run `akasha-gate disconnect studio` and delete the app in Slack.
+
+## Live with it
+
+```sh
+akasha-gate status --text
+akasha-gate requests --state waiting --text
+akasha-gate request 12 --text          # the whole text and what happened
+akasha-gate approve 12@1
+akasha-gate record --text
+```
+
+You answer questions with the buttons in Slack or with the command. To be
+asked less, or never:
+
+```sh
+akasha-gate allow studio message.post --to "#proofs" --per-day 5 --until 2027-03-31
+akasha-gate never studio "*" --to "#payroll"
+```
+
+The rules live in `rules.toml`, which you can also edit.
+
+## Keep the assistant out
+
+Gate protects nothing from an assistant that runs as you without
+confinement: it could press your side of the command, or read the keychain.
+Whoever starts the assistant has to confine it so that it reaches
+
+- the directory of its own run's socket, and nothing else of Gate's
+  directory, `~/.local/share/akasha-gate` or `AKASHA_GATE_DIR`
+- neither the keychain nor Gate's process
+- no network except what its model needs
+
+List what it may reach rather than what it may not. Until that is in place,
+connect no account that matters.
+
+The key to the vault lives in the login keychain on macOS. Another build of
+`akasha-gate` is another program to the keychain, which then asks you
+whether it may have the key. On a Linux server, hand it over in
+`AKASHA_GATE_KEY`, which `akasha-gate key` prints; on macOS that variable is
+refused, because every program you run could read it there. Without the key
+the vault is lost, and you connect again with new tokens.
+
+## What is untested
+
+Nothing was tried against Slack itself. Two things in particular rest on
+its documentation, which is silent or contradicts itself:
+
+- **How a message looks that a program posted in your name.** Until that is
+  known, anything in the direct message that shows a sign of a program, or
+  lacks the sign of Slack's own apps, does not count as your words. The app
+  says so in the thread. If that happens to messages you typed, this is why.
+- **Whether Slack lets an app leave a mark in its messages.** Gate uses it
+  to find out whether a message arrived when the connection broke. Without
+  it, Gate compares the text instead.
+
+One thing Gate cannot tell: when another program that holds your own Slack
+token edits a message you typed, the new text counts as yours.
+
+Nor were these tried: workspaces that are shared or have very many members,
+Slack's rate limits in practice, and a confined assistant that is signed in.
+
+## Read more
+
+- [Concept](docs/concept.md): what Gate is, for whom and what it leaves to
+  others
+- Specification: [requests and consent](docs/spec/requests.md),
+  [talking and listening](docs/spec/conversation.md),
+  [rules and settings](docs/spec/rules.md) and
+  [the command](docs/spec/command.md)
+- [Decisions](docs/adr/) behind them
+
+## Develop
+
+Enter `nix develop` and run `just ci` for formatting, lint and tests.
+[AGENTS.md](AGENTS.md) holds the project's conventions.
+
+## License
+
+MIT. See [LICENSE](LICENSE) and, for the parts that come from another
+project, [notices](notices/).
