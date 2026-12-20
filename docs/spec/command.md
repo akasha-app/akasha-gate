@@ -7,7 +7,7 @@ instructions.
 
 ## Entrances
 
-Gate listens on Unix sockets below its directory, readable by the account it
+Gate listens on Unix sockets below its folder, readable by the account it
 runs as. The socket a request comes through decides what it may do.
 
 | Entrance | For |
@@ -174,19 +174,28 @@ the command; its `state` says so.
 | `master_key` | The key to the vault is missing or wrong |
 | `not_running`, `already_running` | No Gate runs, or one does already |
 | `skill_conflict` | The installed skill was edited |
-| `invalid_configuration` | The directory or `settings.toml` cannot be used |
+| `invalid_configuration` | The directory or `config.toml` cannot be used |
 | `unsupported_data` | Another version wrote the data |
 | `storage_error`, `io_error` | The database or the file system failed |
 
 ## Where things live
 
-`AKASHA_GATE_DIR` names Gate's directory,
-`~/.local/share/akasha-gate` when unset. Gate closes it to other accounts. A
-path too long for a socket is refused.
+Gate's folder is `gate/` in the directory `AKASHA_DIR` names,
+`~/.local/share/akasha` when unset. An empty or relative value, and a path
+too long for a socket, are refused. Gate closes its folder to other accounts.
 
-The vault in it is encrypted. Its key is in the login keychain on macOS,
+| In it | What |
+| --- | --- |
+| `config.toml`, `rules.toml`, `policy.md` | [What the person writes](rules.md) |
+| `data/` | What cannot be made again: accounts, requests, arrivals, the record and their texts |
+| `local/` | What means something on this computer alone: the vault, the sockets and a lock |
+
+The vault is encrypted. Its key is in the login keychain on macOS,
 where Gate makes one on its first start. Elsewhere it is handed over in
 `AKASHA_GATE_KEY`, which macOS refuses.
+
+`data/` can move to another computer without `local/`. Gate then starts with
+its accounts, but none of them listens or acts until `rekey` gives it its keys.
 
 ## Installing the skill
 

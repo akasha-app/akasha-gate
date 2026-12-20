@@ -43,8 +43,8 @@ the person sets.
   `tests/support/slack.rs`.
 - The person's keychain. Tests carry a key of their own. The real keychain
   is tried with `tests/keychain.sh`, in a virtual machine.
-- The default directory. Point `AKASHA_GATE_DIR` at a temporary one
-  whenever you run the command.
+- The default directory. Point `AKASHA_DIR` at a temporary one whenever you run
+  the command.
 
 Use invented examples only.
 

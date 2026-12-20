@@ -11,8 +11,8 @@ use akasha_gate::{Gate, ask, socket};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use support::Desk;
 use support::board::Board;
+use support::{Desk, akasha};
 
 const OPERATIONS: &[(&str, &[&str])] = &[
     ("status", &["person", "akasha", "run"]),
@@ -151,7 +151,9 @@ async fn the_sockets_are_closed_to_other_accounts_and_open_again_after_a_restart
     let (ended, left) = run_socket(&desk, "13").await;
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(desk.dir.path()), 0o700);
-    assert_eq!(mode(&desk.dir.path().join("entrances")), 0o700);
+    for folder in ["data", "local", "local/vault", "local/entrances"] {
+        assert_eq!(mode(&desk.dir.path().join(folder)), 0o700, "{folder}");
+    }
     assert_eq!(mode(&path), 0o600);
     assert_eq!(mode(&socket(desk.dir.path(), "person").unwrap()), 0o600);
     gate.stop().await;
@@ -174,6 +176,43 @@ async fn the_sockets_are_closed_to_other_accounts_and_open_again_after_a_restart
     let about = ask(&path, &json!({ "op": "self" })).await.unwrap();
     assert_eq!(about["run"]["id"], id);
     assert!(!left.exists());
+}
+
+#[tokio::test]
+async fn the_records_lie_in_data_and_what_this_computer_alone_can_use_in_local() {
+    let desk = Desk::new(vec![]);
+    let gate = desk.gate().await;
+    let names = |folder: &str| {
+        let mut names: Vec<_> = std::fs::read_dir(desk.dir.path().join(folder))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(""), ["data", "local"]);
+    assert_eq!(
+        names("data"),
+        ["gate.sqlite3", "gate.sqlite3-shm", "gate.sqlite3-wal"]
+    );
+    assert_eq!(names("local"), ["lock", "vault"]);
+
+    let entrances = desk.dir.path().join("local/entrances");
+    assert_eq!(
+        socket(desk.dir.path(), "akasha").unwrap(),
+        entrances.join("akasha.sock")
+    );
+    let opened = akasha(&gate, json!({ "op": "open-run", "task": "12" }))
+        .await
+        .unwrap();
+    let run = entrances
+        .join("runs")
+        .join(opened["run"]["id"].as_str().unwrap());
+    assert_eq!(opened["run"]["directory"], run.to_str().unwrap());
+    assert_eq!(
+        opened["run"]["socket"],
+        run.join("gate.sock").to_str().unwrap()
+    );
 }
 
 #[tokio::test]

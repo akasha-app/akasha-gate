@@ -13,7 +13,7 @@ use crate::error::{GateError, Result};
 use crate::keys::{KeyStore, master_key};
 use crate::operation::{self, Asked};
 use crate::request::State;
-use crate::root::make_private;
+use crate::root::{self, make_private};
 use crate::service::{Connector, Place};
 use crate::store::{Run, SEEN_KEPT, Store, Watch};
 use crate::vault::Vault;
@@ -57,7 +57,7 @@ impl Settings {
     }
 }
 
-/// What the person can set in `settings.toml`.
+/// What the person can set in `config.toml`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Preferences {
@@ -120,18 +120,21 @@ impl Gate {
     /// Opens the directory, settles what an earlier stop left behind and
     /// starts to work. The entrances stay closed until [`Gate::listen`].
     pub async fn start(settings: Settings) -> Result<Self> {
-        make_private(&settings.dir)?;
+        let (data, local) = (root::data(&settings.dir), root::local(&settings.dir));
+        for dir in [&settings.dir, &data, &local] {
+            make_private(dir)?;
+        }
         let lock = std::fs::File::options()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(settings.dir.join("lock"))?;
+            .open(local.join("lock"))?;
         lock.try_lock().map_err(|_| GateError::AlreadyRunning)?;
         let preferences = preferences(&settings.dir)?;
-        let vault = settings.dir.join("vault");
+        let vault = root::vault(&settings.dir);
         let key = master_key(settings.keys.as_ref(), &vault)?;
         let gate = Self(Arc::new(Centre {
-            store: Store::open(&settings.dir, settings.watch)?,
+            store: Store::open(&data, settings.watch)?,
             vault: Vault::open(&vault, &key)?,
             doors: Doors::new(&settings.dir),
             dir: settings.dir,
@@ -425,8 +428,8 @@ impl Gate {
 }
 
 fn preferences(dir: &Path) -> Result<Preferences> {
-    let wrong = GateError::Configuration("settings.toml is not understood");
-    let found: Preferences = match std::fs::read_to_string(dir.join("settings.toml")) {
+    let wrong = GateError::Configuration("config.toml is not understood");
+    let found: Preferences = match std::fs::read_to_string(dir.join("config.toml")) {
         Ok(text) => toml::from_str(&text).map_err(|_| wrong)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Preferences::default(),
         Err(error) => return Err(error.into()),
@@ -440,7 +443,7 @@ fn preferences(dir: &Path) -> Result<Preferences> {
     .contains(&0)
     {
         return Err(GateError::Configuration(
-            "a number in settings.toml must be above zero",
+            "a number in config.toml must be above zero",
         ));
     }
     Ok(found)

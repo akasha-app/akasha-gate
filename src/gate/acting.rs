@@ -1,5 +1,6 @@
 //! Requests to act: deciding on them, and acting once.
 
+use super::accounts::Live;
 use super::limits::{Matched, hash};
 use super::{Gate, is_settled, place_of, random, request_words, run_words};
 use crate::entrance::Entrance;
@@ -553,13 +554,27 @@ impl Gate {
         }
     }
 
-    /// Between the decision and the act the world can move.
-    async fn check_again(&self, request: Request) -> Result<()> {
-        let live = self
+    /// The service a request was made for, or nothing when its account was
+    /// removed. One that waits for its keys is out of reach for now.
+    fn live_for(&self, request: &Request) -> Result<Option<Live>> {
+        let same = |connection: &str| connection == request.connection;
+        if let Some(live) = self
             .live(&request.account)
             .ok()
-            .filter(|live| live.connection == request.connection);
-        let Some(live) = live else {
+            .filter(|live| same(&live.connection))
+        {
+            return Ok(Some(live));
+        }
+        let accounts = self.0.store.read(|session| session.accounts())?;
+        match accounts.iter().any(|account| same(&account.connection)) {
+            true => Err(GateError::ServiceUnreachable),
+            false => Ok(None),
+        }
+    }
+
+    /// Between the decision and the act the world can move.
+    async fn check_again(&self, request: Request) -> Result<()> {
+        let Some(live) = self.live_for(&request)? else {
             return self.give_up(request.id, "account_removed");
         };
         let reach = match live.service.reach(&request.target).await {
@@ -659,11 +674,7 @@ impl Gate {
             .0
             .store
             .read(|session| Ok((session.content(request.id)?, session.taken(request.id)?)))?;
-        let live = self
-            .live(&request.account)
-            .ok()
-            .filter(|live| live.connection == request.connection);
-        let found = match (live, content) {
+        let found = match (self.live_for(&request)?, content) {
             (Some(live), Some(content)) => {
                 let finding =
                     live.service

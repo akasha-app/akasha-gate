@@ -12,9 +12,9 @@ if [[ $(sysctl -n kern.hv_vmm_present) != 1 ]]; then
 fi
 security unlock-keychain -p "$KEYCHAIN_PASSWORD" ~/Library/Keychains/login.keychain-db
 
-AKASHA_GATE_DIR=$(cd "$(mktemp -d /tmp/gate.XXXX)" && pwd -P)/gate
-export AKASHA_GATE_DIR
-item=(-s akasha-gate -a "$AKASHA_GATE_DIR/vault")
+AKASHA_DIR=$(cd "$(mktemp -d /tmp/gate.XXXX)" && pwd -P)/akasha
+export AKASHA_DIR
+item=(-s akasha-gate -a "$AKASHA_DIR/gate/local/vault")
 pid=
 
 fail() {
@@ -23,13 +23,13 @@ fail() {
 }
 
 start() {
-  "$gate" serve >"$AKASHA_GATE_DIR.log" 2>&1 &
+  "$gate" serve >"$AKASHA_DIR.log" 2>&1 &
   pid=$!
   for _ in $(seq 100); do
     "$gate" status >/dev/null && return
     sleep 0.1
   done
-  cat "$AKASHA_GATE_DIR.log"
+  cat "$AKASHA_DIR.log"
   fail "$1"
 }
 
@@ -42,7 +42,7 @@ start "the first start makes a key"
 security find-generic-password "${item[@]}" >/dev/null || fail "the key is in the keychain"
 stop
 start "the second start finds the key"
-grep -rqs "AGE-SECRET-KEY" "$AKASHA_GATE_DIR" && fail "no file holds the key"
+grep -rqs "AGE-SECRET-KEY" "$AKASHA_DIR" && fail "no file holds the key"
 [[ $("$gate" --as akasha open-run --task 12) == *'"socket"'* ]] || fail "a run opens"
 stop
 

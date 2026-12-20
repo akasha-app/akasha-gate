@@ -1,77 +1,49 @@
 use crate::error::{GateError, Result};
+use std::ffi::OsString;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// What fits into the address of a Unix socket, its final zero left out.
 const LONGEST_SOCKET: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
 
-/// The directory Gate keeps its data in, as the environment names it.
-///
-/// It must be apart from the root the other components share: the agent can
-/// write there, and must reach neither the keys nor the limits.
+/// Gate's folder in the directory of Akasha, as the environment names it.
 pub fn directory() -> Result<PathBuf> {
-    let home = std::env::home_dir().filter(|home| home.is_absolute());
-    let named = |name: &str, message| match std::env::var_os(name) {
-        Some(dir) => {
-            let dir = PathBuf::from(dir);
-            match dir.is_absolute() {
-                true => Ok(Some(dir)),
-                false => Err(GateError::Configuration(message)),
-            }
-        }
-        None => Ok(None),
-    };
-    let below_home = |path: &str| {
-        home.as_ref()
-            .map(|home| home.join(path))
-            .ok_or(GateError::Configuration("there is no home directory"))
-    };
-    let dir = match named(
-        "AKASHA_GATE_DIR",
-        "AKASHA_GATE_DIR must be an absolute directory",
-    )? {
-        Some(dir) => dir,
-        None => below_home(".local/share/akasha-gate")?,
-    };
-    let shared = match named("AKASHA_DATA", "AKASHA_DATA must be an absolute directory")? {
-        Some(shared) => shared,
-        None => below_home(".local/share/akasha")?,
-    };
-    apart(&dir, &shared)?;
+    let dir = folder(std::env::var_os("AKASHA_DIR"), std::env::home_dir())?;
     if crate::entrance::longest_socket(&dir) > LONGEST_SOCKET {
         return Err(GateError::Configuration(
-            "Gate's directory has too long a path for the system's sockets; set AKASHA_GATE_DIR",
+            "AKASHA_DIR is too long a path for the system's sockets; name a shorter one",
         ));
     }
     Ok(dir)
 }
 
-fn apart(dir: &Path, shared: &Path) -> Result<()> {
-    let (dir, shared) = (settled(dir), settled(shared));
-    if dir.starts_with(&shared) || shared.starts_with(&dir) {
-        return Err(GateError::Configuration(
-            "Gate's directory must be apart from AKASHA_DATA, which the agent can write to",
-        ));
-    }
-    Ok(())
+fn folder(named: Option<OsString>, home: Option<PathBuf>) -> Result<PathBuf> {
+    let root = match named {
+        Some(named) => Some(PathBuf::from(named))
+            .filter(|root| root.is_absolute())
+            .ok_or(GateError::Configuration(
+                "AKASHA_DIR must be an absolute path",
+            ))?,
+        None => home
+            .filter(|home| home.is_absolute())
+            .ok_or(GateError::Configuration("there is no home directory"))?
+            .join(".local/share/akasha"),
+    };
+    Ok(root.join("gate"))
 }
 
-/// The path with symbolic links followed as far as it exists.
-fn settled(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                plain.pop();
-            }
-            Component::CurDir => {}
-            part => plain.push(part),
-        }
-        if let Ok(real) = plain.canonicalize() {
-            plain = real;
-        }
-    }
-    plain
+/// What cannot be made again, below Gate's folder.
+pub(crate) fn data(dir: &Path) -> PathBuf {
+    dir.join("data")
+}
+
+/// What means something on this computer alone, below Gate's folder.
+pub(crate) fn local(dir: &Path) -> PathBuf {
+    dir.join("local")
+}
+
+pub(crate) fn vault(dir: &Path) -> PathBuf {
+    local(dir).join("vault")
 }
 
 /// Creates the directory for this account alone, or closes it to others.
@@ -106,16 +78,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gates_directory_is_refused_inside_around_and_through_a_link_to_the_shared_root() {
-        let at = tempfile::tempdir().unwrap();
-        let shared = at.path().join("shared");
-        std::fs::create_dir(&shared).unwrap();
-        std::os::unix::fs::symlink(&shared, at.path().join("link")).unwrap();
-
-        assert!(apart(&at.path().join("gate"), &shared).is_ok());
-        assert!(apart(&at.path().join("shared-gate"), &shared).is_ok());
-        for wrong in ["shared", "shared/gate", "", "link/gate", "gate/../shared/x"] {
-            assert!(apart(&at.path().join(wrong), &shared).is_err(), "{wrong}");
+    fn gates_folder_lies_in_the_directory_the_environment_names_or_below_home() {
+        let home = || Some(PathBuf::from("/home/mika"));
+        let found = |named: Option<&str>| folder(named.map(Into::into), home());
+        assert_eq!(
+            found(Some("/srv/trial")).unwrap(),
+            Path::new("/srv/trial/gate")
+        );
+        assert_eq!(
+            found(None).unwrap(),
+            Path::new("/home/mika/.local/share/akasha/gate")
+        );
+        for wrong in ["", "trial", "./trial", "~/trial"] {
+            assert!(found(Some(wrong)).is_err(), "{wrong}");
         }
+        assert!(folder(None, None).is_err());
     }
 }

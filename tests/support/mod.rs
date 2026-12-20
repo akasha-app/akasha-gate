@@ -39,6 +39,20 @@ impl Watch {
     }
 }
 
+/// The temporary directory macOS gives each account is too long a path for the
+/// sockets of Gate.
+pub fn short_dir() -> tempfile::TempDir {
+    let named = || {
+        let mut dir = tempfile::Builder::new();
+        dir.prefix("g");
+        dir
+    };
+    named()
+        .tempdir_in("/tmp")
+        .or_else(|_| named().tempdir())
+        .unwrap()
+}
+
 pub struct Desk {
     pub dir: tempfile::TempDir,
     pub key: String,
@@ -51,7 +65,7 @@ pub struct Desk {
 impl Desk {
     pub fn new(connectors: Vec<Arc<dyn akasha_gate::service::Connector>>) -> Self {
         Self {
-            dir: tempfile::Builder::new().prefix("g").tempdir().unwrap(),
+            dir: short_dir(),
             key: MasterKey::generate(),
             watch: Watch::new(),
             connectors,
