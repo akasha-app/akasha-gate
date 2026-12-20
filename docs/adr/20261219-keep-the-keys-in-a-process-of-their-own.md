@@ -5,14 +5,14 @@ Status: Proposed
 ## Context
 
 An assistant needs accounts to speak and act. It is also the part that reads
-text from strangers and can be talked into things. Components of Akasha
-share a data directory that the assistant can write to.
+text from strangers and can be talked into things. It can write to what other
+components of Akasha keep.
 
 ## Decision
 
 One resident process holds the keys and every connection to a service. The
-assistant reaches it only with requests. Its data, its rules among them,
-lives apart from the directory the other components share.
+assistant reaches it only with requests. The keys, the rules and the record
+lie in a folder of the process's own, which stays closed to the assistant.
 
 ## Alternatives considered
 

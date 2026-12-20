@@ -1,8 +1,11 @@
 //! The command, started as a process of its own.
 
+mod support;
+
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use support::short_dir;
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_akasha-gate"));
@@ -10,7 +13,7 @@ fn command(dir: &Path, args: &[&str]) -> Command {
         .args(args)
         .env_clear()
         .env("HOME", dir)
-        .env("AKASHA_GATE_DIR", dir.join("gate"))
+        .env("AKASHA_DIR", dir)
         .stdin(Stdio::null());
     command
 }
@@ -91,20 +94,6 @@ fn the_command_finds_the_entrance_it_was_given() {
     assert!(!keys.status.success());
 }
 
-/// The temporary directory macOS gives each account is too long a path for the
-/// sockets of Gate.
-fn short_dir() -> tempfile::TempDir {
-    let named = || {
-        let mut dir = tempfile::Builder::new();
-        dir.prefix("g");
-        dir
-    };
-    named()
-        .tempdir_in("/tmp")
-        .or_else(|_| named().tempdir())
-        .unwrap()
-}
-
 #[test]
 fn without_gate_the_command_says_so() {
     let at = short_dir();
@@ -115,15 +104,9 @@ fn without_gate_the_command_says_so() {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn gate_does_not_start_beside_what_the_agent_can_write_or_without_its_key() {
+fn gate_does_not_start_with_another_key_than_its_own() {
     let at = short_dir();
     let key = akasha_gate::MasterKey::generate();
-    let inside = command(at.path(), &["serve"])
-        .env("AKASHA_GATE_KEY", &key)
-        .env("AKASHA_DATA", at.path())
-        .output()
-        .unwrap();
-    assert_eq!(answer(&inside)["error"]["code"], "invalid_configuration");
     drop(serve(at.path(), &key));
     let other = command(at.path(), &["serve"])
         .env("AKASHA_GATE_KEY", akasha_gate::MasterKey::generate())
@@ -136,10 +119,13 @@ fn gate_does_not_start_beside_what_the_agent_can_write_or_without_its_key() {
 fn a_directory_whose_sockets_could_not_be_opened_is_refused_at_once() {
     let at = tempfile::tempdir().unwrap();
     let output = command(at.path(), &["serve"])
-        .env("AKASHA_GATE_DIR", at.path().join("long".repeat(20)))
+        .env("AKASHA_DIR", at.path().join("long".repeat(20)))
         .output()
         .unwrap();
-    assert_eq!(answer(&output)["error"]["code"], "invalid_configuration");
+    let error = &answer(&output)["error"];
+    assert_eq!(error["code"], "invalid_configuration");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("AKASHA_DIR"), "{message}");
 }
 
 #[test]

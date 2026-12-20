@@ -3,7 +3,7 @@
 
 use crate::error::{GateError, Result};
 use crate::gate::Gate;
-use crate::root::make_private;
+use crate::root::{local, make_private};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -60,11 +60,15 @@ impl Entrance {
     }
 }
 
+fn entrances(dir: &Path) -> PathBuf {
+    local(dir).join("entrances")
+}
+
 /// The socket of a role below Gate's directory.
 pub fn socket(dir: &Path, role: &str) -> Option<PathBuf> {
     ["person", "akasha"]
         .contains(&role)
-        .then(|| dir.join("entrances").join(format!("{role}.sock")))
+        .then(|| entrances(dir).join(format!("{role}.sock")))
 }
 
 #[derive(Default)]
@@ -85,14 +89,14 @@ fn run_socket(entrances: &Path, id: &str) -> PathBuf {
 
 /// The length of the longest path a socket of Gate in `dir` will have.
 pub(crate) fn longest_socket(dir: &Path) -> usize {
-    let path = run_socket(&dir.join("entrances"), &crate::gate::random());
+    let path = run_socket(&entrances(dir), &crate::gate::random());
     path.as_os_str().len()
 }
 
 impl Doors {
     pub fn new(dir: &Path) -> Self {
         Self {
-            dir: dir.join("entrances"),
+            dir: entrances(dir),
             open: Mutex::default(),
         }
     }

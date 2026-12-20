@@ -30,8 +30,9 @@ pub fn master_key(store: &dyn KeyStore, vault: &Path) -> Result<MasterKey> {
     MasterKey::parse(&key)
 }
 
-/// The environment where it names a key, else the system's keychain.
-pub fn system(vault: &Path) -> Result<Box<dyn KeyStore>> {
+/// The key of the Gate in `dir`: the environment where it names one, else the
+/// system's keychain.
+pub fn system(dir: &Path) -> Result<Box<dyn KeyStore>> {
     if let Some(key) = std::env::var_os(KEY_VARIABLE) {
         if cfg!(target_os = "macos") {
             // There every program of the account can read the environment of
@@ -45,7 +46,7 @@ pub fn system(vault: &Path) -> Result<Box<dyn KeyStore>> {
             .map_err(|_| GateError::MasterKey("AKASHA_GATE_KEY is not an age key"))?;
         return Ok(Box::new(Given(key)));
     }
-    keychain(vault)
+    keychain(&crate::root::vault(dir))
 }
 
 struct Given(String);

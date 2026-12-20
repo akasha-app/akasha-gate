@@ -5,6 +5,7 @@ mod support;
 use akasha_gate::{Entrance, Gate};
 use jiff::SignedDuration;
 use serde_json::{Value, json};
+use std::time::Duration;
 use support::slack::{APP, BOT, DIRECT, Fault, PERSON, Workspace, typed};
 use support::*;
 
@@ -91,7 +92,7 @@ async fn keys_or_a_person_that_cannot_be_right_are_refused_and_leave_nothing() {
     }
     let accounts = person(&gate, json!({ "op": "accounts" })).await.unwrap();
     assert_eq!(accounts["accounts"], json!([]));
-    assert_eq!(files(&desk.dir.path().join("vault")).len(), 1);
+    assert_eq!(files(&desk.dir.path().join("local/vault")).len(), 1);
 }
 
 #[tokio::test]
@@ -558,6 +559,44 @@ async fn the_person_hears_of_every_change_to_accounts_and_keys() {
 }
 
 #[tokio::test]
+async fn an_account_whose_keys_stayed_on_another_computer_takes_them_again() {
+    let (workspace, desk, gate) = office().await;
+    let run = run_for_task(&gate, "12").await;
+    workspace.fault("chat.postMessage", Fault::LostAfter);
+    // Slack answers nothing until Gate stops, so the outcome stays unknown.
+    for _ in 0..1000 {
+        workspace.fault("conversations.history", Fault::Status(503));
+        workspace.fault("conversations.replies", Fault::Status(503));
+    }
+    let sent = act(&gate, &run, say("a", "The proofs are dry.")).await;
+    assert_eq!(sent["state"], "unknown");
+    gate.stop().await;
+    drop(gate);
+    workspace.room.lock().unwrap().faults.clear();
+    std::fs::remove_dir_all(desk.dir.path().join("local")).unwrap();
+    let gate = desk.gate().await;
+    let accounts = async || person(&gate, json!({ "op": "accounts" })).await.unwrap();
+    let before = accounts().await;
+    assert_eq!(before["accounts"][0]["name"], "studio");
+    assert_eq!(before["accounts"][0]["listening"], false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    until_state(&gate, &sent["id"], "unknown").await;
+    person(
+        &gate,
+        json!({ "op": "rekey", "account": "studio", "keys": { "bot": BOT, "app": APP } }),
+    )
+    .await
+    .unwrap();
+    eventually("the account listens again", async || {
+        (accounts().await["accounts"][0]["listening"] == true).then_some(())
+    })
+    .await;
+    assert!(workspace.is_listened_to());
+    let found = until_state(&gate, &sent["id"], "done").await;
+    assert_eq!(found["request"]["why"], "found");
+}
+
+#[tokio::test]
 async fn a_secure_connection_can_be_made() {
     // Reaches the certificate check and fails there, which a build without a
     // working TLS would not.
@@ -643,7 +682,7 @@ async fn what_was_missed_and_cannot_be_read_is_admitted_once() {
 async fn what_nobody_fetches_shrinks_to_one_gap() {
     let workspace = Workspace::open().await;
     let desk = Desk::new(vec![workspace.connector()]);
-    desk.write("settings.toml", "arrivals = 2\n");
+    desk.write("config.toml", "arrivals = 2\n");
     let gate = desk.gate().await;
     connect_slack(&gate).await;
     for n in 0..8 {

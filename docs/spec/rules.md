@@ -1,9 +1,7 @@
 # Rules and settings
 
-The person writes these files in Gate's own directory,
-`~/.local/share/akasha-gate` or the one `AKASHA_GATE_DIR` names. It must be
-apart from the directory `AKASHA_DATA` names, and Gate does not start
-otherwise.
+The person writes these files in Gate's folder, `gate/` in the directory
+`AKASHA_DIR` names, `~/.local/share/akasha` when unset.
 
 ## Rules
 
@@ -66,7 +64,7 @@ person when the file changed. The policy lifts no rule.
 
 ## Settings
 
-`settings.toml` is read when Gate starts. Every field can be left out; a
+`config.toml` is read when Gate starts. Every field can be left out; a
 field it does not know keeps Gate from starting.
 
 | Field | Default | Meaning |

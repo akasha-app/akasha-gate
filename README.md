@@ -94,7 +94,8 @@ akasha-gate never studio "*" --to "#payroll"
 ```
 
 The rules live in `rules.toml`, which you can also edit. What the model should go
-by, you write in sentences into `policy.md` beside it.
+by, you write in sentences into `policy.md`. Both are in Gate's folder,
+`~/.local/share/akasha/gate`.
 
 To remove a text that should not be kept, find what holds it and erase that:
 
@@ -109,8 +110,10 @@ Gate protects nothing from an assistant that runs as you without
 confinement: it could use your side of the command, or read the keychain.
 Whoever starts the assistant has to confine it so that it reaches
 
-- the directory of its own run's socket, and nothing else of Gate's
-  directory, `~/.local/share/akasha-gate` or `AKASHA_GATE_DIR`
+- the directory of its own run's socket, and nothing else of Gate's folder,
+  `gate/` in `~/.local/share/akasha` or in the directory `AKASHA_DIR` names.
+  The other components keep their folders beside it, so never open that
+  directory as a whole
 - neither the keychain nor Gate's process
 - no network except what its model needs
 - none of the services you connected to the assistant's own account

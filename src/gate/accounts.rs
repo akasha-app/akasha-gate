@@ -87,12 +87,14 @@ impl Gate {
             let connector = self.connector(&account.kind)?;
             let mut keys = Keys::default();
             for key in connector.keys() {
-                let value = self
-                    .0
-                    .vault
-                    .reveal(&key_name(&account.name, key))?
-                    .ok_or(GateError::MasterKey("a key is missing from the vault"))?;
-                keys.0.insert((*key).into(), value);
+                if let Some(value) = self.0.vault.reveal(&key_name(&account.name, key))? {
+                    keys.0.insert((*key).into(), value);
+                }
+            }
+            // The vault stays behind when `data` moves to another computer.
+            // The person can only hand the keys over again to a Gate that runs.
+            if keys.0.len() < connector.keys().len() {
+                continue;
             }
             let service = connector.open(&account.name, &account.profile, keys)?;
             self.go_live(&account, service);

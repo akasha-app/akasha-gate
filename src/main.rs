@@ -234,7 +234,7 @@ fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
 async fn serve() -> Result<Value> {
     use tokio::signal::unix::{SignalKind, signal};
     let dir = directory()?;
-    let store = keys::system(&dir.join("vault"))?;
+    let store = keys::system(&dir)?;
     let gate = Gate::start(Settings::new(dir.clone(), store, connectors())).await?;
     gate.listen()?;
     eprintln!("akasha-gate: listening in {}", dir.display());
