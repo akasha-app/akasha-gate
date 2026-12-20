@@ -100,8 +100,7 @@ by, you write in sentences into `policy.md`. Both are in Gate's folder,
 Requests that wait for you expire 24 hours after they are made, or sooner if
 the assistant set an earlier deadline. Once a request is settled, Gate removes
 its text on a periodic check after 90 days have passed since the request was
-created. Change these defaults with `question_hours` and `content_days` in
-`config.toml` in the same folder.
+created. See [Configuration](#configuration) to change these defaults.
 
 To remove a text that should not be kept, find what holds it and erase that:
 
@@ -109,6 +108,35 @@ To remove a text that should not be kept, find what holds it and erase that:
 akasha-gate erase --find "some words of it"
 akasha-gate erase --ids request:12
 ```
+
+## Configuration
+
+To change Gate's settings, create `config.toml` in
+`~/.local/share/akasha/gate`, or `$AKASHA_DIR/gate` when `AKASHA_DIR` is set.
+Gate reads it at startup; restart Gate after editing it. The file and every
+field are optional. Omitted fields use these defaults:
+
+| Setting | Default | Controls |
+| --- | --- | --- |
+| `question_hours` | `24` | Request lifetime in hours; an earlier deadline wins |
+| `questions` | `10` | Undecided requests across Gate, including those awaiting the model |
+| `content_days` | `90` | Retention in days for settled request text and retained copies of your words |
+| `arrivals` | `10000` | Arrivals from others waiting for Akasha |
+
+All values must be positive integers. Unknown fields or invalid values keep
+Gate from starting. Requests for the same subject share a limit of half
+`questions`, rounded up.
+
+Request text is removed only after settlement, using its creation time;
+retained copies of your words use the time they were kept. Removal happens on
+periodic checks. This does not erase request records or set a time limit on
+unconfirmed arrivals.
+
+Arrival overflow drops the oldest arrivals from others and reports a gap.
+Your own arrivals and gap notices do not count towards this limit and are not
+dropped by it.
+
+See [rules and settings](docs/spec/rules.md#settings) for the full format.
 
 ## Keep the assistant out
 
