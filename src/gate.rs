@@ -6,6 +6,7 @@ mod arriving;
 mod asking;
 mod erasing;
 mod limits;
+mod showing;
 mod telling;
 
 use crate::entrance::{Doors, Entrance, Role};
@@ -99,8 +100,12 @@ struct Centre {
     doors: Doors,
     /// Something may have to be carried out.
     acts: Notify,
-    /// Gate may have something to say or to show.
+    /// Gate may have something to say.
     posts: Notify,
+    /// What is to be shown changed.
+    shows: Notify,
+    /// What is shown for each conversation that is worked on.
+    showing: Mutex<BTreeMap<String, showing::Showing>>,
     /// Something arrived.
     arrived: watch::Sender<()>,
     /// A request changed its state.
@@ -147,6 +152,8 @@ impl Gate {
             rules: limits::Known::default(),
             acts: Notify::new(),
             posts: Notify::new(),
+            shows: Notify::new(),
+            showing: Mutex::default(),
             arrived: watch::Sender::new(()),
             moved: watch::Sender::new(()),
             // Begins at the time, so that a reader that outlived a stop does
@@ -166,6 +173,7 @@ impl Gate {
             .unwrap_or_else(PoisonError::into_inner);
         workers.spawn(gate.clone().act_forever());
         workers.spawn(gate.clone().post_forever());
+        workers.spawn(gate.clone().show_forever());
         workers.spawn(gate.clone().look_forever());
         drop(workers);
         Ok(gate)
@@ -220,7 +228,7 @@ impl Gate {
                     &json!({ "requests": removed }),
                 )?;
             }
-            session.forget_words(now - kept, now - SIGN_KEPT)?;
+            session.forget_words(now - kept)?;
             session.forget_seen(now - SEEN_KEPT)
         })?;
         let _ = self.policy();
@@ -368,9 +376,7 @@ impl Gate {
             let closed = session.close_run(id, now)?;
             if closed {
                 session.remove_words(&run_words(id))?;
-                if let Some(conversation) = run.subject.strip_prefix("conversation:") {
-                    session.end_signs(conversation)?;
-                }
+                self.end_showing(&run.subject);
                 self.leave_unattended(session, |request| {
                     request.entrance == Entrance::Run(id.into()).name()
                 })?;
@@ -379,7 +385,6 @@ impl Gate {
             Ok(closed)
         })?;
         self.0.doors.close_run(id);
-        self.0.posts.notify_one();
         Ok(json!({ "closed": id, "repeat": !closed }))
     }
 
@@ -463,9 +468,6 @@ fn run_words(id: &str) -> String {
 fn request_words(id: i64) -> String {
     format!("request:{id}")
 }
-
-/// A sign nobody took down by then belongs to nothing any more.
-const SIGN_KEPT: SignedDuration = SignedDuration::from_hours(24);
 
 /// A task is named as short as its list names it, so that no text reaches
 /// the person through it.

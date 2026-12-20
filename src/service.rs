@@ -106,9 +106,9 @@ pub trait Service: Send + Sync {
         taken: &'a [String],
     ) -> Task<'a, Result<Option<Reference>>>;
 
-    /// Shows at a message that it was heard, or takes that away again. Where
-    /// the service has no such sign, nothing happens.
-    fn sign<'a>(&'a self, _message: &'a str, _shown: bool) -> Task<'a, Result<()>> {
+    /// Shows at a thread what the assistant does, or nothing any more. Where
+    /// the service cannot show such a thing, nothing happens.
+    fn status<'a>(&'a self, _at: &'a Place, _text: Option<&'a str>) -> Task<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 

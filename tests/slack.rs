@@ -1117,40 +1117,6 @@ async fn one_message_says_how_much_waits_and_changes_in_its_place() {
 }
 
 #[tokio::test]
-async fn a_message_shows_that_it_was_heard_until_it_is_answered() {
-    let (workspace, _desk, gate) = office().await;
-    let begun = workspace.says(DIRECT, PERSON, "First");
-    let words = arrival(&gate, |one| one["text"] == "First").await;
-    let latest = workspace.says_in(DIRECT, PERSON, "And more", Some(&begun));
-    arrival(&gate, |one| one["text"] == "And more").await;
-    let thinking = json!({ "op": "notify", "notice": "thinking",
-                           "conversation": words["conversation"] });
-    let has = async |count: usize| {
-        eventually("the sign changes", async || {
-            (workspace.reactions(DIRECT, &latest).len() == count).then_some(())
-        })
-        .await;
-    };
-    akasha(&gate, thinking.clone()).await.unwrap();
-    has(1).await;
-    assert!(workspace.reactions(DIRECT, &begun).is_empty());
-    let run = run_for(&gate, &words).await;
-    act(&gate, &run, say("a", "Done")).await;
-    has(0).await;
-
-    // A run that ends without a word takes it away as well.
-    akasha(&gate, thinking).await.unwrap();
-    has(1).await;
-    let Entrance::Run(id) = &run else {
-        unreachable!()
-    };
-    akasha(&gate, json!({ "op": "close-run", "run": id }))
-        .await
-        .unwrap();
-    has(0).await;
-}
-
-#[tokio::test]
 async fn the_persons_words_arrive_even_while_the_rules_cannot_be_used() {
     let (workspace, desk, gate) = office().await;
     desk.write("rules.toml", "[[rule]\n");
@@ -1197,40 +1163,4 @@ async fn a_text_slack_delivered_is_found_and_erased() {
         let found = bytes.windows(10).any(|part| part == b"vault code");
         assert!(!found, "{}", path.display());
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sign_wanted_again_while_it_is_taken_away_comes_back() {
-    let (workspace, _desk, gate) = office().await;
-    let time = workspace.says(DIRECT, PERSON, "Hello");
-    let words = arrival(&gate, |one| one["person"] == true).await;
-    let thinking = json!({ "op": "notify", "notice": "thinking",
-                           "conversation": words["conversation"] });
-    let signs = async |count: usize| {
-        eventually("the sign changes", async || {
-            (workspace.reactions(DIRECT, &time).len() == count).then_some(())
-        })
-        .await;
-    };
-    akasha(&gate, thinking.clone()).await.unwrap();
-    signs(1).await;
-    let (removed, wait) = std::sync::mpsc::channel();
-    let again = {
-        let (gate, runtime) = (gate.clone(), tokio::runtime::Handle::current());
-        move |method: &str, done: bool| {
-            if method != "reactions.remove" || !done {
-                return;
-            }
-            let (gate, thinking) = (gate.clone(), thinking.clone());
-            tokio::task::block_in_place(|| {
-                runtime.block_on(akasha(&gate, thinking)).unwrap();
-            });
-            let _ = removed.send(());
-        }
-    };
-    workspace.room.lock().unwrap().hook = Some(std::sync::Arc::new(again));
-    let run = run_for(&gate, &words).await;
-    act(&gate, &run, say("a", "Done")).await;
-    tokio::task::block_in_place(|| wait.recv().unwrap());
-    signs(1).await;
 }

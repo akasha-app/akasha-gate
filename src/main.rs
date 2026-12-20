@@ -64,7 +64,8 @@ Akasha, with --as akasha, besides most of what you may:
   judge REQUEST pass|ask WHY
   notify delayed|stopped|stuck|paused --key KEY [--task TASK] [--conversation CONVERSATION]
   notify waiting           --count N [--link ADDRESS]
-  notify thinking          --conversation CONVERSATION
+  notify thinking          --conversation CONVERSATION [--doing WHAT] [--words TEXT]
+                           [--language TAG]
   read ACCOUNT ACTION
 
 Answers are JSON. Add --text to read them yourself.";

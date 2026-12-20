@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const FORMAT: i64 = 2;
+const FORMAT: i64 = 3;
 
 /// Called after each commit. Tests stop the process there, to see that Gate
 /// can be stopped between any two steps.
@@ -73,23 +73,6 @@ pub(crate) struct Words {
     pub text: String,
 }
 
-/// A sign at a message that it was heard.
-#[derive(Debug, Clone)]
-pub(crate) struct Sign {
-    pub conversation: String,
-    pub message: String,
-    pub wanted: bool,
-    pub shown: Shown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Shown {
-    No,
-    /// Gate was about to show it and did not learn whether it did.
-    Perhaps,
-    Yes,
-}
-
 /// A message of Gate's own to the person.
 #[derive(Debug, Clone)]
 pub(crate) struct Notice {
@@ -114,6 +97,7 @@ impl Store {
         match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             FORMAT => {}
             0 => tx.execute_batch(SCHEMA)?,
+            2 => tx.execute_batch(WITHOUT_SIGNS)?,
             _ => return Err(GateError::UnsupportedData),
         }
         tx.commit()?;
@@ -179,11 +163,6 @@ CREATE TABLE words (
     subject TEXT NOT NULL, source TEXT NOT NULL, target TEXT, at INTEGER NOT NULL,
     kept INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (subject, source));
 CREATE INDEX words_of_source ON words (source);
-CREATE TABLE latest (
-    conversation TEXT PRIMARY KEY, message TEXT NOT NULL, at INTEGER NOT NULL);
-CREATE TABLE signs (
-    conversation TEXT NOT NULL, message TEXT NOT NULL, at INTEGER NOT NULL,
-    wanted INTEGER NOT NULL, shown INTEGER NOT NULL, PRIMARY KEY (conversation, message));
 CREATE TABLE seen (
     id TEXT PRIMARY KEY, at INTEGER NOT NULL, account TEXT NOT NULL, position TEXT);
 CREATE TABLE notices (
@@ -197,7 +176,13 @@ CREATE TRIGGER record_is_only_added_to BEFORE UPDATE ON record
 BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;
 CREATE TRIGGER record_is_never_removed BEFORE DELETE ON record
 BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;
-PRAGMA user_version = 2;";
+PRAGMA user_version = 3;";
+
+/// Format 2 kept which messages had a reaction.
+const WITHOUT_SIGNS: &str = "
+DROP TABLE signs;
+DROP TABLE latest;
+PRAGMA user_version = 3;";
 
 fn decode<T: DeserializeOwned>(text: &str) -> Result<T> {
     serde_json::from_str(text).map_err(|_| GateError::Storage("unreadable entry".into()))
@@ -850,97 +835,10 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// Notes the last message of a conversation.
-    pub fn set_latest(&self, conversation: &str, message: &str, at: Timestamp) -> Result<()> {
-        self.tx.execute(
-            "INSERT OR REPLACE INTO latest (conversation, message, at) VALUES (?1, ?2, ?3)",
-            params![conversation, message, at.as_millisecond()],
-        )?;
-        Ok(())
-    }
-
-    pub fn latest(&self, conversation: &str) -> Result<Option<String>> {
-        Ok(self
-            .tx
-            .query_row(
-                "SELECT message FROM latest WHERE conversation = ?1",
-                [conversation],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
-    /// Wants the sign at this message. False when it was wanted already.
-    pub fn want_sign(&self, conversation: &str, message: &str, at: Timestamp) -> Result<bool> {
-        Ok(self.tx.execute(
-            "INSERT INTO signs (conversation, message, at, wanted, shown) VALUES (?1, ?2, ?3, 1, 0)
-             ON CONFLICT (conversation, message) DO UPDATE SET wanted = 1, at = excluded.at
-             WHERE NOT wanted",
-            params![conversation, message, at.as_millisecond()],
-        )? > 0)
-    }
-
-    /// Wants no sign in the conversation any more.
-    pub fn end_signs(&self, conversation: &str) -> Result<()> {
-        self.tx.execute(
-            "UPDATE signs SET wanted = 0 WHERE conversation = ?1",
-            [conversation],
-        )?;
-        Ok(())
-    }
-
-    /// The signs that do not stand as wanted.
-    pub fn open_signs(&self) -> Result<Vec<Sign>> {
-        let mut statement = self.tx.prepare(
-            "SELECT conversation, message, wanted, shown FROM signs
-             WHERE NOT (wanted AND shown = 2)",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok(Sign {
-                conversation: row.get(0)?,
-                message: row.get(1)?,
-                wanted: row.get(2)?,
-                shown: match row.get(3)? {
-                    0 => Shown::No,
-                    1 => Shown::Perhaps,
-                    _ => Shown::Yes,
-                },
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    pub fn show_sign(&self, sign: &Sign, shown: Shown) -> Result<()> {
-        self.tx.execute(
-            "UPDATE signs SET shown = ?3 WHERE conversation = ?1 AND message = ?2",
-            params![sign.conversation, sign.message, shown as i64],
-        )?;
-        Ok(())
-    }
-
-    pub fn forget_sign(&self, sign: &Sign) -> Result<()> {
-        // It may have been wanted again while the service took it away, and is
-        // then to be shown anew.
-        self.show_sign(sign, Shown::No)?;
-        self.tx.execute(
-            "DELETE FROM signs WHERE conversation = ?1 AND message = ?2 AND wanted = ?3",
-            params![sign.conversation, sign.message, sign.wanted],
-        )?;
-        Ok(())
-    }
-
-    /// Removes words kept before `words`, and takes down signs wanted before
-    /// `signs`, which nobody else will.
-    pub fn forget_words(&self, words: Timestamp, signs: Timestamp) -> Result<()> {
+    pub fn forget_words(&self, before: Timestamp) -> Result<()> {
         self.tx.execute(
             "DELETE FROM words WHERE kept < ?1",
-            [words.as_millisecond()],
-        )?;
-        self.tx
-            .execute("DELETE FROM latest WHERE at < ?1", [words.as_millisecond()])?;
-        self.tx.execute(
-            "UPDATE signs SET wanted = 0 WHERE at < ?1",
-            [signs.as_millisecond()],
+            [before.as_millisecond()],
         )?;
         Ok(())
     }
@@ -1028,6 +926,27 @@ pub(crate) const SEEN_KEPT: SignedDuration = SignedDuration::from_hours(90 * 24)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_version_before_wrote_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = Connection::open(dir.path().join("gate.sqlite3")).unwrap();
+        before.execute_batch(SCHEMA).unwrap();
+        before
+            .execute_batch(
+                "CREATE TABLE latest (conversation TEXT);
+                 CREATE TABLE signs (conversation TEXT);
+                 INSERT INTO settled VALUES ('tally', 'kept');
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        drop(before);
+        for _ in 0..2 {
+            let store = Store::open(dir.path(), None).unwrap();
+            let kept = store.read(|session| session.settled("tally")).unwrap();
+            assert_eq!(kept.as_deref(), Some("kept"));
+        }
+    }
 
     #[test]
     fn the_record_can_be_added_to_but_neither_changed_nor_emptied() {

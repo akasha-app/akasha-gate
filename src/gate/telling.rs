@@ -1,12 +1,10 @@
-//! What Gate says and shows itself in the person's services.
+//! What Gate says itself in the person's services.
 
-use super::limits::Matched;
 use super::{Gate, place_of, plain_task, random};
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
-use crate::rules::Verdict;
-use crate::service::{Note, Person, Place};
-use crate::store::{Notice, Shown, Sign};
+use crate::service::{Note, Person};
+use crate::store::Notice;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -76,11 +74,6 @@ impl Gate {
     }
 
     async fn post(&self) -> Result<()> {
-        for sign in self.0.store.read(|session| session.open_signs())? {
-            // What cannot be shown now must not keep back what comes after it.
-            // It is tried again at the next turn.
-            let _ = self.show_sign(&sign).await;
-        }
         let Some((account, service)) = self.person() else {
             return Ok(());
         };
@@ -193,42 +186,12 @@ impl Gate {
         })
     }
 
-    async fn show_sign(&self, sign: &Sign) -> Result<()> {
-        let live =
-            Place::parse(&sign.conversation).and_then(|place| self.live(&place.account).ok());
-        let Some(live) = live else {
-            return self.0.store.write(|session| session.forget_sign(sign));
-        };
-        if sign.wanted {
-            // Noted first: what may stand there has to be taken away later.
-            self.0
-                .store
-                .write(|session| session.show_sign(sign, Shown::Perhaps))?;
-        }
-        let there = match sign.wanted || sign.shown != Shown::No {
-            true => live.service.sign(&sign.message, sign.wanted).await,
-            false => Ok(()),
-        };
-        match there {
-            Ok(()) if sign.wanted => self
-                .0
-                .store
-                .write(|session| session.show_sign(sign, Shown::Yes)),
-            // Refused, it is not worth another try: a sign says nothing that
-            // the answer will not say.
-            Ok(()) | Err(GateError::ServiceRefused(_)) => {
-                self.0.store.write(|session| session.forget_sign(sign))
-            }
-            Err(error) => Err(error),
-        }
-    }
-
     /// Akasha has Gate say one of a few fixed things.
     pub(super) async fn notify(&self, asked: &Asked) -> Result<Value> {
         let name = asked.need("notice")?;
         let news = match name {
             "waiting" => self.tell_waiting(asked)?,
-            "thinking" => self.show_thinking(asked).await?,
+            "thinking" => self.show_doing(asked).await?,
             _ => self.say_notice(name, asked)?,
         };
         self.0.posts.notify_one();
@@ -254,37 +217,6 @@ impl Gate {
             }
             session.settle("tally", &text)?;
             Ok(true)
-        })
-    }
-
-    /// Shows at the last message of a conversation that it was heard. The sign
-    /// goes when a run for the conversation has answered or ended.
-    async fn show_thinking(&self, asked: &Asked) -> Result<bool> {
-        let place = self.place(asked.need("conversation")?)?;
-        let conversation = place.to_string();
-        if !self.is_with_person(&place) {
-            let live = self.live(&place.account)?;
-            let rules = self.rules().await?;
-            let matched = Matched {
-                connection: &live.connection,
-                account: &place.account,
-                action: "message.post",
-                target: &place.channel,
-            };
-            let rule = self
-                .0
-                .store
-                .read(|session| self.judge(session, &rules, &matched, self.now()))?;
-            if rule.is_some_and(|rule| rule.decision == Verdict::Never) {
-                return Err(GateError::Forbidden);
-            }
-        }
-        let now = self.now();
-        self.0.store.write(|session| {
-            let message = session.latest(&conversation)?.ok_or_else(|| {
-                GateError::malformed("conversation must be one that an arrival named")
-            })?;
-            session.want_sign(&conversation, &message, now)
         })
     }
 

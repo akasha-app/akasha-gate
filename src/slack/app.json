@@ -23,7 +23,6 @@
         "groups:read",
         "im:history",
         "im:write",
-        "reactions:write",
         "users:read"
       ]
     }
