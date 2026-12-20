@@ -116,7 +116,7 @@ when its `revision` is not the one given, and otherwise when something changes.
 | --- | --- |
 | `act`, `withdraw` | `request`, and `repeat`, true when the request was there already |
 | `approve`, `refuse`, `judge` | `request` |
-| `pending` | `revision`, `judge` with the requests in the state `judging`, and `waiting` with those that wait for the person. Each has, besides the fields below, `shows`, its whole text as it will be sent, and `words`, a list of `at` and `text` |
+| `pending` | `revision`, `judge` with the requests in the state `judging`, and `waiting` with those that wait for the person. Each has, besides the fields below, `shows`, its whole text as it will be sent, and `words`, a list of `at`, `text` and `here`, true when the person said it in the very thread the request replies in |
 | `requests` | `requests`, the newest first, and `more` |
 | `request` | `request`, its `content` while it is kept, its `record` and, except for a run, its `words` |
 | `read` | `account`, `action` and the `result` |

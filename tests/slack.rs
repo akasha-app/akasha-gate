@@ -1038,6 +1038,49 @@ async fn a_run_passes_the_persons_words_on_to_a_task_and_only_those() {
 }
 
 #[tokio::test]
+async fn only_a_reply_in_the_thread_where_the_person_spoke_is_marked_as_one() {
+    let (workspace, _desk, gate) = office().await;
+    let asked = workspace.says("C1", PERSON, "<@UBOT> Which paper is it?");
+    let other = workspace.says("C1", "UMIKA", "Lunch?");
+    let arrived = arrival(&gate, |one| one["person"] == true).await;
+    let run = run_for(&gate, &arrived).await;
+    let into = |key: &str, input: Value| {
+        json!({ "op": "act", "account": "studio", "action": "message.post",
+                "key": key, "input": input })
+    };
+    for (key, input, here) in [
+        ("a", json!({ "text": "Laid" }), true),
+        (
+            "b",
+            json!({ "to": "#proofs", "thread": asked, "text": "Laid, 90 g" }),
+            true,
+        ),
+        ("c", json!({ "to": "#proofs", "text": "Laid" }), false),
+        (
+            "d",
+            json!({ "to": "#proofs", "thread": other, "text": "Laid" }),
+            false,
+        ),
+        ("e", json!({ "to": "#payroll", "text": "Laid" }), false),
+    ] {
+        let request = act(&gate, &run, into(key, input)).await;
+        let shown = pending(&gate).await;
+        let shown = shown["judge"].as_array().unwrap();
+        let shown = shown.iter().find(|one| one["id"] == request["id"]).unwrap();
+        assert_eq!(shown["words"][0]["here"], here, "{key}");
+        judge(&gate, &request, "pass").await.unwrap();
+    }
+    // What a task does later was not asked for at its place.
+    gate.call(&run, &json!({ "op": "pass-on", "task": "12" }))
+        .await
+        .unwrap();
+    let task = run_for_task(&gate, "12").await;
+    let late = json!({ "to": "#proofs", "thread": asked, "text": "It is laid paper" });
+    act(&gate, &task, into("f", late)).await;
+    assert_eq!(pending(&gate).await["judge"][0]["words"][0]["here"], false);
+}
+
+#[tokio::test]
 async fn a_run_for_a_thread_in_a_channel_answers_there() {
     let (workspace, _desk, gate) = office().await;
     let asked_there = workspace.says("C1", "UMIKA", "<@UBOT> Is the paper here?");

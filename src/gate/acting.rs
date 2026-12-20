@@ -307,6 +307,7 @@ impl Gate {
                 &json!([live.connection, action, plan.target.id, plan.payload]).to_string(),
             ),
             target: plan.target,
+            thread: plan.thread,
             reach: plan.reach,
             class,
             notifies: plan.notifies,
@@ -781,7 +782,7 @@ impl Gate {
             }
             Ok(json!({
                 "request": describe_whole(&request), "content": content,
-                "words": words_for(session, id, rules.is_some())?, "record": entries,
+                "words": words_for(session, &request, rules.is_some())?, "record": entries,
             }))
         })
     }
@@ -803,12 +804,18 @@ fn answer(request: &Request, repeat: bool) -> Value {
 
 /// What the person said that a request rests on. Without `all`, only what no
 /// rule can keep from Akasha.
-pub(super) fn words_for(session: &Session, request: i64, all: bool) -> Result<Vec<Value>> {
-    let words = session.words(&request_words(request))?;
+pub(super) fn words_for(session: &Session, request: &Request, all: bool) -> Result<Vec<Value>> {
+    let words = session.words(&request_words(request.id))?;
+    // Every word a run for a conversation rests on was said in it.
+    let here = place_of(&request.subject).is_some_and(|place| {
+        place.account == request.account
+            && place.channel == request.target.id
+            && request.thread.as_ref() == Some(&place.thread)
+    });
     Ok(words
         .iter()
         .filter(|one| all || one.target.is_none())
-        .map(|one| json!({ "at": one.at, "text": one.text }))
+        .map(|one| json!({ "at": one.at, "text": one.text, "here": here }))
         .collect())
 }
 

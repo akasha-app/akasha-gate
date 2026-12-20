@@ -128,6 +128,9 @@ pub struct Request {
     pub action: String,
     pub summary: String,
     pub target: Target,
+    /// The thread of the target it replies in.
+    #[serde(default)]
+    pub thread: Option<String>,
     pub reach: Option<Reach>,
     pub class: Class,
     pub notifies: Vec<String>,
