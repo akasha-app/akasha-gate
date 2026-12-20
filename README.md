@@ -97,6 +97,12 @@ The rules live in `rules.toml`, which you can also edit. What the model should g
 by, you write in sentences into `policy.md`. Both are in Gate's folder,
 `~/.local/share/akasha/gate`.
 
+Requests that wait for you expire 24 hours after they are made, or sooner if
+the assistant set an earlier deadline. Once a request is settled, Gate removes
+its text on a periodic check after 90 days have passed since the request was
+created. Change these defaults with `question_hours` and `content_days` in
+`config.toml` in the same folder.
+
 To remove a text that should not be kept, find what holds it and erase that:
 
 ```sh
