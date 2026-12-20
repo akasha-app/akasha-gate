@@ -91,7 +91,7 @@ const OPERATIONS: &[Operation] = &[
         "act",
         &[Run],
         &["account", "action"],
-        &["input", "key", "reason", "until"],
+        &["input", "key", "reason", "until", "goes_on"],
     ),
     operation("withdraw", &[Run], &["request"], &[]),
     operation("pass-on", &[Run], &["task"], &[]),
@@ -109,6 +109,8 @@ enum Kind {
     Object,
     /// `12` or `12@1`.
     Request,
+    /// True or false.
+    Flag,
 }
 
 fn kind(field: &str) -> Kind {
@@ -118,6 +120,7 @@ fn kind(field: &str) -> Kind {
         "to" | "ids" => Kind::Texts,
         "input" | "keys" => Kind::Object,
         "request" => Kind::Request,
+        "goes_on" => Kind::Flag,
         _ => Kind::Text,
     }
 }
@@ -161,6 +164,14 @@ impl Asked {
             Value::String(text) => text.split('@').next()?.parse().ok(),
             number => number.as_u64(),
         }
+    }
+
+    /// False when it is not given.
+    pub fn flag(&self, field: &str) -> bool {
+        self.fields
+            .get(field)
+            .and_then(Value::as_bool)
+            .unwrap_or_default()
     }
 
     pub fn texts(&self, field: &str) -> Vec<String> {
@@ -232,6 +243,7 @@ pub(crate) fn check(entrance: &Entrance, request: &Value) -> Result<Asked> {
             Kind::Texts => (value.as_array().is_some_and(of_texts), "a list of strings"),
             Kind::Object => (value.is_object(), "an object"),
             Kind::Request => (value.is_u64() || value.is_string(), "a number or its ref"),
+            Kind::Flag => (value.is_boolean(), "true or false"),
         };
         if !fits {
             return Err(GateError::malformed(format!("{field} must be {expected}")));
@@ -335,6 +347,15 @@ fn put(request: &mut Map<String, Value>, field: &str, value: &str) -> Result<()>
             .parse::<u64>()
             .map_err(|_| GateError::malformed(format!("{field} must be a number")))?
             .into(),
+        Kind::Flag => match value {
+            "true" => true.into(),
+            "false" => false.into(),
+            _ => {
+                return Err(GateError::malformed(format!(
+                    "{field} must be true or false"
+                )));
+            }
+        },
         Kind::Text | Kind::Request => value.into(),
     };
     match request.insert(field.into(), value) {
@@ -371,6 +392,11 @@ mod tests {
                     "input": { "to": "#proofs", "text": "a=b" } })
         );
         assert_eq!(
+            parsed(&["act", "studio", "message.post", "--goes-on", "true"]).unwrap(),
+            json!({ "op": "act", "account": "studio", "action": "message.post",
+                    "goes_on": true })
+        );
+        assert_eq!(
             parsed(&["confirm", "a", "b"]).unwrap(),
             json!({ "op": "confirm", "ids": ["a", "b"] })
         );
@@ -389,6 +415,7 @@ mod tests {
             &["record", "--limit", "many"],
             &["record", "--limit"],
             &["record", "--limit", "1", "--limit", "2"],
+            &["act", "studio", "message.post", "--goes-on", "yes"],
             &["act", "studio", "message.post", "--input", "text"],
             // A key on a command line is open to every program.
             &["connect", "studio", "--keys", "bot=xoxb"],

@@ -135,10 +135,31 @@ pub trait Person: Send + Sync {
         note: &'a Note,
         thread: Option<&'a str>,
         mark: &'a str,
+    ) -> Task<'a, Result<String>> {
+        self.tell_in(self.channel(), note, thread, mark)
+    }
+
+    /// The same in another conversation the app takes part in.
+    fn tell_in<'a>(
+        &'a self,
+        channel: &'a str,
+        note: &'a Note,
+        thread: Option<&'a str>,
+        mark: &'a str,
     ) -> Task<'a, Result<String>>;
 
     /// Writes something Gate said anew, in its place.
-    fn restate<'a>(&'a self, at: &'a str, note: &'a Note, mark: &'a str) -> Task<'a, Result<()>>;
+    fn restate<'a>(&'a self, at: &'a str, note: &'a Note, mark: &'a str) -> Task<'a, Result<()>> {
+        self.restate_in(self.channel(), at, note, mark)
+    }
+
+    fn restate_in<'a>(
+        &'a self,
+        channel: &'a str,
+        at: &'a str,
+        note: &'a Note,
+        mark: &'a str,
+    ) -> Task<'a, Result<()>>;
 
     /// Takes away something Gate said.
     fn take_back<'a>(&'a self, at: &'a str) -> Task<'a, Result<()>>;
@@ -146,6 +167,15 @@ pub trait Person: Send + Sync {
     /// Finds a message of Gate's own by its mark.
     fn told<'a>(
         &'a self,
+        thread: Option<&'a str>,
+        mark: &'a str,
+    ) -> Task<'a, Result<Option<String>>> {
+        self.told_in(self.channel(), thread, mark)
+    }
+
+    fn told_in<'a>(
+        &'a self,
+        channel: &'a str,
         thread: Option<&'a str>,
         mark: &'a str,
     ) -> Task<'a, Result<Option<String>>>;
@@ -240,13 +270,16 @@ pub struct Note {
     pub text: String,
     /// An address to open, which the caller has checked.
     pub link: Option<String>,
+    /// A word that takes the place of Gate's name above it. Only a fixed one,
+    /// so that nobody can make a message pass for Gate's.
+    pub heading: Option<&'static str>,
 }
 
 impl From<&str> for Note {
     fn from(text: &str) -> Self {
         Self {
             text: text.into(),
-            link: None,
+            ..Self::default()
         }
     }
 }

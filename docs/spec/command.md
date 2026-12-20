@@ -64,7 +64,7 @@ akasha-gate install skills <dir>
 | `confirm` | akasha | `ids` | |
 | `read` | akasha, run | `account`, `action` | `input` |
 | `self` | run | | |
-| `act` | run | `account`, `action` | `input`, `key`, `reason`, `until` |
+| `act` | run | `account`, `action` | `input`, `key`, `reason`, `until`, `goes_on` |
 | `withdraw` | run | `request` | |
 | `pass-on` | run | `task` | |
 
@@ -72,9 +72,9 @@ With `-` in place of the arguments, the request is one JSON object on stdin.
 Its fields are the arguments and options above, spelled with `_` for `-`.
 On the socket the operation is the field `op`. `to` and `ids` are lists,
 `input` is an object, `limit`, `before`, `wait`, `seen`, `count`, `per_day` and
-`rule` are numbers, and the others are strings. On the command line `--to` can be
-repeated, and `--input name=value` once for each field. A field the operation
-does not know is refused.
+`rule` are numbers, `goes_on` is true or false, and the others are strings. On
+the command line `--to` can be repeated, and `--input name=value` once for each
+field. A field the operation does not know is refused.
 
 `connect` and `rekey` ask for the keys on the terminal. With `-` they come in
 the object `keys`, for Slack `bot` and `app`.
@@ -82,6 +82,10 @@ the object `keys`, for Slack `bot` and `app`.
 `act` needs a `key`; see [requests and consent](requests.md). Its `until` is
 when the request loses its point, as a time with an offset or as `+30m`,
 `+2h` or `+3d`. It shortens how long a request waits and never prolongs it.
+`goes_on` says that the work goes on with what becomes of the request; its
+`outcome` carries it. It belongs to what makes two requests the same. The
+same request asked again under another key keeps a `goes_on` that is true, and
+takes one that the new call gives.
 
 A request is named by its number, such as `12`. `approve` and `judge` need the
 version that was read too, `12@1`. The `verdict` is `pass` or `ask`, and only a
@@ -92,13 +96,15 @@ in place of the one that was asked for, where the request is `editable`.
 rests on nothing the person said.
 
 `notify` takes `delayed`, `stopped`, `stuck` or `paused`, with a `key`; the same
-`key` says it only once. It also takes `waiting`, with a `count` and the `link`
-to show with it.
+`key` says it only once. It also takes `waiting`, with a `count`, the `link`
+to show with it and the person's `language`. Gate keeps the last `link` and
+`language` for the message it posts about a request that waits.
 
 `notify thinking` shows what the assistant does for a `conversation`. `doing` is
 `thinking`, which it is without one, `memory`, `archive`, `tasks`, `web`,
 `decision` or `answer`. `language` is the person's, as a BCP 47 tag; Gate has
-phrases in Japanese and in English, which it takes for every other.
+phrases in Japanese and in English, which it takes for every other, and keeps
+the last one, as for `waiting`.
 `words` are the assistant's own and take the place of the phrase. Of them the
 first line is shown as plain text, at most 50 characters, as Slack
 takes no more. A line with a

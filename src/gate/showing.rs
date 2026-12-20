@@ -223,6 +223,10 @@ impl Gate {
         if !self.is_with_person(&place) {
             self.may_post(&place).await?;
         }
+        let language = asked.text("language");
+        self.0
+            .store
+            .write(|session| super::telling::keep(session, "language", language))?;
         let now = self.now();
         let mut showing = self.showing();
         let one = showing.entry(place.to_string()).or_insert(Showing {
@@ -238,8 +242,19 @@ impl Gate {
         Ok(news)
     }
 
+    /// A service can take the status away when the app posts in the thread,
+    /// so it is shown anew.
+    pub(super) fn posted_at(&self, place: &Place) {
+        if let Some(one) = self.showing().get_mut(&place.to_string())
+            && let Some((text, _)) = &mut one.shown
+        {
+            text.clear();
+            self.0.shows.notify_one();
+        }
+    }
+
     /// What may not be written to shows nothing either.
-    async fn may_post(&self, place: &Place) -> Result<()> {
+    pub(super) async fn may_post(&self, place: &Place) -> Result<()> {
         let live = self.live(&place.account)?;
         let rules = self.rules().await?;
         let matched = Matched {

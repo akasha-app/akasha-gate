@@ -214,6 +214,8 @@ impl Scene {
         let requests = report["requests"].as_array().unwrap();
         let arrived = report["arrived"].as_array().unwrap();
         assert_eq!(requests.len(), 2 * self.said.len(), "{at}: {report}");
+        let mut notes = self.workspace.messages(DIRECT);
+        notes.retain(|one| one["blocks"][0]["type"] == "header" && heading(one) != "Akasha Gate");
         let mut contents = BTreeSet::new();
         for (channel, begins) in [(DIRECT, "answer to"), ("C1", "news of")] {
             let texts = self.workspace.texts(channel);
@@ -242,14 +244,29 @@ impl Scene {
             if request["state"] == "unknown" {
                 let notice = format!("whether request {id} was carried out");
                 let texts = self.workspace.texts(DIRECT);
-                assert!(texts.iter().any(|text| text.contains(&notice)), "{at}");
+                let noticed = texts.iter().any(|text| text.contains(&notice));
+                let unconfirmed = notes.iter().any(|note| heading(note) == "Unconfirmed");
+                assert!(noticed || unconfirmed, "{at}");
             }
         }
+        // Gate says that something waits once for each request the person
+        // decided on, however often it was stopped.
+        let asked = requests
+            .iter()
+            .filter(|one| one["decided"]["by"] == "person")
+            .count();
+        assert!(notes.len() <= asked, "{at}: {notes:?}");
         // The text the person did not want is posted nowhere.
         for text in self.workspace.texts("C1") {
             assert_ne!(text, "news of second", "{at}");
         }
     }
+}
+
+fn heading(note: &Value) -> &str {
+    note["blocks"][0]["text"]["text"]
+        .as_str()
+        .unwrap_or_default()
 }
 
 /// How many scenes are played side by side.

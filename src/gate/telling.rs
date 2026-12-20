@@ -4,7 +4,7 @@ use super::{Gate, place_of, plain_task, random};
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::service::{Note, Person};
-use crate::store::Notice;
+use crate::store::{Notice, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -59,6 +59,7 @@ impl Tally {
         Note {
             text,
             link: self.link.clone().filter(|_| self.count > 0),
+            heading: None,
         }
     }
 }
@@ -83,8 +84,11 @@ impl Gate {
             after = notice.n;
             let _ = self.post_notice(person, &notice).await;
         }
-        self.post_tally(&self.live(&account)?.connection, person)
-            .await
+        let tally = self
+            .post_tally(&self.live(&account)?.connection, person)
+            .await;
+        self.post_said().await?;
+        tally
     }
 
     async fn post_notice(&self, person: &dyn Person, notice: &Notice) -> Result<()> {
@@ -212,6 +216,8 @@ impl Gate {
         };
         let text = json!(tally).to_string();
         self.0.store.write(|session| {
+            keep(session, "desk", link)?;
+            keep(session, "language", asked.text("language"))?;
             if session.settled("tally")?.as_ref() == Some(&text) {
                 return Ok(false);
             }
@@ -266,8 +272,18 @@ impl Gate {
     }
 }
 
+/// Keeps the last value Akasha gave, for what Gate says later by itself.
+pub(super) fn keep(session: &Session, name: &str, value: Option<&str>) -> Result<()> {
+    match value {
+        Some(value) if session.settled(name)?.as_deref() != Some(value) => {
+            session.settle(name, value)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// An address that cannot pass for anything else where it is shown.
-fn is_link(text: &str) -> bool {
+pub(super) fn is_link(text: &str) -> bool {
     text.len() <= LONGEST_LINK
         && ["https://", "http://"].iter().any(|scheme| {
             text.strip_prefix(scheme)

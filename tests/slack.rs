@@ -811,21 +811,22 @@ fn at(message: &Value) -> &str {
 #[tokio::test]
 async fn a_post_to_a_channel_happens_once_the_person_agrees() {
     let (workspace, _desk, gate) = office().await;
-    workspace.says(DIRECT, PERSON, "Tell them the paper is here");
+    let thread = workspace.says(DIRECT, PERSON, "Tell them the paper is here");
     let words = arrival(&gate, |one| one["person"] == true).await;
     let run = run_for(&gate, &words).await;
     let request = say_in("a", "#proofs", "The *paper* is here <!here>");
     let waiting = asked(&gate, &run, request).await;
     assert_eq!(waiting["state"], "waiting");
+    note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
     assert_eq!(
         waiting["reach"],
         json!({ "kind": "public channel, open to everyone in the workspace",
                 "people": 3, "outside": 1, "apps": 1 })
     );
     assert!(workspace.texts("C1").is_empty());
-    // Nothing is asked in Slack.
+    // Nothing is asked in Slack: Gate only says that it waits.
     a_while().await;
-    assert_eq!(workspace.texts(DIRECT).len(), 2);
+    assert_eq!(workspace.texts(DIRECT).len(), 3);
 
     // The run is long gone when the person answers.
     let Entrance::Run(id) = &run else {
@@ -1206,4 +1207,438 @@ async fn a_text_slack_delivered_is_found_and_erased() {
         let found = bytes.windows(10).any(|part| part == b"vault code");
         assert!(!found, "{}", path.display());
     }
+}
+
+/// What Gate said itself in a thread: each begins with a heading.
+fn notes_below(workspace: &Workspace, channel: &str, thread: &str) -> Vec<Value> {
+    let mut messages = workspace.messages(channel);
+    messages.retain(|one| one["thread_ts"] == thread && one["blocks"][0]["type"] == "header");
+    messages
+}
+
+fn heading(note: &Value) -> &str {
+    note["blocks"][0]["text"]["text"].as_str().unwrap()
+}
+
+/// Waits until Gate's one message in the thread has this heading.
+async fn note_reads(workspace: &Workspace, channel: &str, thread: &str, wanted: &str) -> Value {
+    eventually(wanted, async || {
+        let notes = notes_below(workspace, channel, thread);
+        assert!(notes.len() < 2, "{notes:?}");
+        notes.into_iter().find(|one| heading(one) == wanted)
+    })
+    .await
+}
+
+/// The person asks in the direct conversation, and a run asks for a post that
+/// waits for them.
+async fn asked_in_direct(workspace: &Workspace, gate: &Gate) -> (String, Entrance, Value) {
+    let thread = workspace.says(DIRECT, PERSON, "Tell them the paper is here");
+    let words = arrival(gate, |one| one["person"] == true).await;
+    confirm(gate, &words).await;
+    let run = run_for(gate, &words).await;
+    let waiting = asked(gate, &run, say_in("a", "#proofs", "The paper is here")).await;
+    assert_eq!(waiting["state"], "waiting");
+    (thread, run, waiting)
+}
+
+#[tokio::test]
+async fn what_waits_is_said_once_where_the_person_asked_and_then_how_it_ended() {
+    let (workspace, _desk, gate) = office().await;
+    let desk = "https://desk.example/waiting";
+    let tally = json!({ "op": "notify", "notice": "waiting", "count": 0, "link": desk });
+    akasha(&gate, tally).await.unwrap();
+    let (thread, _run, waiting) = asked_in_direct(&workspace, &gate).await;
+    let note = note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    let text = note["text"].as_str().unwrap();
+    assert!(text.contains("#proofs"), "{note}");
+    // What it says, whose decision it is and its number stay on the Desk.
+    for never in ["paper", "Gate", "request", &format!(" {}", waiting["id"])] {
+        assert!(!text.contains(never), "{never}: {note}");
+    }
+    let link = json!({ "type": "link", "url": desk });
+    assert!(note["blocks"].to_string().contains(&link.to_string()));
+    a_while().await;
+    assert_eq!(notes_below(&workspace, DIRECT, &thread).len(), 1);
+
+    let text = "The paper came today";
+    akasha(
+        &gate,
+        json!({ "op": "approve", "request": waiting["ref"], "text": text }),
+    )
+    .await
+    .unwrap();
+    until_state(&gate, &waiting["id"], "done").await;
+    let sent = note_reads(&workspace, DIRECT, &thread, "Sent").await;
+    assert_eq!(sent["ts"], note["ts"]);
+    assert!(
+        sent["text"].as_str().unwrap().contains("with your text"),
+        "{sent}"
+    );
+    let outcome = arrival(&gate, |one| one["kind"] == "outcome").await;
+    let post = outcome["reference"]["link"].as_str().unwrap();
+    assert!(sent["blocks"].to_string().contains(post), "{sent}");
+    assert!(!sent["blocks"].to_string().contains(desk), "{sent}");
+    assert_eq!(
+        (&outcome["told"], &outcome["goes_on"]),
+        (&json!(true), &json!(false))
+    );
+}
+
+#[tokio::test]
+async fn in_a_channel_only_that_the_answer_waits_is_said_and_it_never_arrives() {
+    let (workspace, _desk, gate) = office().await;
+    let language = json!({ "op": "notify", "notice": "waiting", "count": 0, "language": "ja-JP" });
+    akasha(&gate, language).await.unwrap();
+    let thread = workspace.says("C1", PERSON, "<@UBOT> tell everyone the paper is here");
+    let words = arrival(&gate, |one| one["person"] == true).await;
+    confirm(&gate, &words).await;
+    let run = run_for(&gate, &words).await;
+    let waiting = asked(&gate, &run, say("a", "The paper is here")).await;
+    assert_eq!(waiting["state"], "waiting");
+    let note = note_reads(&workspace, "C1", &thread, "確認待ち").await;
+    let shown = note["blocks"].to_string();
+    // Everybody in the channel reads it.
+    for never in ["#proofs", "paper", "desk", "\"link\""] {
+        assert!(!shown.contains(never), "{never}: {note}");
+    }
+    person(&gate, json!({ "op": "refuse", "request": waiting["id"] }))
+        .await
+        .unwrap();
+    let ended = note_reads(&workspace, "C1", &thread, "送信せず").await;
+    assert_eq!(ended["ts"], note["ts"]);
+    a_while().await;
+    let arrived = arrivals(&gate).await;
+    assert!(
+        arrived.iter().all(|one| one["kind"] == "outcome"),
+        "{arrived:?}"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_said_where_the_person_did_not_speak_to_the_assistant() {
+    let (workspace, _desk, gate) = office().await;
+    let task = run_for_task(&gate, "12").await;
+    asked(&gate, &task, say_in("a", "#proofs", "The paper is here")).await;
+    workspace.says("C1", "UMIKA", "<@UBOT> Is the paper here?");
+    let asked_there = arrival(&gate, |one| one["mentions"] == true).await;
+    let run = run_for(&gate, &asked_there).await;
+    let waiting = asked(&gate, &run, say("a", "It came today")).await;
+    assert_eq!(waiting["state"], "waiting");
+    a_while().await;
+    a_while().await;
+    let headings: Vec<String> = [DIRECT, "C1"]
+        .iter()
+        .flat_map(|channel| workspace.messages(channel))
+        .filter(|one| one["blocks"][0]["type"] == "header")
+        .map(|one| heading(&one).to_owned())
+        .collect();
+    // The greeting alone.
+    assert_eq!(headings, ["Akasha Gate"]);
+}
+
+#[tokio::test]
+async fn a_message_whose_posting_went_unanswered_is_found_and_not_posted_twice() {
+    let (workspace, _desk, gate) = office().await;
+    workspace.fault("chat.postMessage", Fault::LostAfter);
+    let (thread, run, waiting) = asked_in_direct(&workspace, &gate).await;
+    let note = note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    a_while().await;
+    assert_eq!(notes_below(&workspace, DIRECT, &thread).len(), 1);
+    let withdraw = json!({ "op": "withdraw", "request": waiting["id"] });
+    gate.call(&run, &withdraw).await.unwrap();
+    let ended = note_reads(&workspace, DIRECT, &thread, "No longer needed").await;
+    assert_eq!(ended["ts"], note["ts"]);
+}
+
+#[tokio::test]
+async fn a_message_somebody_removed_is_not_posted_again() {
+    let (workspace, _desk, gate) = office().await;
+    let (thread, _run, waiting) = asked_in_direct(&workspace, &gate).await;
+    let note = note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    workspace.delete(DIRECT, at(&note));
+    let tried = async || {
+        let before = workspace.room.lock().unwrap().calls.len();
+        eventually("the change is tried", async || {
+            let calls = workspace.room.lock().unwrap().calls.clone();
+            let changes = calls[before..].iter().any(|call| call == "chat.update");
+            changes.then_some(())
+        })
+        .await;
+        a_while().await;
+        assert!(notes_below(&workspace, DIRECT, &thread).is_empty());
+    };
+    // While it still waits, and once it has ended.
+    let language = json!({ "op": "notify", "notice": "waiting", "count": 1, "language": "ja" });
+    akasha(&gate, language).await.unwrap();
+    tried().await;
+    // It was posted, so the outcome is told, though the change failed.
+    assert_eq!(refused_and_told(&gate, &waiting).await, true);
+    assert!(notes_below(&workspace, DIRECT, &thread).is_empty());
+}
+
+#[tokio::test]
+async fn what_may_or_may_not_have_been_sent_is_said_in_the_message_and_nowhere_else() {
+    let (workspace, _desk, gate) = office().await;
+    let (thread, _run, waiting) = asked_in_direct(&workspace, &gate).await;
+    note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    workspace.fault("chat.postMessage", Fault::LostBefore);
+    approve(&gate, &waiting).await;
+    eventually("it is not found", async || {
+        let shown = until_state(&gate, &waiting["id"], "unknown").await;
+        (shown["request"]["why"] == "not_found").then_some(())
+    })
+    .await;
+    note_reads(&workspace, DIRECT, &thread, "Unconfirmed").await;
+    let outcome = arrival(&gate, |one| one["kind"] == "outcome").await;
+    assert_eq!(
+        (&outcome["state"], &outcome["told"]),
+        (&json!("unknown"), &json!(true))
+    );
+    a_while().await;
+    let texts = workspace.texts(DIRECT);
+    assert!(
+        !texts.iter().any(|one| one.contains("could not find out")),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn what_the_assistant_does_is_shown_again_after_gate_said_what_waits() {
+    let (workspace, _desk, gate) = office().await;
+    let thread = workspace.says(DIRECT, PERSON, "Tell them the paper is here");
+    let words = arrival(&gate, |one| one["person"] == true).await;
+    confirm(&gate, &words).await;
+    let run = run_for(&gate, &words).await;
+    let thinking = json!({ "op": "notify", "notice": "thinking",
+                           "conversation": words["conversation"] });
+    akasha(&gate, thinking).await.unwrap();
+    eventually("it is shown", async || {
+        workspace.status(DIRECT, &thread).map(|_| ())
+    })
+    .await;
+    asked(&gate, &run, say_in("a", "#proofs", "The paper is here")).await;
+    // Slack took it away as the message was posted.
+    note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    eventually("it is shown again", async || {
+        workspace.status(DIRECT, &thread).map(|_| ())
+    })
+    .await;
+}
+
+/// A run asks in a thread of a channel where the person named the assistant.
+async fn asked_in_channel(workspace: &Workspace, gate: &Gate) -> (String, Value) {
+    let thread = workspace.says("C1", PERSON, "<@UBOT> tell everyone the paper is here");
+    let words = arrival(gate, |one| one["person"] == true).await;
+    confirm(gate, &words).await;
+    let run = run_for(gate, &words).await;
+    let waiting = asked(gate, &run, say("a", "The paper is here")).await;
+    assert_eq!(waiting["state"], "waiting");
+    (thread, waiting)
+}
+
+/// The person refuses, and the outcome says whether Gate's message tells it.
+async fn refused_and_told(gate: &Gate, waiting: &Value) -> Value {
+    person(gate, json!({ "op": "refuse", "request": waiting["id"] }))
+        .await
+        .unwrap();
+    let outcome = arrival(gate, |one| one["kind"] == "outcome").await;
+    a_while().await;
+    outcome["told"].clone()
+}
+
+fn changes(workspace: &Workspace) -> usize {
+    let room = workspace.room.lock().unwrap();
+    room.calls
+        .iter()
+        .filter(|call| *call == "chat.update")
+        .count()
+}
+
+#[tokio::test]
+async fn a_rule_written_after_the_message_keeps_gate_from_changing_it() {
+    let (workspace, _desk, gate) = office().await;
+    let (thread, waiting) = asked_in_channel(&workspace, &gate).await;
+    note_reads(&workspace, "C1", &thread, "Waiting for you").await;
+    let never = json!({ "op": "never", "account": "studio", "action": "message.post",
+                        "to": ["#proofs"] });
+    person(&gate, never).await.unwrap();
+    a_while().await;
+    // It stands there, though Gate may not change it any more.
+    assert_eq!(refused_and_told(&gate, &waiting).await, true);
+    assert_eq!(changes(&workspace), 0);
+    note_reads(&workspace, "C1", &thread, "Waiting for you").await;
+}
+
+#[tokio::test]
+async fn an_outcome_before_the_message_is_confirmed_is_not_told_and_the_message_changes_later() {
+    let (workspace, _desk, gate) = office().await;
+    workspace.fault("chat.postMessage", Fault::LostAfter);
+    for _ in 0..1000 {
+        workspace.fault("conversations.replies", Fault::Status(503));
+    }
+    let (thread, _run, waiting) = asked_in_direct(&workspace, &gate).await;
+    let note = note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    assert_eq!(refused_and_told(&gate, &waiting).await, false);
+    workspace.room.lock().unwrap().faults.clear();
+    let ended = note_reads(&workspace, DIRECT, &thread, "Not sent").await;
+    assert_eq!(ended["ts"], note["ts"]);
+}
+
+#[tokio::test]
+async fn a_message_whose_posting_cannot_be_confirmed_is_given_up() {
+    let (workspace, _desk, gate) = office().await;
+    workspace.fault("chat.postMessage", Fault::LostAfter);
+    workspace.fault("conversations.replies", Fault::Error("too_long_a_list"));
+    let (thread, _run, waiting) = asked_in_direct(&workspace, &gate).await;
+    note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    a_while().await;
+    assert_eq!(notes_below(&workspace, DIRECT, &thread).len(), 1);
+    assert_eq!(refused_and_told(&gate, &waiting).await, false);
+    assert_eq!(changes(&workspace), 0);
+    assert_eq!(notes_below(&workspace, DIRECT, &thread).len(), 1);
+}
+
+#[tokio::test]
+async fn a_message_removed_before_its_lost_answer_was_looked_for_is_not_posted_again() {
+    let (workspace, _desk, gate) = office().await;
+    workspace.fault("chat.postMessage", Fault::LostAfter);
+    for _ in 0..1000 {
+        workspace.fault("conversations.replies", Fault::Status(503));
+    }
+    let (thread, _run, waiting) = asked_in_direct(&workspace, &gate).await;
+    let note = note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    workspace.delete(DIRECT, at(&note));
+    workspace.room.lock().unwrap().faults.clear();
+    a_while().await;
+    assert!(notes_below(&workspace, DIRECT, &thread).is_empty());
+    assert_eq!(refused_and_told(&gate, &waiting).await, false);
+    assert!(notes_below(&workspace, DIRECT, &thread).is_empty());
+}
+
+#[tokio::test]
+async fn a_message_is_not_posted_again_after_its_account_waited_for_its_keys() {
+    let workspace = Workspace::open().await;
+    let board = support::board::Board::new();
+    board.0.lock().unwrap().talks = true;
+    let desk = Desk::new(vec![workspace.connector(), std::sync::Arc::new(board)]);
+    let gate = desk.gate().await;
+    connect_slack(&gate).await;
+    eventually("Gate listens", async || {
+        workspace.is_listened_to().then_some(())
+    })
+    .await;
+    let (thread, _run, waiting) = asked_in_direct(&workspace, &gate).await;
+    note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    gate.stop().await;
+    drop(gate);
+    // The keys stayed on another computer; another account talks meanwhile.
+    std::fs::remove_dir_all(desk.dir.path().join("local")).unwrap();
+    let gate = desk.gate().await;
+    person(
+        &gate,
+        json!({ "op": "connect", "account": "corner", "kind": "board",
+                "person": "rin", "keys": { "pin": "rin-4711" } }),
+    )
+    .await
+    .unwrap();
+    a_while().await;
+    person(
+        &gate,
+        json!({ "op": "rekey", "account": "studio", "keys": { "bot": BOT, "app": APP } }),
+    )
+    .await
+    .unwrap();
+    eventually("Gate listens again", async || {
+        workspace.is_listened_to().then_some(())
+    })
+    .await;
+    a_while().await;
+    until_state(&gate, &waiting["id"], "waiting").await;
+    assert_eq!(notes_below(&workspace, DIRECT, &thread).len(), 1);
+}
+
+#[tokio::test]
+async fn what_the_assistant_does_is_shown_again_after_a_message_found_by_its_mark() {
+    let (workspace, _desk, gate) = office().await;
+    let thread = workspace.says(DIRECT, PERSON, "Tell them the paper is here");
+    let words = arrival(&gate, |one| one["person"] == true).await;
+    confirm(&gate, &words).await;
+    let run = run_for(&gate, &words).await;
+    let thinking = json!({ "op": "notify", "notice": "thinking",
+                           "conversation": words["conversation"] });
+    akasha(&gate, thinking).await.unwrap();
+    eventually("it is shown", async || {
+        workspace.status(DIRECT, &thread).map(|_| ())
+    })
+    .await;
+    workspace.fault("chat.postMessage", Fault::LostAfter);
+    asked(&gate, &run, say_in("a", "#proofs", "The paper is here")).await;
+    note_reads(&workspace, DIRECT, &thread, "Waiting for you").await;
+    eventually("it is shown again", async || {
+        workspace.status(DIRECT, &thread).map(|_| ())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_persons_text_is_named_when_it_was_sent_after_being_asked_again() {
+    let (workspace, _desk, gate) = office().await;
+    let thread = workspace.says(DIRECT, PERSON, "Say hello to payroll");
+    let words = arrival(&gate, |one| one["person"] == true).await;
+    confirm(&gate, &words).await;
+    let run = run_for(&gate, &words).await;
+    let waiting = asked(&gate, &run, say_in("a", "#payroll", "hello")).await;
+    assert_eq!(waiting["state"], "waiting");
+    // More people would read it by the time it goes, so the person is asked
+    // again, and agrees without writing anew.
+    (workspace
+        .room
+        .lock()
+        .unwrap()
+        .members
+        .get_mut("C2")
+        .unwrap())
+    .push("UGUEST".into());
+    akasha(
+        &gate,
+        json!({ "op": "approve", "request": waiting["ref"], "text": "hello, everyone" }),
+    )
+    .await
+    .unwrap();
+    let again = eventually("it is asked again", async || {
+        let shown = until_state(&gate, &waiting["id"], "waiting").await;
+        (shown["request"]["why"] == "reach_grew").then_some(shown)
+    })
+    .await;
+    approve(&gate, &again["request"]).await;
+    until_state(&gate, &waiting["id"], "done").await;
+    let outcome = arrival(&gate, |one| one["kind"] == "outcome").await;
+    assert_eq!(outcome["changed"], true);
+    let sent = note_reads(&workspace, DIRECT, &thread, "Sent").await;
+    assert!(
+        sent["text"].as_str().unwrap().contains("with your text"),
+        "{sent}"
+    );
+}
+
+#[tokio::test]
+async fn gates_own_message_is_never_taken_for_what_it_tells_of() {
+    let (workspace, _desk, gate) = office().await;
+    workspace.room.lock().unwrap().no_metadata = true;
+    let thread = workspace.says("C1", PERSON, "<@UBOT> say what you say while it waits");
+    let words = arrival(&gate, |one| one["person"] == true).await;
+    confirm(&gate, &words).await;
+    let run = run_for(&gate, &words).await;
+    let same = "This answer waits for confirmation.";
+    let waiting = asked(&gate, &run, say("a", same)).await;
+    note_reads(&workspace, "C1", &thread, "Waiting for you").await;
+    workspace.fault("chat.postMessage", Fault::LostBefore);
+    approve(&gate, &waiting).await;
+    let shown = eventually("it is looked for", async || {
+        let shown = until_state(&gate, &waiting["id"], "unknown").await;
+        (shown["request"]["why"] == "not_found").then_some(shown)
+    })
+    .await;
+    assert_eq!(shown["request"]["reference"], Value::Null);
 }

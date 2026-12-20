@@ -941,9 +941,11 @@ impl Service for Workspace {
     ) -> Task<'a, Result<Option<Reference>>> {
         Box::pin(async move {
             let messages = self.recent(&target.id, payload["thread"].as_str()).await?;
+            // What Gate says itself is never what a request sent, even where it
+            // reads the same and carries no mark.
             let own: Vec<&Value> = messages
                 .iter()
-                .filter(|message| self.is_own(message))
+                .filter(|message| self.is_own(message) && !show::is_note(message))
                 .collect();
             let found = own
                 .iter()
@@ -1010,8 +1012,9 @@ impl Person for Workspace {
         &self.profile.channel
     }
 
-    fn tell<'a>(
+    fn tell_in<'a>(
         &'a self,
+        channel: &'a str,
         note: &'a Note,
         thread: Option<&'a str>,
         mark: &'a str,
@@ -1019,17 +1022,23 @@ impl Person for Workspace {
         Box::pin(async move {
             let (text, blocks) = show::note(note, mark);
             Ok(self
-                .post(&self.profile.channel, thread, &text, Some(&blocks), mark)
+                .post(channel, thread, &text, Some(&blocks), mark)
                 .await?)
         })
     }
 
-    fn restate<'a>(&'a self, at: &'a str, note: &'a Note, mark: &'a str) -> Task<'a, Result<()>> {
+    fn restate_in<'a>(
+        &'a self,
+        channel: &'a str,
+        at: &'a str,
+        note: &'a Note,
+        mark: &'a str,
+    ) -> Task<'a, Result<()>> {
         Box::pin(async move {
             let (text, blocks) = show::note(note, mark);
             let blocks = blocks.to_string();
             let form = [
-                ("channel", self.profile.channel.as_str()),
+                ("channel", channel),
                 ("ts", at),
                 ("text", &text),
                 ("blocks", &blocks),
@@ -1047,13 +1056,14 @@ impl Person for Workspace {
         })
     }
 
-    fn told<'a>(
+    fn told_in<'a>(
         &'a self,
+        channel: &'a str,
         thread: Option<&'a str>,
         mark: &'a str,
     ) -> Task<'a, Result<Option<String>>> {
         Box::pin(async move {
-            let messages = self.recent(&self.profile.channel, thread).await?;
+            let messages = self.recent(channel, thread).await?;
             Ok(messages
                 .iter()
                 .find(|message| {

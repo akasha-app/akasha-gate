@@ -8,6 +8,7 @@ mod erasing;
 mod limits;
 mod showing;
 mod telling;
+mod waiting;
 
 use crate::entrance::{Doors, Entrance, Role};
 use crate::error::{GateError, Result};
