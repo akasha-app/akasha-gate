@@ -174,8 +174,9 @@ the vault is lost, and you connect again with new tokens.
 In one real workspace Gate connected, took in a message the person typed,
 answered in its thread, and posted once to a private channel after the person had
 agreed. Everything else was tried only against the stand-in, such as words in a
-channel that name the app, the message that says how much waits, and the status
-that shows what the assistant does. Two things in particular rest on Slack's documentation, which is
+channel that name the app and the message that says how much waits. The status
+that shows what the assistant does was seen in the direct message, and not yet
+tried in a channel. Two things in particular rest on Slack's documentation, which is
 silent or contradicts itself:
 
 - **How a message looks that a program posted in your name.** Until that is
@@ -186,9 +187,9 @@ silent or contradicts itself:
   to find out whether a message arrived when the connection broke. Without
   it, Gate compares the text instead.
 
-Slack does not say either whether an app may show its status without being an
-"agent" in its settings. Where it may not, you see no status and everything else
-works the same.
+Slack does not say either whether an app may show its status in a channel
+without being an "agent" in its settings. Where it may not, you see no status
+and everything else works the same.
 
 One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
