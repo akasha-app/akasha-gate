@@ -20,8 +20,9 @@ fn line(text: &str) -> Value {
 pub(super) fn note(note: &Note, mark: &str) -> (String, Value) {
     let shown: Vec<char> = visible(&note.text).chars().collect();
     // A heading is what no message of the secretary can have.
+    let heading = note.heading.unwrap_or("Akasha Gate");
     let mut blocks = vec![json!({
-        "type": "header", "block_id": mark, "text": plain("Akasha Gate"),
+        "type": "header", "block_id": mark, "text": plain(heading),
     })];
     let parts: Vec<String> = shown
         .chunks(LONGEST_PART)
@@ -44,6 +45,11 @@ pub(super) fn note(note: &Note, mark: &str) -> (String, Value) {
     }
     let first = parts.first().map(String::as_str).unwrap_or_default();
     (escape(first), blocks.into())
+}
+
+/// Whether a message of the app's is one Gate said itself.
+pub(super) fn is_note(message: &Value) -> bool {
+    message["blocks"][0]["type"] == "header"
 }
 
 /// What stands for the blocks in a notification, where Slack would follow
@@ -88,6 +94,19 @@ mod tests {
                 .to_string()
                 .contains("It goes on")
         );
+    }
+
+    #[test]
+    fn a_word_for_how_a_request_stands_takes_the_place_of_the_name() {
+        let said = Note {
+            heading: Some("Sent"),
+            .."A message to #proofs was sent.".into()
+        };
+        let (_, blocks) = note(&said, "m");
+        assert_eq!(blocks[0]["text"]["text"], "Sent");
+        assert!(!blocks.to_string().contains("Akasha Gate"));
+        assert!(is_note(&json!({ "blocks": blocks })));
+        assert!(!is_note(&json!({ "text": "It came today." })));
     }
 
     #[test]

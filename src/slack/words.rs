@@ -50,8 +50,9 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
     let time = message["ts"].as_str()?;
     let user = message["user"].as_str();
     let own = user == Some(&profile.bot_user) || message["bot_id"] == profile.bot.as_str();
-    if own && direct {
-        // Gate's record has these already.
+    if own && (direct || show::is_note(message)) {
+        // Gate's record has these already, and what Gate says itself is no
+        // news to anybody.
         return None;
     }
     let name = format!("{channel}:{time}");
@@ -282,6 +283,34 @@ mod tests {
             (edit.whose, &edit.body["by"]),
             (Whose::Other, &json!("other"))
         );
+    }
+
+    #[test]
+    fn what_gate_says_itself_in_a_channel_is_no_arrival() {
+        let note = json!({ "type": "message", "channel": "C1", "user": "UBOT", "bot_id": "B1",
+                           "ts": "1797671857.000100", "thread_ts": "1797671800.000100",
+                           "text": "The answer was sent.",
+                           "blocks": [{ "type": "header", "block_id": "m",
+                                        "text": { "type": "plain_text", "text": "Sent" } }] });
+        assert!(arrival("studio", &profile(), &note).is_none());
+        let mut inner = note.clone();
+        inner.as_object_mut().unwrap().remove("channel");
+        for changed in [
+            json!({ "type": "message", "subtype": "message_changed", "channel": "C1",
+                    "message": inner, "ts": "1797671900.000100" }),
+            json!({ "type": "message", "subtype": "message_deleted", "channel": "C1",
+                    "previous_message": inner, "ts": "1797671900.000100" }),
+        ] {
+            assert!(
+                arrival("studio", &profile(), &changed).is_none(),
+                "{changed}"
+            );
+        }
+        // What the secretary posted through Gate arrives, as the app's.
+        let mut answer = note;
+        answer.as_object_mut().unwrap().remove("blocks");
+        let arrived = arrival("studio", &profile(), &answer).unwrap();
+        assert_eq!(arrived.body["own"], "C1/1797671857.000100");
     }
 
     #[test]

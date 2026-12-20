@@ -163,6 +163,9 @@ pub struct Request {
     pub lifted: bool,
     /// The same action, asked before, that may have arrived after all.
     pub earlier: Option<i64>,
+    /// The run said that its work goes on with what becomes of it.
+    #[serde(default)]
+    pub goes_on: bool,
 }
 
 /// What a request carries, kept apart because it is removed sooner.

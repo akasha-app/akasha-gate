@@ -2,8 +2,8 @@
 //! person opens.
 
 use akasha_gate::service::{
-    Caller, Connector, Facts, Keys, Plan, Reach, Reference, Reworded, Sent, Service, SignedIn,
-    Target, Task,
+    Caller, Connector, Facts, Keys, Note, Person, Plan, Reach, Reference, Reworded, Sent, Service,
+    SignedIn, Target, Task,
 };
 use akasha_gate::{GateError, Result};
 use serde_json::{Value, json};
@@ -32,6 +32,10 @@ pub struct State {
     pub names: Vec<(String, String)>,
     /// Happens while the next action is being planned or worded anew.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    /// Whether the board has a corner where Gate talks with the person.
+    pub talks: bool,
+    /// What Gate said there.
+    pub said: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -107,6 +111,10 @@ impl Connector for Board {
 impl Service for Board {
     fn actions(&self) -> &'static [(&'static str, bool)] {
         &[("note.pin", false), ("messages.list", true)]
+    }
+
+    fn person(&self) -> Option<&dyn Person> {
+        self.0.lock().unwrap().talks.then_some(self as &dyn Person)
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {
@@ -242,5 +250,48 @@ impl Service for Board {
                     link: None,
                 }))
         })
+    }
+}
+
+impl Person for Board {
+    fn channel(&self) -> &str {
+        "corner"
+    }
+
+    fn tell_in<'a>(
+        &'a self,
+        _channel: &'a str,
+        note: &'a Note,
+        _thread: Option<&'a str>,
+        _mark: &'a str,
+    ) -> Task<'a, Result<String>> {
+        Box::pin(async move {
+            let mut state = self.0.lock().unwrap();
+            state.said.push(note.text.clone());
+            Ok(state.said.len().to_string())
+        })
+    }
+
+    fn restate_in<'a>(
+        &'a self,
+        _channel: &'a str,
+        _at: &'a str,
+        _note: &'a Note,
+        _mark: &'a str,
+    ) -> Task<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn take_back<'a>(&'a self, _at: &'a str) -> Task<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn told_in<'a>(
+        &'a self,
+        _channel: &'a str,
+        _thread: Option<&'a str>,
+        _mark: &'a str,
+    ) -> Task<'a, Result<Option<String>>> {
+        Box::pin(async { Ok(None) })
     }
 }

@@ -19,7 +19,8 @@ Lines quoted in a message, messages forwarded with it, previews and files are
 
 Akasha fetches what arrived, in one queue: what the person wrote, messages in
 the channels the app was invited to, and how requests ended that no run waited
-for any more or whose outcome was unknown.
+for any more or whose outcome was unknown. What Gate says itself does not
+arrive.
 
 An arrival is offered until it is confirmed, oldest first, also after Gate
 was stopped. The same message arrives once, however often Slack reports it. An
@@ -70,7 +71,13 @@ A `gap` has `from`, `to` and `why`: `away` when Gate did not listen,
 `dropped` when too much waited. An `outcome` has `request`, `subject`,
 `account`, `action`, `target`, `state`, `why`, `decided` and `reference`, as
 in [the command](command.md), and `changed`, true when the person agreed with a
-text of their own. Then it also has `text_before` and `text_sent`.
+text of their own. Then it also has `text_before` and `text_sent`. It has
+`goes_on` as the run gave it with `act`, and `told`, true when Gate knows that
+a message of its own about the request stands in the conversation, posted or
+found again, which it changes to say how the request ended. A post Gate could
+not confirm yet counts as none. The change can still fail, such as for a message
+somebody removed. A request that ended before Gate posted its message gets
+none, and `told` is false.
 
 An arrival whose text was erased has `erased`, true, and an empty text.
 
@@ -102,6 +109,22 @@ as a heading, since Slack shows them as coming from the same app as the
 assistant's. Akasha can have it say one of a few fixed things: that work is
 delayed, was stopped, is stuck or is paused, and how much waits for the person,
 with a link to where they decide.
+
+When a run for a conversation asks for something that waits for the person,
+and the person spoke to the assistant in that conversation, Gate says so there
+itself in the thread, at most once. In the direct conversation it names the
+kind of action and where it goes, never its text, and links to where the
+person decides. In a channel it says only that the answer waits for confirmation.
+When the request has ended, Gate changes that message in its place to say how:
+sent, with a link to it in the direct conversation; sent with the person's
+text; not sent; not decided in time; no longer needed; could not be sent; or
+not known to have been sent. A message somebody removed, one whose posting
+could not be confirmed and one where a rule now forbids posting is given up:
+Gate neither changes it nor posts another.
+It speaks the language Akasha last named, Japanese or English. In place of
+Gate's name its heading is a word for how the request stands. Only these fixed
+wordings, with the kind of action, a name and a link, can stand under such a
+heading.
 
 How much waits stands in one message. It changes in its place while something
 waits, and says so when nothing waits any more. When something waits again

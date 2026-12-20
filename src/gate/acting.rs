@@ -2,6 +2,7 @@
 
 use super::accounts::Live;
 use super::limits::{Matched, hash};
+use super::waiting::is_told;
 use super::{Gate, is_settled, place_of, random, request_words, run_words};
 use crate::entrance::Entrance;
 use crate::error::{GateError, Result};
@@ -66,6 +67,8 @@ impl Gate {
         if news {
             self.queue_outcome(session, request, now)?;
         }
+        // What Gate said about it in the conversation may have to change.
+        self.0.posts.notify_one();
         Ok(())
     }
 
@@ -98,6 +101,8 @@ impl Gate {
             "decided": request.decided,
             "reference": request.outcome,
             "changed": false,
+            "goes_on": request.goes_on,
+            "told": is_told(session, request.id)?,
         });
         if let Some(content) = session.content(request.id)?
             && let Some(before) = content.before
@@ -257,7 +262,13 @@ impl Gate {
         }
         let input = asked.object("input");
         let until = asked.text("until");
-        let as_asked = hash(&json!([account, action, input, until]).to_string());
+        let goes_on = asked.flag("goes_on");
+        // Without it a request is named as before it could be given, so that
+        // a key used then still names the same request.
+        let as_asked = match goes_on {
+            true => hash(&json!([account, action, input, until, true]).to_string()),
+            false => hash(&json!([account, action, input, until]).to_string()),
+        };
         if let Some(answer) = self
             .0
             .store
@@ -329,6 +340,7 @@ impl Gate {
             looked: false,
             lifted: false,
             earlier: None,
+            goes_on,
         };
         let content = Content {
             shows: plan.shows,
@@ -344,7 +356,24 @@ impl Gate {
                 return Ok((request, true));
             }
             self.forget_forbidden(session, &rules, now)?;
-            let before = session.same_request(&run.subject, &request.digest)?;
+            let mut before = session.same_request(&run.subject, &request.digest)?;
+            // Whoever asks for it again may go on with it; nobody takes that
+            // back by asking without.
+            if let Some(before) = &mut before
+                && goes_on
+                && !before.goes_on
+                && matches!(
+                    before.state,
+                    State::Judging
+                        | State::Waiting
+                        | State::Approved
+                        | State::Sending
+                        | State::Unknown
+                )
+            {
+                before.goes_on = true;
+                session.save_request(before)?;
+            }
             if let Some(before) = &before
                 && matches!(
                     before.state,
@@ -701,12 +730,16 @@ impl Gate {
                 request.outcome = Some(reference);
                 return self.change(session, &mut request, State::Done, Some("found"), now);
             }
-            let text = format!(
-                "I could not find out whether request {} was carried out ({} to {}). \
-                 Please look there. I will not repeat it.",
-                request.id, request.summary, request.target.name
-            );
-            session.notify(None, &text, thread.as_deref(), &random())?;
+            // Where Gate said in the conversation that it waited, that message
+            // says it now.
+            if !is_told(session, request.id)? {
+                let text = format!(
+                    "I could not find out whether request {} was carried out ({} to {}). \
+                     Please look there. I will not repeat it.",
+                    request.id, request.summary, request.target.name
+                );
+                session.notify(None, &text, thread.as_deref(), &random())?;
+            }
             self.change(
                 session,
                 &mut request,

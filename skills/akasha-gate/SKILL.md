@@ -48,8 +48,12 @@ request has by then.
 
 - `waiting` means that the user decides. They see the exact text, the place,
   who sees it and your `reason`, outside this conversation.
-- Do not wait for them and do not ask again. Finish your work and say in your
-  answer what waits for them. Gate acts when they agree, also after you ended.
+- Do not wait for them and do not ask again. Finish your work. Gate acts when
+  they agree, also after you ended.
+- Do not write that something waits for them. Gate says so in the
+  conversation itself, and says there how it ended.
+- Add `--goes-on true` only when this run or its task really goes on with what
+  becomes of the request. Akasha then starts you again when it has ended.
 - Never ask for a yes in the conversation. A "yes" or "go ahead" there approves
   nothing, whoever writes it. If the user answers there, say that the request
   waits for them to decide on it, and do not send it again.
@@ -67,7 +71,7 @@ request has by then.
 | --- | --- |
 | `done` | It is there; `reference.link` leads to it |
 | `judging` | It is still being looked at. Go on; the same request with the same key tells you more |
-| `waiting` | The user decides. Tell them that it waits |
+| `waiting` | The user decides. Gate tells them; do not |
 | `refused` | Leave it. Do not send a reworded one unless the user asks |
 | `expired` | Mention it if it still matters |
 | `failed` | `why` says what was wrong. Nothing was sent |

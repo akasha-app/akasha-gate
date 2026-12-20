@@ -286,6 +286,45 @@ async fn an_unknown_action_is_looked_for_and_never_repeated() {
 }
 
 #[tokio::test]
+async fn that_the_work_goes_on_belongs_to_the_request_and_comes_with_its_outcome() {
+    let (_board, _desk, gate) = studio().await;
+    let run = run_for_task(&gate, "12").await;
+    let mut going = pin("a", "#proofs", "asked");
+    going["goes_on"] = true.into();
+    let request = asked(&gate, &run, going.clone()).await;
+    assert_eq!(act(&gate, &run, going).await["id"], request["id"]);
+    // Without it, it is another request under the same key.
+    let plain = pin("a", "#proofs", "asked");
+    assert_eq!(code(gate.call(&run, &plain).await), "key_reused");
+    let mut wrong = pin("b", "#proofs", "asked");
+    wrong["goes_on"] = "yes".into();
+    assert_eq!(code(gate.call(&run, &wrong).await), "malformed_request");
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    let outcome = arrival(&gate, |one| one["kind"] == "outcome").await;
+    assert_eq!(outcome["goes_on"], true);
+}
+
+#[tokio::test]
+async fn the_same_request_under_another_key_keeps_that_the_work_goes_on() {
+    let (_board, _desk, gate) = studio().await;
+    let run = run_for_task(&gate, "12").await;
+    let request = asked(&gate, &run, pin("a", "#proofs", "asked")).await;
+    let mut going = pin("b", "#proofs", "asked");
+    going["goes_on"] = true.into();
+    assert_eq!(act(&gate, &run, going).await["id"], request["id"]);
+    // Asked again without it, it stays.
+    assert_eq!(
+        act(&gate, &run, pin("c", "#proofs", "asked")).await["id"],
+        request["id"]
+    );
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    let outcome = arrival(&gate, |one| one["kind"] == "outcome").await;
+    assert_eq!(outcome["goes_on"], true);
+}
+
+#[tokio::test]
 async fn akasha_hears_how_a_request_ended_that_had_to_wait() {
     let (_board, _desk, gate) = studio().await;
     let run = run_for_task(&gate, "12").await;
@@ -299,6 +338,11 @@ async fn akasha_hears_how_a_request_ended_that_had_to_wait() {
     assert_eq!(outcomes[0]["request"], request["id"]);
     assert_eq!(outcomes[0]["subject"], "task:12");
     assert_eq!(outcomes[0]["state"], "done");
+    // Nobody said the work goes on, and nothing in a conversation says it.
+    assert_eq!(
+        (&outcomes[0]["goes_on"], &outcomes[0]["told"]),
+        (&json!(false), &json!(false))
+    );
 
     let id = &outcomes[0]["id"];
     akasha(&gate, json!({ "op": "confirm", "ids": [id] }))

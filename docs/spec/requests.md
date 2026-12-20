@@ -84,7 +84,8 @@ refused without asking them again, until they lift that refusal.
 | `unknown` | It may or may not have been done |
 
 When a request ends after the run stopped waiting for it, an `outcome`
-[arrives](conversation.md).
+[arrives](conversation.md). Where Gate said in the conversation that it waits,
+it changes that message to say how it ended.
 
 Gate never does the same request twice. When a connection breaks or Gate
 stops while something is under way, Gate looks for it at the service. If it
