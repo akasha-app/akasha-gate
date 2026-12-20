@@ -33,7 +33,10 @@ could not find out is null.
 With it come the `words` the request rests on: what the person said to the
 assistant in the conversation the run is for, with the time, as Gate received
 it and as it reads now. A long conversation comes with its latest words. A
-run for a task has the words that were passed on to the task. A run can pass
+run for a task has the words that were passed on to the task. Words said in the
+very thread the request replies in are marked, as Gate knows it from the
+service and not from the run, so that an answer where the person asked can be
+told from one sent elsewhere. Words passed on to a task never are. A run can pass
 its words on, and only its own; what others wrote is never among them. The run
 does not get to see them this way, nor why the model said what it said.
 

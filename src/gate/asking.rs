@@ -49,7 +49,7 @@ impl Gate {
                         let mut shown = describe_whole(&request);
                         let content = session.content(request.id)?;
                         shown["shows"] = json!(content.map(|content| content.shows));
-                        shown["words"] = words_for(session, request.id, rules.is_some())?.into();
+                        shown["words"] = words_for(session, &request, rules.is_some())?.into();
                         if let Some(list) = pending[list].as_array_mut() {
                             list.push(shown);
                         }

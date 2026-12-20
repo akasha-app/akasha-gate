@@ -210,6 +210,8 @@ impl Reach {
 pub struct Plan {
     pub action: String,
     pub target: Target,
+    /// The thread of the target it replies in.
+    pub thread: Option<String>,
     pub reach: Option<Reach>,
     pub facts: Facts,
     /// What is done, such as “Post a message”.

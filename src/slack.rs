@@ -430,6 +430,7 @@ impl Workspace {
             payload: json!({ "channel": target.id, "thread": thread, "text": text }),
             editable: true,
             target,
+            thread,
         })
     }
 
@@ -506,6 +507,7 @@ impl Workspace {
         Ok(Plan {
             action: action.into(),
             target,
+            thread: None,
             reach: None,
             facts: Facts {
                 only_reads: true,

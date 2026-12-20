@@ -130,6 +130,7 @@ impl Service for Board {
             let drawer = target.id == "D1";
             Ok(Plan {
                 action: action.into(),
+                thread: None,
                 reach: self.reach(&target).await?,
                 facts: Facts {
                     only_reads: reads,
