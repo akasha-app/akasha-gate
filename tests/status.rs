@@ -74,7 +74,7 @@ async fn what_is_done_stands_at_the_thread_until_it_is_answered() {
     akasha(&gate, doing(&words, json!({ "words": long })))
         .await
         .unwrap();
-    let cut = format!("{}…", "ä".repeat(100));
+    let cut = format!("{}…", "ä".repeat(49));
     stands(&workspace, DIRECT, &begun, Some(&cut)).await;
     act(&gate, &run, say("a", "Done")).await;
     stands(&workspace, DIRECT, &begun, None).await;

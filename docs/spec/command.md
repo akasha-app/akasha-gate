@@ -100,7 +100,8 @@ to show with it.
 `decision` or `answer`. `language` is the person's, as a BCP 47 tag; Gate has
 phrases in Japanese and in English, which it takes for every other.
 `words` are the assistant's own and take the place of the phrase. Of them the
-first line is shown as plain text, at most 100 characters. A line with a
+first line is shown as plain text, at most 50 characters, as Slack
+takes no more. A line with a
 mention, an address or a link is not shown, but the phrase.
 
 `arrivals` with `wait` answers as soon as something arrives, or after so many

@@ -48,8 +48,9 @@ const LAPSES: SignedDuration = SignedDuration::from_secs(120);
 /// after it stopped.
 const LONGEST: SignedDuration = SignedDuration::from_hours(1);
 const PATIENCE: Duration = Duration::from_secs(5);
-/// How much of the assistant's own words is shown.
-const MOST: usize = 100;
+/// How many characters of the assistant's own words are shown. Slack takes no
+/// more for a loading message.
+const MOST: usize = 50;
 
 #[derive(Debug)]
 pub(super) struct Showing {
@@ -270,8 +271,11 @@ fn line(text: &str) -> Option<String> {
     if plain.is_empty() || leads {
         return None;
     }
-    Some(match plain.char_indices().nth(MOST) {
-        Some((end, _)) => format!("{}…", plain[..end].trim_end()),
-        None => plain.into(),
+    Some(match plain.chars().count() > MOST {
+        true => {
+            let begun: String = plain.chars().take(MOST - 1).collect();
+            format!("{}…", begun.trim_end())
+        }
+        false => plain.into(),
     })
 }

@@ -396,7 +396,21 @@ impl Room {
             "assistant.threads.setStatus" => {
                 let channel = need("channel_id")?.to_owned();
                 let thread = need("thread_ts")?.to_owned();
-                let text = need("status")?.to_owned();
+                let status = need("status")?;
+                // What people see is the loading message, not the status.
+                let text = match form.get("loading_messages") {
+                    Some(list) => {
+                        let list: Vec<String> =
+                            serde_json::from_str(list).map_err(|_| "invalid_arguments")?;
+                        let fits = |one: &String| (1..=50).contains(&one.chars().count());
+                        if list.is_empty() || list.len() > 10 || !list.iter().all(fits) {
+                            return Err("invalid_arguments".into());
+                        }
+                        list[0].clone()
+                    }
+                    None if status.is_empty() => String::new(),
+                    None => "is working…".into(),
+                };
                 if self.find(&channel, &thread).is_none() {
                     return Err("invalid_thread_ts".into());
                 }

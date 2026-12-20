@@ -976,11 +976,17 @@ impl Service for Workspace {
         Box::pin(async move {
             // Between these Slack writes links and mentions.
             let text = text.unwrap_or_default().replace(['<', '>'], "");
-            let form = [
+            let loading = json!([text]).to_string();
+            let mut form = vec![
                 ("channel_id", at.channel.as_str()),
                 ("thread_ts", at.thread.as_str()),
-                ("status", &text),
+                ("status", text.as_str()),
             ];
+            // Slack puts a wording of its own in the place of the status, and
+            // shows only a loading message as it stands.
+            if !text.is_empty() {
+                form.push(("loading_messages", &loading));
+            }
             // The newer agents.sessions.setStatus takes no text of one's own
             // and needs the agent feature of Slack.
             self.client
