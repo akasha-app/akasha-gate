@@ -51,10 +51,8 @@ impl Gate {
             entry["reference"] = json!(outcome);
         }
         session.record(now, "state", Some(request.id), &entry)?;
-        if state == State::Done
-            && let Some(conversation) = request.subject.strip_prefix("conversation:")
-        {
-            session.end_signs(conversation)?;
+        if state == State::Done {
+            self.end_showing(&request.subject);
         }
         self.0.moved.send_replace(());
         // A message Gate sent may have come back before this was known.

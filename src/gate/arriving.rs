@@ -116,9 +116,6 @@ impl Hearing {
                 }
             }
         }
-        if arrival.what == What::New && !never && arrival.body["own"].is_null() {
-            session.set_latest(&conversation, &arrival.message, now)?;
-        }
         Ok(())
     }
 }

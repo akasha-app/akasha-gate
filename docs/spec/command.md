@@ -59,7 +59,7 @@ akasha-gate install skills <dir>
 | `runs` | person, akasha | | |
 | `open-run` | akasha | | `task` or `conversation` |
 | `close-run` | person, akasha | `run` | |
-| `notify` | akasha | `notice` | `key`, `task`, `conversation`, `count`, `link` |
+| `notify` | akasha | `notice` | `key`, `task`, `conversation`, `count`, `link`, `doing`, `words`, `language` |
 | `arrivals` | akasha | | `limit`, `wait` |
 | `confirm` | akasha | `ids` | |
 | `read` | akasha, run | `account`, `action` | `input` |
@@ -93,7 +93,15 @@ rests on nothing the person said.
 
 `notify` takes `delayed`, `stopped`, `stuck` or `paused`, with a `key`; the same
 `key` says it only once. It also takes `waiting`, with a `count` and the `link`
-to show with it, and `thinking`, with the `conversation`.
+to show with it.
+
+`notify thinking` shows what the assistant does for a `conversation`. `doing` is
+`thinking`, which it is without one, `memory`, `archive`, `tasks`, `web`,
+`decision` or `answer`. `language` is the person's, as a BCP 47 tag; Gate has
+phrases in Japanese and in English, which it takes for every other.
+`words` are the assistant's own and take the place of the phrase. Of them the
+first line is shown as plain text, at most 100 characters. A line with a
+mention, an address or a link is not shown, but the phrase.
 
 `arrivals` with `wait` answers as soon as something arrives, or after so many
 seconds, at most 300. `pending` with `seen` does the same: it answers at once

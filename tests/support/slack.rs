@@ -41,6 +41,10 @@ pub struct Room {
     pub faults: HashMap<String, VecDeque<Fault>>,
     pub calls: Vec<String>,
     pub no_metadata: bool,
+    /// What the app was asked to show at which thread, in order.
+    pub statuses: Vec<(String, String, String)>,
+    /// What stands at a thread now.
+    pub status: BTreeMap<(String, String), String>,
     /// What Slack says the app may do, where it says so.
     pub granted: Option<&'static str>,
     clock: u64,
@@ -65,7 +69,7 @@ impl Workspace {
             clock: 1_797_671_857_000_000,
             granted: Some(
                 "channels:history,channels:read,chat:write,groups:history,groups:read,\
-                 im:history,im:write,reactions:write,users:read",
+                 im:history,im:write,users:read",
             ),
             ..Room::default()
         };
@@ -185,10 +189,16 @@ impl Workspace {
                 "ts": now, "event_ts": now, "deleted_ts": time, "previous_message": before })
     }
 
-    /// Which reactions the app has at a message.
-    pub fn reactions(&self, channel: &str, time: &str) -> Vec<String> {
-        let message = self.room.lock().unwrap().find(channel, time).unwrap();
-        serde_json::from_value(message["reactions"].clone()).unwrap_or_default()
+    /// What the app shows at a thread now.
+    pub fn status(&self, channel: &str, thread: &str) -> Option<String> {
+        let at = (channel.into(), thread.into());
+        self.room.lock().unwrap().status.get(&at).cloned()
+    }
+
+    /// Every status the app ever set, the empty ones included.
+    pub fn statuses(&self) -> Vec<String> {
+        let room = self.room.lock().unwrap();
+        room.statuses.iter().map(|one| one.2.clone()).collect()
     }
 
     pub fn send_event(&self, event: Value) {
@@ -346,6 +356,7 @@ impl Room {
                 self.dress(&mut message, form)?;
                 if let Some(thread) = field("thread_ts") {
                     message["thread_ts"] = thread.into();
+                    self.status.remove(&(channel.clone(), thread.into()));
                 }
                 let time = self.next_time();
                 message["ts"] = time.clone().into();
@@ -382,27 +393,19 @@ impl Room {
                     false => Err("message_not_found".into()),
                 }
             }
-            "reactions.add" | "reactions.remove" => {
-                let time = need("timestamp")?;
-                let name: Value = need("name")?.into();
-                let message = self
-                    .messages
-                    .get_mut(&channel()?)
-                    .and_then(|all| all.iter_mut().find(|one| one["ts"] == time))
-                    .ok_or("message_not_found")?;
-                if message["reactions"].is_null() {
-                    message["reactions"] = json!([]);
+            "assistant.threads.setStatus" => {
+                let channel = need("channel_id")?.to_owned();
+                let thread = need("thread_ts")?.to_owned();
+                let text = need("status")?.to_owned();
+                if self.find(&channel, &thread).is_none() {
+                    return Err("invalid_thread_ts".into());
                 }
-                let there = message["reactions"].as_array_mut().unwrap();
-                let at = there.iter().position(|one| *one == name);
-                match (method == "reactions.add", at) {
-                    (true, Some(_)) => return Err("already_reacted".into()),
-                    (true, None) => there.push(name),
-                    (false, Some(at)) => {
-                        there.remove(at);
-                    }
-                    (false, None) => return Err("no_reaction".into()),
-                }
+                let at = (channel.clone(), thread.clone());
+                self.statuses.push((channel, thread, text.clone()));
+                match text.is_empty() {
+                    true => self.status.remove(&at),
+                    false => self.status.insert(at, text),
+                };
                 Ok(json!({}))
             }
             _ => Err("unknown_method".into()),

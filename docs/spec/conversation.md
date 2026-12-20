@@ -106,8 +106,21 @@ How much waits stands in one message. It changes in its place while something
 waits, and says so when nothing waits any more. When something waits again
 after that, a new message takes its place, so that the person is notified.
 
-Akasha can also have Gate show at the last message of a thread that it was
-heard, as a reaction. The reaction goes when a run for the thread has posted
-or is closed, or after a day.
-
 No entrance lets anybody have Gate say something of their own in its name.
+
+## What the assistant does at the moment
+
+Akasha can have Gate show at a thread what the assistant is doing, where Slack
+shows such a status. It is a line of the assistant's own or, without one, a
+phrase of Gate's. Everybody who reads the thread sees it, in a channel as in
+the direct conversation. Gate keeps it to one short line of plain text that
+names nobody and links nowhere. It does not judge what the line says, and asks
+nobody about it: that it gives nothing away rests on what Akasha tells the
+assistant to write. A rule that says `never` for posting there forbids this
+too.
+
+The status goes when a run for the thread has carried out an action or is
+closed. While such a run is open, Gate keeps it up for as long as an hour
+after Akasha last said something about it; without one it goes after two
+minutes. Where Slack refuses it, nothing is shown. No entrance but Akasha's
+can set it.

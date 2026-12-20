@@ -8,8 +8,8 @@ mod words;
 
 use crate::error::{GateError, Result};
 use crate::service::{
-    Caller, Connector, Ear, Facts, Keys, Note, Person, Plan, Reach, Reference, Reworded, Sent,
-    Service, SignedIn, Target, Task,
+    Caller, Connector, Ear, Facts, Keys, Note, Person, Place, Plan, Reach, Reference, Reworded,
+    Sent, Service, SignedIn, Target, Task,
 };
 use client::{Client, Trouble};
 use serde::{Deserialize, Serialize};
@@ -185,9 +185,6 @@ const NAME_KEPT: Duration = Duration::from_secs(60 * 60);
 const NO_NAME_KEPT: Duration = Duration::from_secs(60);
 /// A message waits no longer for the names in it.
 const NAME_PATIENCE: Duration = Duration::from_secs(5);
-
-/// The sign that a message was heard.
-const HEARD: &str = "eyes";
 
 fn is_id(text: &str, kinds: &str) -> bool {
     text.len() >= 2
@@ -973,18 +970,21 @@ impl Service for Workspace {
         })
     }
 
-    fn sign<'a>(&'a self, message: &'a str, shown: bool) -> Task<'a, Result<()>> {
+    fn status<'a>(&'a self, at: &'a Place, text: Option<&'a str>) -> Task<'a, Result<()>> {
         Box::pin(async move {
-            let (channel, time) = message.split_once(':').ok_or(GateError::UnknownTarget)?;
-            let (method, already) = match shown {
-                true => ("reactions.add", "already_reacted"),
-                false => ("reactions.remove", "no_reaction"),
-            };
-            let form = [("channel", channel), ("timestamp", time), ("name", HEARD)];
-            match self.client.call(method, &form).await {
-                Err(Trouble::Refused(why)) if why == already => Ok(()),
-                done => Ok(done.map(|_| ())?),
-            }
+            // Between these Slack writes links and mentions.
+            let text = text.unwrap_or_default().replace(['<', '>'], "");
+            let form = [
+                ("channel_id", at.channel.as_str()),
+                ("thread_ts", at.thread.as_str()),
+                ("status", &text),
+            ];
+            // The newer agents.sessions.setStatus takes no text of one's own
+            // and needs the agent feature of Slack.
+            self.client
+                .call("assistant.threads.setStatus", &form)
+                .await?;
+            Ok(())
         })
     }
 
