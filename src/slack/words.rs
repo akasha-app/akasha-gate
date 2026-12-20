@@ -19,6 +19,24 @@ fn may_be_a_program(message: &Value) -> bool {
         || message["client_msg_id"].as_str().is_none_or(str::is_empty)
 }
 
+/// Who typed the message, if anybody did. Whom it is said to is another
+/// matter, so this gives the words no weight.
+fn typed_by(message: &Value, own: bool, person: &str) -> Option<&'static str> {
+    // Slack tells in the others that something happened, such as a renaming.
+    let written = matches!(
+        message["subtype"].as_str(),
+        None | Some("thread_broadcast" | "file_share" | "me_message")
+    );
+    if own || !written || may_be_a_program(message) {
+        return None;
+    }
+    // An edit holds the words of whoever made it.
+    let user = message["edited"]["user"]
+        .as_str()
+        .or(message["user"].as_str())?;
+    Some(if user == person { "person" } else { "other" })
+}
+
 /// Makes an arrival of an event of type `message`, if it is one for anybody.
 pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option<Arrival> {
     let channel = event["channel"].as_str()?;
@@ -74,6 +92,7 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
         "channel": channel,
         "thread": thread,
         "user": user,
+        "by": typed_by(message, own, &profile.person),
         "mentions": mentions,
         "text": if whose == Whose::Person { written.as_str() } else { text },
         "material": material(message),
@@ -217,6 +236,32 @@ mod tests {
     }
 
     #[test]
+    fn who_typed_a_message_is_told_wherever_it_stands() {
+        let by = |changes: Value| {
+            let mut event = typed();
+            event["channel"] = "C1".into();
+            for (name, value) in changes.as_object().unwrap() {
+                event[name] = value.clone();
+            }
+            arrival("studio", &profile(), &event).unwrap().body["by"].clone()
+        };
+        assert_eq!(by(json!({})), "person");
+        assert_eq!(by(json!({ "user": "UMIKA" })), "other");
+        for subtype in ["thread_broadcast", "file_share", "me_message"] {
+            assert_eq!(by(json!({ "subtype": subtype })), "person", "{subtype}");
+        }
+        for nobody in [
+            json!({ "bot_id": "B9" }),
+            json!({ "client_msg_id": null }),
+            json!({ "user": "UBOT" }),
+            json!({ "user": null }),
+            json!({ "subtype": "channel_topic" }),
+        ] {
+            assert_eq!(by(nobody.clone()), Value::Null, "{nobody}");
+        }
+    }
+
+    #[test]
     fn an_edit_is_new_words_only_when_the_person_changed_them() {
         let mut message = typed();
         message.as_object_mut().unwrap().remove("channel");
@@ -232,7 +277,11 @@ mod tests {
         assert_eq!(edit.body["kind"], "edit");
         assert_eq!(edit.id, "D1:1797671857.000100:edit:1797671899.000000");
         message["edited"]["user"] = "UMIKA".into();
-        assert_eq!(whose(&changed(&message)), Some(Whose::Other));
+        let edit = arrival("studio", &profile(), &changed(&message)).unwrap();
+        assert_eq!(
+            (edit.whose, &edit.body["by"]),
+            (Whose::Other, &json!("other"))
+        );
     }
 
     #[test]

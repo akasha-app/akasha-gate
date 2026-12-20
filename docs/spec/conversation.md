@@ -53,6 +53,7 @@ A message, an edit or a deletion also has:
 | `channel`, `ts`, `thread` | Where it is, with Slack's own names for them |
 | `channel_name`, `user_name` | What these are called, where Gate could find out |
 | `user` | The member who wrote it, or null |
+| `by` | Who typed it: `person`, `other` for another member, or null when a program or Slack itself may have written it. It does not say whom the words are said to and gives them no weight, which only the field `person` does |
 | `conversation` | Names the thread, to open a run for it |
 | `direct` | Whether it is in the direct conversation |
 | `person` | Whether it is the person's words |
