@@ -6,11 +6,17 @@ them.
 
 ## Whose words count
 
-A message is the person's words when they typed it themselves to the
-assistant: in the direct conversation, or in a channel where the message names
-the app. Their other messages in channels are not, and neither is one that may
-have been posted by a program. Gate hands that one over marked as `doubtful`
-and tells the person, in the direct conversation only.
+A message is the person's words when they typed it themselves: in the direct
+conversation, or in a channel the app was invited to. In a channel `mentions`
+says whether it named the app; whether a message that did not is meant for the
+assistant is for whoever reads the conversation to judge. One that may have
+been posted by a program is not the person's words. Where it names the app,
+Gate hands it over marked as `doubtful` and tells the person, in the direct
+conversation only.
+
+What others typed in a conversation is never the person's words. Gate keeps
+the latest of it beside the person's, to show whoever judges a request who
+said what there.
 
 Lines quoted in a message, messages forwarded with it, previews and files are
 `material`: something the person showed, not something they said.
@@ -57,7 +63,7 @@ A message, an edit or a deletion also has:
 | `by` | Who typed it: `person`, `other` for another member, or null when a program or Slack itself may have written it. It does not say whom the words are said to and gives them no weight, which only the field `person` does |
 | `conversation` | Names the thread, to open a run for it |
 | `direct` | Whether it is in the direct conversation |
-| `person` | Whether it is the person's words |
+| `person` | Whether it is the person's words, said to the app or not |
 | `mentions` | Whether it names the app, other than in a quotation |
 | `text` | The text; for the person's words, only what they typed |
 | `material` | A list of what it carries, each with a `kind` |
@@ -111,7 +117,7 @@ delayed, was stopped, is stuck or is paused, and how much waits for the person,
 with a link to where they decide.
 
 When a run for a conversation asks for something that waits for the person,
-and the person spoke to the assistant in that conversation, Gate says so there
+and the person named the assistant in that conversation, Gate says so there
 itself in the thread, at most once. In the direct conversation it names the
 kind of action and where it goes, never its text, and links to where the
 person decides. In a channel it says only that the answer waits for confirmation.

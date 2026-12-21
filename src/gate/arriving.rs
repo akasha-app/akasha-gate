@@ -7,7 +7,7 @@ use crate::operation::Asked;
 use crate::request::State;
 use crate::rules::{Pinned, Verdict};
 use crate::service::{Arrival, Ear, What, Whose};
-use crate::store::{Account, Queued, Session, Words};
+use crate::store::{Account, By, Queued, Session, Words};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -75,8 +75,9 @@ impl Hearing {
 }
 
 impl Hearing {
-    /// Keeps what the person says for the runs of its conversation, and follows
-    /// what became of it.
+    /// Keeps what is said in a conversation for its runs, and follows what
+    /// became of it. Only what the person typed is their word; what others
+    /// said is kept beside it, to be shown as quoted material.
     fn keep_words(
         &self,
         gate: &Gate,
@@ -88,13 +89,18 @@ impl Hearing {
     ) -> Result<()> {
         let conversation = arrival.conversation.to_string();
         let source = format!("{}:{}", self.account, arrival.message);
+        let person = arrival.whose == Whose::Person;
         let text = arrival.body["text"]
             .as_str()
-            .filter(|text| !text.is_empty() && !never)
-            .filter(|_| arrival.whose == Whose::Person && arrival.what != What::Delete);
+            .filter(|text| !text.is_empty() && !never && arrival.what != What::Delete)
+            // In the direct conversation nobody else speaks.
+            .filter(|_| person || !arrival.direct);
         let mut known = Vec::new();
         if arrival.what != What::New {
-            known = session.change_words(&source, text)?;
+            known = match text {
+                Some(text) => session.change_words(&source, text, arrival.named, person)?,
+                None => session.drop_words(&source)?,
+            };
             gate.reconsider(session, &known)?;
         }
         let subject = format!("conversation:{conversation}");
@@ -102,11 +108,22 @@ impl Hearing {
             && !known.contains(&subject)
         {
             let at = arrival.body["at"].as_str().and_then(|at| at.parse().ok());
+            let field = |name: &str| arrival.body[name].as_str().map(String::from);
+            let by = match () {
+                _ if person => By::Person,
+                _ if !arrival.body["own"].is_null() => By::Secretary,
+                _ if arrival.body["by"].is_null() => By::Program,
+                _ => By::Other,
+            };
             let words = Words {
                 source,
                 target: target.map(Into::into),
                 at: at.unwrap_or(now),
                 text: text.into(),
+                named: arrival.named,
+                by,
+                user: field("user").filter(|_| !person),
+                name: field("user_name").filter(|_| !person),
             };
             session.add_words(&subject, &words, now)?;
             // A run at work may be about to do what they just took back.
@@ -398,7 +415,7 @@ impl Gate {
                 continue;
             };
             if self.is_kept_from_akasha(session, rules, account, target, now)? {
-                let subjects = session.change_words(&words.source, None)?;
+                let subjects = session.drop_words(&words.source)?;
                 self.reconsider(session, &subjects)?;
             }
         }

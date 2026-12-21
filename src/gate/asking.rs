@@ -1,7 +1,7 @@
 //! Requests that wait for a decision: what the model says, what the person
 //! answers, and what happens when neither does.
 
-use super::acting::{describe_whole, is_undecided, words_for};
+use super::acting::{describe_whole, is_undecided, said_for, with_said};
 use super::limits::hash;
 use super::{Gate, number, request_words};
 use crate::entrance::Entrance;
@@ -49,7 +49,7 @@ impl Gate {
                         let mut shown = describe_whole(&request);
                         let content = session.content(request.id)?;
                         shown["shows"] = json!(content.map(|content| content.shows));
-                        shown["words"] = words_for(session, &request, rules.is_some())?.into();
+                        with_said(&mut shown, said_for(session, &request, rules.is_some())?);
                         if let Some(list) = pending[list].as_array_mut() {
                             list.push(shown);
                         }

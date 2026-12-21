@@ -30,15 +30,25 @@ many people and apps see it and how many of them come from outside, whom it
 notifies, and the assistant's reason, marked as the assistant's. What Gate
 could not find out is null.
 
-With it come the `words` the request rests on: what the person said to the
-assistant in the conversation the run is for, with the time, as Gate received
-it and as it reads now. A long conversation comes with its latest words. A
-run for a task has the words that were passed on to the task. Words said in the
-very thread the request replies in are marked, as Gate knows it from the
-service and not from the run, so that an answer where the person asked can be
-told from one sent elsewhere. Words passed on to a task never are. A run can pass
-its words on, and only its own; what others wrote is never among them. The run
-does not get to see them this way, nor why the model said what it said.
+With it come the `words` the request rests on: what the person typed in the
+conversation the run is for, with the time, as Gate received it and as it
+reads now, each marked whether it named the assistant. A long conversation
+comes with its latest words. A run for a task has the words that were passed
+on to the task. Words said in the very thread the request replies in are
+marked, as Gate knows it from the service and not from the run, so that an
+answer where the person asked can be told from one sent elsewhere. Words
+passed on to a task never are.
+
+Beside them come the `others`: what others typed in that conversation, and what
+the assistant posted there, each with who it was. They are quoted material and
+never the person's words. Where the request replies in that thread, `asker`
+says who typed there last, other than the assistant, as Gate knows it: the
+person, another member, or a program that may have written it; its `by` is
+null when Gate knows of nobody. Elsewhere `asker` is null.
+
+A run can pass its words on, and only its own; what others wrote is never
+among them. The run does not get to see any of this, nor why the model said
+what it said.
 
 When the person corrects or removes words a request rests on while it is
 `judging`, the request gets a new version, so that a verdict about the old
@@ -115,7 +125,7 @@ rested on, are removed after the time the [settings](rules.md) give. The
 reasons of the assistant and the model stay with the request.
 
 `erase` removes a text at once. With `find` it names every request, arrival
-and message of the person that is still kept and holds the text, without
+and message said in a conversation that is still kept and holds the text, without
 repeating it. With the ids it gave, it removes their texts for good, the
 reasons included, and leaves the bare record. A request that is under way
 keeps its text until it ended.

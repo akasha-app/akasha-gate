@@ -368,6 +368,8 @@ pub struct Arrival {
     pub whose: Whose,
     /// Whether it came in the direct conversation with the person.
     pub direct: bool,
+    /// Whether it named the secretary, or was said where only it reads.
+    pub named: bool,
     pub conversation: Place,
     /// The message its thread began with, as a [`Reference`] names it.
     pub below: Option<String>,
@@ -389,7 +391,7 @@ pub enum What {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose {
-    /// The person's words to the secretary.
+    /// The person typed it, to the secretary or not.
     Person,
     /// Looks like the person's words, but a program may have written it.
     Doubtful,
