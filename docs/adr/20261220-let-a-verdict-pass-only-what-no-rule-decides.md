@@ -1,6 +1,7 @@
 # Let a verdict pass only what no rule decides
 
-Status: Proposed
+Status: Proposed. Amended by
+20261222-let-a-verdict-refuse-what-is-meant-to-harm.md.
 
 ## Context
 

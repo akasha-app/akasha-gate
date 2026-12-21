@@ -13,7 +13,8 @@ the service itself.
 - What a [rule](rules.md) allows is done at once, what it forbids is refused,
   and what it wants the person asked about waits for the person.
 - Everything else is put before a model, which Akasha asks. It lets the
-  request pass or leaves it to the person.
+  request pass, leaves it to the person, or refuses what is meant to harm
+  without asking the person.
 - What Gate has no code for is refused.
 
 A verdict lifts no rule, no limit and no earlier refusal. When nobody gives
