@@ -34,6 +34,21 @@ nix profile install .
 cargo install --locked --path .
 ```
 
+For a published release, download the archive for your platform and the
+matching `.sha256` file from [GitHub Releases](https://github.com/akasha-app/akasha-gate/releases).
+In a directory containing only that pair, run
+
+```sh
+shasum -a 256 -c ./*.sha256
+tar -xzf ./*.tar.gz
+mkdir -p "$HOME/.local/bin"
+install -m 755 akasha-gate-*/akasha-gate "$HOME/.local/bin/akasha-gate"
+"$HOME/.local/bin/akasha-gate" --version
+```
+
+Put `$HOME/.local/bin` on the agent's `PATH`. The macOS release uses a
+self-signed certificate. See [signing and trust](docs/release.md#macos-signing).
+
 To teach an assistant how to use it, install its skill:
 
 ```sh
