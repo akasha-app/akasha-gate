@@ -1,0 +1,79 @@
+name: Release
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/package.sh "$TAG"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/package.sh "$TAG"
+      - name: Sign and verify the archived CLI
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: bash scripts/sign-macos.sh dist/*-aarch64-apple-darwin.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-macos
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  nix:
+    uses: lambdalisue/nix-github-release/.github/workflows/build.yml@v0.1.3
+    with:
+      ref: ${{ github.event.release.tag_name }}
+      cachix-cache: akasha-gate
+      cachix-pin: release
+    secrets:
+      cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  attach:
+    needs: [build, macos, nix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: Attach archives and checksums
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
+            file="akasha-gate-$TAG-$target.tar.gz"
+            sha256sum "$file" > "$file.sha256"
+          done
+          gh release upload "$TAG" ./*.tar.gz ./*.sha256 --clobber
