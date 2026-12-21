@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const FORMAT: i64 = 3;
+const FORMAT: i64 = 4;
 
 /// Called after each commit. Tests stop the process there, to see that Gate
 /// can be stopped between any two steps.
@@ -62,7 +62,8 @@ pub(crate) struct Queued {
     pub body: Value,
 }
 
-/// Something the person said.
+/// Something said in a conversation: by the person, or by others, whose
+/// words are only ever shown as quoted material.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Words {
     /// The message it was said in.
@@ -71,6 +72,43 @@ pub(crate) struct Words {
     pub target: Option<String>,
     pub at: Timestamp,
     pub text: String,
+    /// Whether it named the secretary, or was said where only it reads.
+    pub named: bool,
+    pub by: By,
+    /// The member who wrote it, unless it was the person.
+    pub user: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum By {
+    Person,
+    /// Another member typed it.
+    Other,
+    /// A program, or Slack itself, may have written it.
+    Program,
+    /// The secretary posted it through Gate.
+    Secretary,
+}
+
+impl By {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Other => "other",
+            Self::Program => "program",
+            Self::Secretary => "secretary",
+        }
+    }
+
+    fn parse(name: &str) -> Self {
+        match name {
+            "person" => Self::Person,
+            "other" => Self::Other,
+            "secretary" => Self::Secretary,
+            _ => Self::Program,
+        }
+    }
 }
 
 /// A message of Gate's own to the person.
@@ -94,11 +132,15 @@ impl Store {
         db.pragma_update(None, "fullfsync", true)?;
         db.pragma_update(None, "secure_delete", true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
-            FORMAT => {}
-            0 => tx.execute_batch(SCHEMA)?,
-            2 => tx.execute_batch(WITHOUT_SIGNS)?,
-            _ => return Err(GateError::UnsupportedData),
+        let mut version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
+        for (from, upgrade) in [(0, SCHEMA), (2, WITHOUT_SIGNS), (3, WHOSE_WORDS)] {
+            if version == from {
+                tx.execute_batch(upgrade)?;
+                version = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            }
+        }
+        if version != FORMAT {
+            return Err(GateError::UnsupportedData);
         }
         tx.commit()?;
         Ok(Self {
@@ -183,6 +225,15 @@ const WITHOUT_SIGNS: &str = "
 DROP TABLE signs;
 DROP TABLE latest;
 PRAGMA user_version = 3;";
+
+/// Format 3 kept only what the person said, and only what named the
+/// secretary.
+const WHOSE_WORDS: &str = "
+ALTER TABLE words ADD COLUMN named INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE words ADD COLUMN whose TEXT NOT NULL DEFAULT 'person';
+ALTER TABLE words ADD COLUMN user TEXT;
+ALTER TABLE words ADD COLUMN name TEXT;
+PRAGMA user_version = 4;";
 
 fn decode<T: DeserializeOwned>(text: &str) -> Result<T> {
     serde_json::from_str(text).map_err(|_| GateError::Storage("unreadable entry".into()))
@@ -750,31 +801,54 @@ impl Session<'_> {
         Ok(body["from"].as_str().and_then(|from| from.parse().ok()))
     }
 
-    /// Keeps something the person said for a conversation, a run, a task or a
-    /// request, which `subject` names.
+    /// Keeps something said for a conversation, a run, a task or a request,
+    /// which `subject` names. Of what others said, only the latest stays.
     pub fn add_words(&self, subject: &str, words: &Words, now: Timestamp) -> Result<()> {
         self.tx.execute(
-            "INSERT OR REPLACE INTO words (subject, source, target, at, kept, text)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO words
+             (subject, source, target, at, kept, text, named, whose, user, name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 subject,
                 words.source,
                 words.target,
                 words.at.as_millisecond(),
                 now.as_millisecond(),
-                words.text
+                words.text,
+                words.named,
+                words.by.name(),
+                words.user,
+                words.name,
             ],
         )?;
+        if words.by != By::Person {
+            self.tx.execute(
+                "DELETE FROM words WHERE subject = ?1 AND whose != 'person' AND source NOT IN
+                 (SELECT source FROM words WHERE subject = ?1 AND whose != 'person'
+                  ORDER BY at DESC, source DESC LIMIT ?2)",
+                params![subject, MOST_WORDS],
+            )?;
+        }
         Ok(())
     }
 
     /// What the person said for this subject, oldest first. Of very much, the
     /// latest.
     pub fn words(&self, subject: &str) -> Result<Vec<Words>> {
-        let mut statement = self.tx.prepare(
-            "SELECT source, target, at, text FROM words WHERE subject = ?1
-             ORDER BY at DESC, source DESC LIMIT ?2",
-        )?;
+        self.said(subject, "whose = 'person'")
+    }
+
+    /// What others said for this subject, the secretary included, oldest
+    /// first. Of very much, the latest.
+    pub fn others(&self, subject: &str) -> Result<Vec<Words>> {
+        self.said(subject, "whose != 'person'")
+    }
+
+    fn said(&self, subject: &str, whose: &str) -> Result<Vec<Words>> {
+        let mut statement = self.tx.prepare(&format!(
+            "SELECT {WORDS} FROM words WHERE subject = ?1 AND {whose}
+             ORDER BY at DESC, source DESC LIMIT ?2"
+        ))?;
         let rows = statement.query_map(params![subject, MOST_WORDS], words_of)?;
         let mut found = Vec::new();
         let mut length = 0;
@@ -792,15 +866,16 @@ impl Session<'_> {
         Ok(found)
     }
 
-    /// Every message whose words are kept.
+    /// Every message whose words are kept, whoever said them.
     pub fn all_words(&self) -> Result<Vec<Words>> {
-        let mut statement = self.tx.prepare(
-            "SELECT source, target, at, text FROM words GROUP BY source ORDER BY at, source",
-        )?;
+        let mut statement = self.tx.prepare(&format!(
+            "SELECT {WORDS} FROM words GROUP BY source ORDER BY at, source"
+        ))?;
         let rows = statement.query_map([], words_of)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Lets `to` rest on what the person said for `from`. Returns how much.
     pub fn copy_words(&self, from: &str, to: &str, now: Timestamp) -> Result<usize> {
         let words = self.words(from)?;
         for one in &words {
@@ -809,23 +884,55 @@ impl Session<'_> {
         Ok(words.len())
     }
 
-    /// The person wrote a message anew, or it is gone. Returns every subject
-    /// that rested on it.
-    pub fn change_words(&self, source: &str, text: Option<&str>) -> Result<Vec<String>> {
+    /// Lets `to` see what everybody said for `from`.
+    pub fn copy_said(&self, from: &str, to: &str, now: Timestamp) -> Result<()> {
+        self.copy_words(from, to, now)?;
+        for one in self.others(from)? {
+            self.add_words(to, &one, now)?;
+        }
+        Ok(())
+    }
+
+    /// Whoever said a message wrote it anew; `person` tells whether that was
+    /// the person. Returns every subject whose words changed.
+    pub fn change_words(
+        &self,
+        source: &str,
+        text: &str,
+        named: bool,
+        person: bool,
+    ) -> Result<Vec<String>> {
+        // Words kept as one speaker's never become another's.
+        let other = match person {
+            true => "whose != 'person'",
+            false => "whose = 'person'",
+        };
+        let mut statement = self.tx.prepare(&format!(
+            "SELECT subject FROM words WHERE source = ?1
+             AND ({other} OR text IS NOT ?2 OR named IS NOT ?3)"
+        ))?;
+        let rows = statement.query_map(params![source, text, named], |row| row.get(0))?;
+        let subjects = rows.collect::<Result<_, _>>()?;
+        self.tx.execute(
+            &format!("DELETE FROM words WHERE source = ?1 AND {other}"),
+            [source],
+        )?;
+        self.tx.execute(
+            "UPDATE words SET text = ?2, named = ?3 WHERE source = ?1",
+            params![source, text, named],
+        )?;
+        Ok(subjects)
+    }
+
+    /// A message is gone. Returns every subject that rested on it.
+    pub fn drop_words(&self, source: &str) -> Result<Vec<String>> {
         let mut statement = self
             .tx
-            .prepare("SELECT subject FROM words WHERE source = ?1 AND text IS NOT ?2")?;
-        let rows = statement.query_map(params![source, text], |row| row.get(0))?;
+            .prepare("SELECT subject FROM words WHERE source = ?1")?;
+        let rows = statement.query_map([source], |row| row.get(0))?;
         let subjects = rows.collect::<Result<_, _>>()?;
-        match text {
-            Some(text) => self.tx.execute(
-                "UPDATE words SET text = ?2 WHERE source = ?1",
-                [source, text],
-            )?,
-            None => self
-                .tx
-                .execute("DELETE FROM words WHERE source = ?1", [source])?,
-        };
+        self.tx
+            .execute("DELETE FROM words WHERE source = ?1", [source])?;
         Ok(subjects)
     }
 
@@ -902,12 +1009,18 @@ impl Session<'_> {
     }
 }
 
+const WORDS: &str = "source, target, at, text, named, whose, user, name";
+
 fn words_of(row: &rusqlite::Row) -> rusqlite::Result<Words> {
     Ok(Words {
         source: row.get(0)?,
         target: row.get(1)?,
         at: time(row.get(2)?),
         text: row.get(3)?,
+        named: row.get(4)?,
+        by: By::parse(&row.get::<_, String>(5)?),
+        user: row.get(6)?,
+        name: row.get(7)?,
     })
 }
 
@@ -946,6 +1059,33 @@ mod tests {
             let kept = store.read(|session| session.settled("tally")).unwrap();
             assert_eq!(kept.as_deref(), Some("kept"));
         }
+    }
+
+    #[test]
+    fn the_words_kept_before_named_the_secretary_and_were_the_persons() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = Connection::open(dir.path().join("gate.sqlite3")).unwrap();
+        before.execute_batch(SCHEMA).unwrap();
+        before
+            .execute(
+                "INSERT INTO words VALUES ('conversation:s/C1/1.5', 's:C1:1.5', 'C1', 1, 1, 'Go')",
+                [],
+            )
+            .unwrap();
+        drop(before);
+        let store = Store::open(dir.path(), None).unwrap();
+        let subject = "conversation:s/C1/1.5";
+        let (words, others) = store
+            .read(|session| Ok((session.words(subject)?, session.others(subject)?)))
+            .unwrap();
+        assert_eq!(
+            words
+                .iter()
+                .map(|one| (one.text.as_str(), one.named, &one.by))
+                .collect::<Vec<_>>(),
+            [("Go", true, &By::Person)]
+        );
+        assert!(others.is_empty());
     }
 
     #[test]

@@ -269,7 +269,7 @@ impl Gate {
     async fn say_waiting(&self, id: i64, settled: &Settled) -> Result<()> {
         let (request, spoke) = self.0.store.read(|session| {
             let request = session.request(id)?;
-            let spoke = !session.words(&request.subject)?.is_empty();
+            let spoke = session.words(&request.subject)?.iter().any(|one| one.named);
             Ok((request, spoke))
         })?;
         let Some(place) = place_of(&request.subject).filter(|_| spoke) else {

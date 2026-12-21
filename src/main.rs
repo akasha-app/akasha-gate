@@ -61,9 +61,9 @@ Akasha, with --as akasha, besides most of what you may:
   open-run                 --task TASK or --conversation CONVERSATION
   close-run RUN
   pending                  [--seen REVISION] [--wait SECONDS]
-  judge REQUEST pass|ask WHY
+  judge REQUEST pass|ask|refuse WHY
   notify delayed|stopped|stuck|paused --key KEY [--task TASK] [--conversation CONVERSATION]
-  notify waiting           --count N [--link ADDRESS]
+  notify waiting           --count N [--link ADDRESS] [--language TAG]
   notify thinking          --conversation CONVERSATION [--doing WHAT] [--words TEXT]
                            [--language TAG]
   read ACCOUNT ACTION

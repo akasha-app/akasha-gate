@@ -912,3 +912,25 @@ async fn a_text_changed_twice_is_compared_with_the_one_it_was_asked_with() {
     );
     assert_eq!(board.pinned(), ["third"]);
 }
+
+#[tokio::test]
+async fn what_the_model_refuses_is_not_done_and_never_put_before_the_person() {
+    let (board, _desk, gate) = studio().await;
+    let run = run_for_task(&gate, "12").await;
+    let request = act(&gate, &run, pin("a", "#proofs", "wipe it all")).await;
+    assert_eq!(request["state"], "judging");
+    judge(&gate, &request, "refuse").await.unwrap();
+    let shown = until_state(&gate, &request["id"], "refused").await;
+    assert_eq!(
+        (&shown["request"]["why"], &shown["request"]["decided"]["by"]),
+        (&json!("model"), &json!("model"))
+    );
+    let pending = pending(&gate).await;
+    assert_eq!(
+        (&pending["judge"], &pending["waiting"]),
+        (&json!([]), &json!([]))
+    );
+    // Once decided, it is decided.
+    assert_eq!(code(judge(&gate, &request, "pass").await), "not_waiting");
+    assert!(board.pinned().is_empty());
+}

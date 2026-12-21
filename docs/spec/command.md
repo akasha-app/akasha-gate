@@ -88,7 +88,7 @@ same request asked again under another key keeps a `goes_on` that is true, and
 takes one that the new call gives.
 
 A request is named by its number, such as `12`. `approve` and `judge` need the
-version that was read too, `12@1`. The `verdict` is `pass` or `ask`, and only a
+version that was read too, `12@1`. The `verdict` is `pass`, `ask` or `refuse`, and only a
 request in the state `judging` takes one. `approve` with `text` sends that text
 in place of the one that was asked for, where the request is `editable`.
 

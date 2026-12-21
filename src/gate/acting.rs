@@ -10,7 +10,7 @@ use crate::operation::Asked;
 use crate::request::{Class, Content, Decision, Request, State};
 use crate::rules::Verdict;
 use crate::service::{Caller, Sent};
-use crate::store::{Queued, Run, Session};
+use crate::store::{By, Queued, Run, Session, Words};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::sync::PoisonError;
@@ -450,7 +450,7 @@ impl Gate {
             request.decided = decided;
             session.add_request(&mut request, Some(&content))?;
             session.set_key(&run.subject, key, &as_asked, request.id)?;
-            session.copy_words(&run_words(&run.id), &request_words(request.id), now)?;
+            session.copy_said(&run_words(&run.id), &request_words(request.id), now)?;
             session.record(
                 now,
                 "requested",
@@ -813,10 +813,11 @@ impl Gate {
                     "request": describe(&request), "content": content, "record": entries,
                 }));
             }
-            Ok(json!({
-                "request": describe_whole(&request), "content": content,
-                "words": words_for(session, &request, rules.is_some())?, "record": entries,
-            }))
+            let mut shown = json!({
+                "request": describe_whole(&request), "content": content, "record": entries,
+            });
+            with_said(&mut shown, said_for(session, &request, rules.is_some())?);
+            Ok(shown)
         })
     }
 }
@@ -835,21 +836,55 @@ fn answer(request: &Request, repeat: bool) -> Value {
     json!({ "request": describe(request), "repeat": repeat })
 }
 
-/// What the person said that a request rests on. Without `all`, only what no
-/// rule can keep from Akasha.
-pub(super) fn words_for(session: &Session, request: &Request, all: bool) -> Result<Vec<Value>> {
-    let words = session.words(&request_words(request.id))?;
-    // Every word a run for a conversation rests on was said in it.
+/// What was said that a request rests on or answers, for whoever judges it:
+/// the person's `words`, what `others` said, to be shown as quoted material,
+/// and the `asker` whose message an answer replies to. Without `all`, only
+/// what no rule can keep from Akasha.
+pub(super) fn said_for(session: &Session, request: &Request, all: bool) -> Result<Value> {
+    let subject = request_words(request.id);
+    let shown = |one: &Words| all || one.target.is_none();
+    let mut words = session.words(&subject)?;
+    words.retain(shown);
+    let mut others = session.others(&subject)?;
+    others.retain(shown);
+    // Everything a run for a conversation was given was said in it.
     let here = place_of(&request.subject).is_some_and(|place| {
         place.account == request.account
             && place.channel == request.target.id
             && request.thread.as_ref() == Some(&place.thread)
     });
-    Ok(words
+    // Who typed last there is whom an answer replies to, as far as Gate knows.
+    let asker = here.then(|| {
+        let latest = words
+            .iter()
+            .chain(&others)
+            .filter(|one| one.by != By::Secretary)
+            .max_by_key(|one| one.at);
+        json!({
+            "by": latest.map(|one| one.by.name()),
+            "user": latest.and_then(|one| one.user.as_deref()),
+            "user_name": latest.and_then(|one| one.name.as_deref()),
+        })
+    });
+    let words: Vec<Value> = words
         .iter()
-        .filter(|one| all || one.target.is_none())
-        .map(|one| json!({ "at": one.at, "text": one.text, "here": here }))
-        .collect())
+        .map(|one| json!({ "at": one.at, "text": one.text, "named": one.named, "here": here }))
+        .collect();
+    let others: Vec<Value> = others
+        .iter()
+        .map(|one| {
+            json!({ "at": one.at, "text": one.text, "by": one.by.name(), "user": one.user,
+                    "user_name": one.name, "here": here })
+        })
+        .collect();
+    Ok(json!({ "words": words, "others": others, "asker": asker }))
+}
+
+/// Puts what was said beside a request as whoever judges it sees it.
+pub(super) fn with_said(shown: &mut Value, said: Value) {
+    if let (Some(shown), Value::Object(said)) = (shown.as_object_mut(), said) {
+        shown.extend(said);
+    }
 }
 
 /// The request the key was used for, if it was.

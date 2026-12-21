@@ -1,6 +1,7 @@
 # Count only what the person typed to the assistant as their words
 
-Status: Proposed
+Status: Superseded by
+20261222-count-what-the-person-types-in-a-conversation-as-their-words-marked-whether-it-named-the-assistant.md.
 
 ## Context
 

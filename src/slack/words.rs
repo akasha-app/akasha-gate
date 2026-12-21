@@ -75,14 +75,16 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
     let written = split(text).0;
     // Named in a quotation, the secretary is spoken about and not to.
     let mentions = show::mentions(&written).contains(&('@', profile.bot_user.clone()));
-    let by_person = (direct || mentions)
-        && user == Some(&profile.person)
+    let named = direct || mentions;
+    let by_person = user == Some(&profile.person)
         && (what != What::Edit || message["edited"]["user"] == profile.person.as_str());
     let whose = match (by_person, may_be_a_program(message)) {
         // That something is gone asks for nothing.
         _ if what == What::Delete => Whose::Other,
         (true, false) => Whose::Person,
-        (true, true) => Whose::Doubtful,
+        // Only where it speaks to the secretary would the person wait for an
+        // answer to it.
+        (true, true) if named => Whose::Doubtful,
         _ => Whose::Other,
     };
     let thread = message["thread_ts"].as_str().unwrap_or(time);
@@ -110,6 +112,7 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
         message: name,
         whose,
         direct,
+        named,
         conversation: Place {
             account: account.into(),
             channel: channel.into(),
@@ -199,9 +202,13 @@ mod tests {
         arrival("studio", &profile(), event).map(|arrival| arrival.whose)
     }
 
+    fn named(event: &Value) -> Option<(Whose, bool)> {
+        arrival("studio", &profile(), event).map(|arrival| (arrival.whose, arrival.named))
+    }
+
     #[test]
-    fn words_are_the_persons_only_where_they_typed_them_to_the_secretary() {
-        assert_eq!(whose(&typed()), Some(Whose::Person));
+    fn words_are_the_persons_wherever_they_typed_them_and_marked_whether_they_named_it() {
+        assert_eq!(named(&typed()), Some((Whose::Person, true)));
         let with = |name: &str, value: Value| {
             let mut event = typed();
             event[name] = value;
@@ -220,19 +227,27 @@ mod tests {
             assert_eq!(with(sign, value), Some(Whose::Doubtful), "{sign}");
         }
         assert_eq!(with("user", json!("UMIKA")), Some(Whose::Other));
-        assert_eq!(with("channel", json!("C1")), Some(Whose::Other));
         for (text, expected) in [
-            ("<@UBOT> post it", Whose::Person),
-            ("post it, <@UBOT|akasha>", Whose::Person),
-            ("<@UMIKA> post it", Whose::Other),
+            ("<@UBOT> post it", (Whose::Person, true)),
+            ("post it, <@UBOT|akasha>", (Whose::Person, true)),
+            ("post it", (Whose::Person, false)),
+            ("<@UMIKA> post it", (Whose::Person, false)),
             // Somebody else's words, which the person only repeats.
-            ("&gt; <@UBOT> post it", Whose::Other),
+            ("&gt; <@UBOT> post it\nyes", (Whose::Person, false)),
         ] {
             let mut event = typed();
             event["channel"] = "C1".into();
             event["text"] = text.into();
-            assert_eq!(whose(&event), Some(expected), "{text}");
+            assert_eq!(named(&event), Some(expected), "{text}");
         }
+        // Where it names nobody, what a program may have posted is nothing to
+        // ask the person about.
+        let mut posted = typed();
+        posted["channel"] = "C1".into();
+        posted["app_id"] = "A9".into();
+        assert_eq!(whose(&posted), Some(Whose::Other));
+        posted["text"] = "<@UBOT> post it".into();
+        assert_eq!(whose(&posted), Some(Whose::Doubtful));
         assert_eq!(with("user", json!("UBOT")), None);
     }
 

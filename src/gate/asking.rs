@@ -1,7 +1,7 @@
 //! Requests that wait for a decision: what the model says, what the person
 //! answers, and what happens when neither does.
 
-use super::acting::{describe_whole, is_undecided, words_for};
+use super::acting::{describe_whole, is_undecided, said_for, with_said};
 use super::limits::hash;
 use super::{Gate, number, request_words};
 use crate::entrance::Entrance;
@@ -49,7 +49,7 @@ impl Gate {
                         let mut shown = describe_whole(&request);
                         let content = session.content(request.id)?;
                         shown["shows"] = json!(content.map(|content| content.shows));
-                        shown["words"] = words_for(session, &request, rules.is_some())?.into();
+                        with_said(&mut shown, said_for(session, &request, rules.is_some())?);
                         if let Some(list) = pending[list].as_array_mut() {
                             list.push(shown);
                         }
@@ -66,10 +66,13 @@ impl Gate {
     pub(super) fn take_verdict(&self, asked: &Asked) -> Result<Value> {
         let (id, round) = named(asked)?;
         let verdict = asked.need("verdict")?;
-        let passes = match verdict {
-            "pass" => true,
-            "ask" => false,
-            _ => return Err(GateError::malformed("verdict must be pass or ask")),
+        let (state, reason) = match verdict {
+            "pass" => (State::Approved, None),
+            "ask" => (State::Waiting, Some("model")),
+            // Not put before the person: one consent given in haste could do harm
+            // that cannot be undone.
+            "refuse" => (State::Refused, Some("model")),
+            _ => return Err(GateError::malformed("verdict must be pass, ask or refuse")),
         };
         let why: String = asked.need("why")?.chars().take(LONGEST_WHY).collect();
         let now = self.now();
@@ -91,13 +94,11 @@ impl Gate {
             });
             // The record cannot be erased, and the reason can repeat a text.
             session.record(now, "judged", Some(id), &json!({ "verdict": verdict }))?;
-            if passes {
+            if state != State::Waiting {
                 request.decided = Some(Decision::Model { why: Some(why) });
                 request.decided_at = Some(now);
-                self.change(session, &mut request, State::Approved, None, now)?;
-            } else {
-                self.change(session, &mut request, State::Waiting, Some("model"), now)?;
             }
+            self.change(session, &mut request, state, reason, now)?;
             Ok(request)
         })?;
         self.decided(request)

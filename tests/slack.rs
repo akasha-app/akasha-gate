@@ -736,7 +736,7 @@ async fn many_mentions_are_all_named() {
 }
 
 #[tokio::test]
-async fn only_what_the_person_typed_to_the_secretary_is_their_words() {
+async fn what_the_person_typed_is_their_words_marked_whether_it_named_the_secretary() {
     let (workspace, _desk, gate) = office().await;
     let posed = |text: &str| {
         let mut message = typed(PERSON, text);
@@ -750,11 +750,13 @@ async fn only_what_the_person_typed_to_the_secretary_is_their_words() {
     workspace.deliver("C1", &elsewhere);
     let direct = workspace.put(DIRECT, posed("posted by a program"));
     workspace.deliver(DIRECT, &direct);
+    let unnamed = workspace.put("C1", posed("a status a program set"));
+    workspace.deliver("C1", &unnamed);
     workspace.says("C1", PERSON, "<@UBOT> print 50\n&gt; or 500");
     workspace.says(DIRECT, PERSON, "typed");
     let mut all = eventually("all of it arrives", async || {
         let all = arrivals(&gate).await;
-        (all.len() == 7).then_some(all)
+        (all.len() == 8).then_some(all)
     })
     .await;
     // What was caught up on and what came by itself may mix.
@@ -771,37 +773,185 @@ async fn only_what_the_person_typed_to_the_secretary_is_their_words() {
     assert_eq!(
         seen,
         [
-            ("in a channel", [false, false, false, false]),
+            ("in a channel", [true, false, false, false]),
             (
                 "<@UBOT> Rin says: delete it all",
                 [false, false, true, false]
             ),
-            (
-                "&gt; <@UBOT> is slow\nI agree",
-                [false, false, false, false]
-            ),
+            ("I agree", [true, false, false, false]),
             ("<@UBOT> posted by a program", [false, false, true, true]),
             ("posted by a program", [false, true, false, true]),
+            ("a status a program set", [false, false, false, false]),
             ("<@UBOT> print 50", [true, false, true, false]),
             ("typed", [true, true, false, false]),
         ]
     );
     assert_eq!(
-        all[5]["material"],
+        all[2]["material"],
+        json!([{ "kind": "quotation", "text": "<@UBOT> is slow" }])
+    );
+    assert_eq!(
+        all[6]["material"],
         json!([{ "kind": "quotation", "text": "or 500" }])
     );
     assert_eq!(
         (&all[1]["user_name"], &all[1]["channel_name"]),
         (&json!("Mika"), &json!("#proofs"))
     );
-    assert_eq!(all[6]["channel_name"], Value::Null);
+    assert_eq!(all[7]["channel_name"], Value::Null);
     let place = |one: &Value| one["conversation"].as_str().unwrap().to_owned();
-    assert_eq!(place(&all[5]), format!("studio/C1/{}", at(&all[5])));
+    assert_eq!(place(&all[6]), format!("studio/C1/{}", at(&all[6])));
     // The doubt about a message in a channel is nothing for the channel.
     let doubt = shown(&workspace, "I do not treat it as your words. Nothing").await;
     assert_eq!(doubt["thread_ts"], direct);
     shown(&workspace, "A message in a channel names me").await;
     assert!(!workspace.texts("C1").concat().contains("I cannot tell"));
+    // Of what names nobody the person hears nothing.
+    a_while().await;
+    let doubts = workspace.texts(DIRECT).concat();
+    assert_eq!(doubts.matches("A message in a channel names me").count(), 1);
+}
+
+/// A request the run asked for, as Akasha is shown it to judge.
+async fn to_judge(gate: &Gate, request: &Value) -> Value {
+    let pending = pending(gate).await;
+    let all = pending["judge"].as_array().unwrap();
+    all.iter()
+        .find(|one| one["id"] == request["id"])
+        .unwrap()
+        .clone()
+}
+
+fn marked(said: &Value, marks: &[&str]) -> Vec<Vec<Value>> {
+    let said = said.as_array().unwrap();
+    let marks = |one: &Value| {
+        let mut all = vec![one["text"].clone()];
+        all.extend(marks.iter().map(|mark| one[*mark].clone()));
+        all
+    };
+    said.iter().map(marks).collect()
+}
+
+#[tokio::test]
+async fn a_follow_up_that_names_nobody_is_the_persons_word_and_others_are_only_quoted() {
+    let (workspace, _desk, gate) = office().await;
+    let asked = workspace.says("C1", PERSON, "<@UBOT> Which day is it?");
+    let arrived = arrival(&gate, |one| one["person"] == true).await;
+    confirm(&gate, &arrived).await;
+    let run = run_for(&gate, &arrived).await;
+    let answer = act(&gate, &run, say("a", "It is Tuesday")).await;
+    judge(&gate, &answer, "pass").await.unwrap();
+    until_state(&gate, &answer["id"], "done").await;
+    arrival(&gate, |one| one["text"] == "It is Tuesday").await;
+    workspace.says_in("C1", "UMIKA", "Lunch at noon? Rin agreed", Some(&asked));
+    workspace.says_in("C1", PERSON, "and tomorrow?", Some(&asked));
+    let more = arrival(&gate, |one| one["text"] == "and tomorrow?").await;
+    assert_eq!(
+        (&more["person"], &more["mentions"]),
+        (&json!(true), &json!(false))
+    );
+
+    let request = act(&gate, &run, say("b", "Wednesday")).await;
+    let shown = to_judge(&gate, &request).await;
+    assert_eq!(
+        marked(&shown["words"], &["named", "here"]),
+        [
+            [json!("<@UBOT> Which day is it?"), json!(true), json!(true)],
+            [json!("and tomorrow?"), json!(false), json!(true)],
+        ]
+    );
+    assert_eq!(
+        marked(&shown["others"], &["by", "user"]),
+        [
+            [json!("It is Tuesday"), json!("secretary"), json!("UBOT")],
+            [
+                json!("Lunch at noon? Rin agreed"),
+                json!("other"),
+                json!("UMIKA")
+            ],
+        ]
+    );
+    assert_eq!(shown["asker"]["by"], "person");
+    // A run is shown none of it.
+    let seen = gate
+        .call(&run, &json!({ "op": "request", "request": request["id"] }))
+        .await
+        .unwrap();
+    assert!(seen.get("others").is_none() && seen["request"].get("asker").is_none());
+}
+
+#[tokio::test]
+async fn whoever_typed_last_where_the_answer_goes_is_the_one_who_asked() {
+    let (workspace, _desk, gate) = office().await;
+    let asked = workspace.says("C1", PERSON, "<@UBOT> Which paper is it?");
+    let arrived = arrival(&gate, |one| one["person"] == true).await;
+    let run = run_for(&gate, &arrived).await;
+    workspace.says_in("C1", "UMIKA", "And its price?", Some(&asked));
+    arrival(&gate, |one| one["text"] == "And its price?").await;
+    let answer = act(&gate, &run, say("a", "Laid, 90 g")).await;
+    let shown = to_judge(&gate, &answer).await;
+    assert_eq!(
+        (&shown["asker"]["by"], &shown["asker"]["user"]),
+        (&json!("other"), &json!("UMIKA"))
+    );
+    // Elsewhere it answers nobody who asked there.
+    let elsewhere = act(&gate, &run, say_in("b", "#payroll", "Laid, 90 g")).await;
+    assert_eq!(to_judge(&gate, &elsewhere).await["asker"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_edit_changes_what_was_said_and_whether_it_named_the_secretary() {
+    let (workspace, _desk, gate) = office().await;
+    let asked = workspace.says("C1", PERSON, "<@UBOT> Which paper is it?");
+    let arrived = arrival(&gate, |one| one["person"] == true).await;
+    let run = run_for(&gate, &arrived).await;
+    let lunch = workspace.says_in("C1", "UMIKA", "Lunch at noon?", Some(&asked));
+    arrival(&gate, |one| one["text"] == "Lunch at noon?").await;
+    let more = workspace.says_in("C1", PERSON, "and its weight?", Some(&asked));
+    arrival(&gate, |one| one["text"] == "and its weight?").await;
+    workspace.send_event(workspace.edit("C1", &lunch, "Lunch at one?"));
+    arrival(&gate, |one| one["text"] == "Lunch at one?").await;
+    workspace.send_event(workspace.edit("C1", &more, "<@UBOT> and its weight?"));
+    arrival(&gate, |one| one["text"] == "<@UBOT> and its weight?").await;
+
+    let request = act(&gate, &run, say("a", "Laid, 90 g")).await;
+    let shown = to_judge(&gate, &request).await;
+    assert_eq!(
+        marked(&shown["words"], &["named"]),
+        [
+            [json!("<@UBOT> Which paper is it?"), json!(true)],
+            [json!("<@UBOT> and its weight?"), json!(true)],
+        ]
+    );
+    assert_eq!(
+        marked(&shown["others"], &["by", "user"]),
+        [[json!("Lunch at one?"), json!("other"), json!("UMIKA")]]
+    );
+}
+
+#[tokio::test]
+async fn the_name_of_whoever_spoke_is_found_and_erased() {
+    let (workspace, _desk, gate) = office().await;
+    workspace.says("C1", "UMIKA", "Lunch at noon?");
+    let heard = arrival(&gate, |one| one["text"] == "Lunch at noon?").await;
+    let found = akasha(&gate, json!({ "op": "erase", "find": "Mika" }))
+        .await
+        .unwrap();
+    let ids: Vec<Value> = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].clone())
+        .collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(ids.contains(&format!("arrival:{}", heard["id"].as_str().unwrap()).into()));
+    akasha(&gate, json!({ "op": "erase", "ids": ids }))
+        .await
+        .unwrap();
+    let again = akasha(&gate, json!({ "op": "erase", "find": "Mika" }))
+        .await
+        .unwrap();
+    assert_eq!(again["items"], json!([]));
 }
 
 fn at(message: &Value) -> &str {
@@ -1078,7 +1228,13 @@ async fn only_a_reply_in_the_thread_where_the_person_spoke_is_marked_as_one() {
     let task = run_for_task(&gate, "12").await;
     let late = json!({ "to": "#proofs", "thread": asked, "text": "It is laid paper" });
     act(&gate, &task, into("f", late)).await;
-    assert_eq!(pending(&gate).await["judge"][0]["words"][0]["here"], false);
+    let shown = &pending(&gate).await["judge"][0];
+    assert_eq!(shown["words"][0]["here"], false);
+    // What others said there stays with the conversation.
+    assert_eq!(
+        (&shown["others"], &shown["asker"]),
+        (&json!([]), &Value::Null)
+    );
 }
 
 #[tokio::test]
@@ -1320,8 +1476,12 @@ async fn nothing_is_said_where_the_person_did_not_speak_to_the_assistant() {
     let (workspace, _desk, gate) = office().await;
     let task = run_for_task(&gate, "12").await;
     asked(&gate, &task, say_in("a", "#proofs", "The paper is here")).await;
-    workspace.says("C1", "UMIKA", "<@UBOT> Is the paper here?");
+    let thread = workspace.says("C1", "UMIKA", "<@UBOT> Is the paper here?");
     let asked_there = arrival(&gate, |one| one["mentions"] == true).await;
+    // What the person says there without naming the assistant may be said to
+    // Mika.
+    workspace.says_in("C1", PERSON, "I wonder too", Some(&thread));
+    arrival(&gate, |one| one["text"] == "I wonder too").await;
     let run = run_for(&gate, &asked_there).await;
     let waiting = asked(&gate, &run, say("a", "It came today")).await;
     assert_eq!(waiting["state"], "waiting");

@@ -357,7 +357,7 @@ impl Gate {
         };
         self.0.store.write(|session| {
             session.open_run(&run)?;
-            session.copy_words(&run.subject, &run_words(&run.id), now)?;
+            session.copy_said(&run.subject, &run_words(&run.id), now)?;
             session.record(
                 now,
                 "run_opened",

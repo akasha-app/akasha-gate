@@ -57,7 +57,7 @@ impl Gate {
                 }
             }
             for words in session.all_words()? {
-                if sought.is_in(&words.text.as_str().into()) {
+                if sought.is_in(&json!([words.text, words.name])) {
                     items.push(json!({ "id": format!("words:{}", words.source) }));
                 }
             }
@@ -80,7 +80,7 @@ impl Gate {
                         found.map(|one| erase_arrival(session, one)).transpose()?
                     }
                     Some(("words", source)) => {
-                        let subjects = session.change_words(source, None)?;
+                        let subjects = session.drop_words(source)?;
                         self.reconsider(session, &subjects)?;
                         (!subjects.is_empty()).then_some(())
                     }
