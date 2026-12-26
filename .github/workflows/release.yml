@@ -1,4 +1,8 @@
 name: Release
+
+# Publishing a GitHub Release, its notes written by hand, attaches the
+# archives and then moves the Homebrew formula to them. The release exists
+# before its archives do: expect some minutes without them.
 on:
   release:
     types: [published]
@@ -60,6 +64,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      sha256: ${{ steps.attach.outputs.sha256 }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -67,13 +73,35 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Attach archives and checksums
+        id: attach
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          pairs=()
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
             file="akasha-gate-$TAG-$target.tar.gz"
             sha256sum "$file" > "$file.sha256"
+            pairs+=("$target=$(cut -d' ' -f1 "$file.sha256")")
           done
           gh release upload "$TAG" ./*.tar.gz ./*.sha256 --clobber
+          echo "sha256=${pairs[*]}" >> "$GITHUB_OUTPUT"
+
+  # Pre-releases reach Homebrew too, as every version so far is one. Only a
+  # tag with a suffix, such as v0.5.0-rc.1, tries a release out without it.
+  homebrew:
+    needs: attach
+    if: ${{ !contains(github.event.release.tag_name, '-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Move the formula to the attached archives
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_DISPATCH_TOKEN }}
+          SHA256: ${{ needs.attach.outputs.sha256 }}
+        run: |
+          gh api repos/akasha-app/homebrew-tap/dispatches \
+            -f event_type=update \
+            -f "client_payload[formula]=akasha-gate" \
+            -f "client_payload[version]=$TAG" \
+            -f "client_payload[sha256]=$SHA256"

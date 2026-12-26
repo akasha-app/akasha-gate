@@ -22,6 +22,19 @@ without its leading `v`. Check that the archive holds the skill and no
 keys, records or databases. The checksums detect corruption. They do not
 authenticate the publisher. No crates are published.
 
+## Homebrew
+
+With the archives attached, the workflow dispatches to
+[akasha-app/homebrew-tap](https://github.com/akasha-app/homebrew-tap), whose
+own workflow moves `Formula/akasha-gate.rb` to the tag and its checksums.
+Pre-releases reach it too. A tag with a suffix, such as `v0.5.0-rc.1`,
+does not.
+
+The job needs the organization secret `HOMEBREW_TAP_DISPATCH_TOKEN`, a
+fine-grained token that may write the contents of the tap and nothing else.
+Without it the job fails and the release keeps its archives. Rerun that job
+once the secret is there.
+
 ## macOS signing
 
 The macOS release job runs in the GitHub `release` environment. Grant this

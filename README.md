@@ -26,15 +26,22 @@ stand-in for Slack and tried only briefly with a real workspace; see
 
 ## Install
 
-With Nix, on macOS with Apple Silicon or Linux on x86_64 or ARM64, or with
-a current stable Rust and a C compiler, from a checkout:
+With [Homebrew](https://brew.sh), on macOS with Apple Silicon or Linux on
+x86_64 or ARM64:
+
+```sh
+brew install akasha-app/tap/akasha-gate
+```
+
+With Nix on the same systems, or with a current stable Rust and a C compiler,
+from a checkout:
 
 ```sh
 nix profile install .
 cargo install --locked --path .
 ```
 
-For a published release, download the archive for your platform and the
+Without any of these, download the archive for your platform and the
 matching `.sha256` file from [GitHub Releases](https://github.com/akasha-app/akasha-gate/releases).
 In a directory containing only that pair, run
 
