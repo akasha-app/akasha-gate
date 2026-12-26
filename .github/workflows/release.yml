@@ -31,19 +31,45 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  # Runners with macOS are scarce, so the archive for it is built on Linux, and
+  # only what needs a Mac waits for one. No cache: nothing a pull request wrote
+  # reaches a release.
+  darwin:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - run: nix develop .#cross -c bash scripts/package.sh "$TAG" aarch64-apple-darwin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-macos
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   macos:
+    needs: darwin
     runs-on: macos-latest
     environment: release
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: bash scripts/package.sh "$TAG"
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-macos
+          path: dist
       - name: Sign and verify the archived CLI
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
           MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
         run: bash scripts/sign-macos.sh dist/*-aarch64-apple-darwin.tar.gz
+      # The first time the cross-built binary starts, and as it is shipped.
+      - run: bash scripts/check-package.sh dist/*-aarch64-apple-darwin.tar.gz "$TAG"
       - uses: actions/upload-artifact@v7
         with:
           name: archive-macos

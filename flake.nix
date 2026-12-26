@@ -101,6 +101,28 @@
           rust = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
         in
         {
+          # Builds for macOS on Linux: `just darwin` and the release. Apple's
+          # SDK is an input of the build alone; nothing of it is shipped.
+          cross = pkgs.mkShell {
+            packages = [
+              (rust.override { targets = [ "aarch64-apple-darwin" ]; })
+              pkgs.cargo-zigbuild
+              pkgs.just
+              pkgs.llvm # llvm-otool, to see what a binary links
+              pkgs.perl # Release stamping
+            ];
+            # What rustc targets by default; C sources follow it too.
+            MACOSX_DEPLOYMENT_TARGET = "11.0";
+            SDKROOT = pkgs.runCommand "macos-sdk-26.1" { } ''
+              mkdir -p "$out"
+              tar -xJf ${
+                pkgs.fetchurl {
+                  url = "https://github.com/joseluisq/macosx-sdks/releases/download/26.1/MacOSX26.1.sdk.tar.xz";
+                  sha256 = "beee7212d265a6d2867d0236cc069314b38d5fb3486a6515734e76fa210c784c";
+                }
+              } -C "$out" --strip-components=1
+            '';
+          };
           default = pkgs.mkShell {
             # Say why each package beyond these is here.
             packages = [
