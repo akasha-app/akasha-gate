@@ -32,5 +32,12 @@ stamp-check:
 package:
     bash scripts/package.sh v0.0.0-ci
 
+# Build everything for macOS and pack its release archive without a Mac. Run it
+# in `nix develop .#cross`. It starts nothing: the tests for macOS are run by
+# `just ci` on a Mac.
+darwin:
+    cargo zigbuild --locked --all-targets --target aarch64-apple-darwin
+    bash scripts/package.sh v0.0.0-ci aarch64-apple-darwin
+
 # Everything CI runs.
 ci: fmt-check lint test stamp-check package
