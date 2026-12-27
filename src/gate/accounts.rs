@@ -2,7 +2,7 @@
 
 use super::arriving::Hearing;
 use super::{Gate, random};
-use crate::entrance::Entrance;
+use crate::entrance::{Entrance, Role};
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::request::State;
@@ -174,6 +174,8 @@ impl Gate {
             });
             if *entrance == Entrance::Person {
                 shown["connected"] = account.connected.to_string().into();
+            }
+            if entrance.role() != Role::Run {
                 shown["signed_in"] = account.shows;
             }
             shown

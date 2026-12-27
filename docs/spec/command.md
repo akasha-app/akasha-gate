@@ -151,7 +151,7 @@ when its `revision` is not the one given, and otherwise when something changes.
 | `confirm` | `confirmed` and `unknown`, the ids that were not waiting |
 | `open-run` | `run` with `id`, `subject`, `opened`, `socket` and `directory` |
 | `self` | `run` with `id`, `subject`, `opened` and, for a conversation, where it is |
-| `accounts` | `accounts`, each with `name`, `kind`, `listening` and `actions` |
+| `accounts` | `accounts`, each with `name`, `kind`, `listening`, `actions` and, except for a run, whom Gate `signed_in` as |
 | `record` | `record`, the newest last, and `more` |
 | `rules` | `rules`, each with its `number` and the `rule` in words, and the `file` |
 | `policy` | `policy`, the text of the file, empty when there is none |
