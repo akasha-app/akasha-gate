@@ -17,6 +17,7 @@ mod root;
 mod rules;
 pub mod service;
 pub mod slack;
+pub mod slite;
 mod store;
 pub mod text;
 mod twins;

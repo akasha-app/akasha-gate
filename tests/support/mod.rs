@@ -5,6 +5,7 @@ pub mod clickup;
 pub mod github;
 pub mod shelf;
 pub mod slack;
+pub mod slite;
 
 use akasha_gate::keys::KeyStore;
 use akasha_gate::{Entrance, Gate, GateError, MasterKey, Result, Settings};
