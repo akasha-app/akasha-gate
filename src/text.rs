@@ -126,7 +126,15 @@ fn summary(out: &mut String, request: &Value) {
 }
 
 fn details(out: &mut String, request: &Value) {
-    if let Some(reach) = request["reach"].as_object() {
+    let whose = match request["as"].as_str() {
+        Some("person") => "done by you",
+        Some("app") => "done by the assistant",
+        _ => "not known",
+    };
+    let _ = writeln!(out, "  appears as: {whose}");
+    if request["reach"]["public"] == true {
+        let _ = writeln!(out, "  reaches: {}", word(&request["reach"]["kind"]));
+    } else if let Some(reach) = request["reach"].as_object() {
         let _ = writeln!(
             out,
             "  reaches: {}, {} people, {} from outside, {} apps",
@@ -242,6 +250,30 @@ mod tests {
         {
             assert_eq!(visible(text), text);
         }
+    }
+
+    #[test]
+    fn whoever_decides_is_told_in_whose_name_it_appears() {
+        let shown = |acts_as: Value| {
+            let mut out = String::new();
+            details(&mut out, &json!({ "as": acts_as }));
+            out
+        };
+        assert!(shown("person".into()).contains("appears as: done by you"));
+        assert!(shown("app".into()).contains("appears as: done by the assistant"));
+        assert!(shown(Value::Null).contains("appears as: not known"));
+    }
+
+    #[test]
+    fn where_anybody_can_see_it_nobody_is_counted() {
+        let shown = |public: bool| {
+            let mut out = String::new();
+            let reach = json!({ "kind": "public repository", "public": public,
+                                "people": 0, "outside": 0, "apps": 0 });
+            details(&mut out, &json!({ "reach": reach }));
+            out.contains("0 people")
+        };
+        assert_eq!((shown(true), shown(false)), (false, true));
     }
 
     #[test]

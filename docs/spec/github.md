@@ -20,7 +20,7 @@ go out with a text of the person's own.
 
 All of this counts as reaching others and as final. Who sees a private
 repository is looked up where the person may write; elsewhere it is unknown.
-For a public one, `reach` says that it is open to everyone and counts nobody.
+For a public one, `reach` is `public` and counts nobody.
 Labels nobody made yet and people who cannot be assigned are refused before
 anything is asked, because GitHub would invent or drop them without a word.
 The title and description of an issue are only replaced while they are still

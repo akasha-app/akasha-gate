@@ -202,6 +202,8 @@ async fn a_task_is_made_in_the_persons_name_and_known_again() {
     assert_eq!(found["class"], "reaching");
     assert_eq!(found["reach"]["people"], 2);
     assert_eq!(found["reach"]["outside"], 1);
+    assert_eq!(found["reach"]["public"], false);
+    assert_eq!(found["as"], "person");
     assert_eq!(found["notifies"], json!(["mika"]));
     assert!(found["summary"].as_str().unwrap().contains("in your name"));
     approve(&gate, &request).await;

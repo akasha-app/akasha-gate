@@ -321,6 +321,7 @@ impl Gate {
             account: account.into(),
             connection: live.connection.clone(),
             action: action.into(),
+            acts_as: Some(live.service.acts_as()),
             summary: plan.summary,
             digest: hash(
                 &json!([live.connection, action, plan.target.id, plan.payload]).to_string(),
@@ -465,8 +466,8 @@ impl Gate {
                 Some(request.id),
                 &json!({
                     "entrance": request.entrance, "subject": request.subject,
-                    "account": account, "action": action, "target": request.target,
-                    "reach": request.reach.as_ref().map(reach_in_short),
+                    "account": account, "action": action, "as": request.acts_as,
+                    "target": request.target, "reach": request.reach.as_ref().map(reach_in_short),
                     "class": class, "decided": request.decided,
                 }),
             )?;
@@ -942,7 +943,7 @@ fn parse_until(text: &str, now: Timestamp) -> Result<Timestamp> {
 }
 
 fn reach_in_short(reach: &crate::service::Reach) -> Value {
-    json!({ "kind": reach.kind, "people": reach.people, "outside": reach.outside,
+    json!({ "kind": reach.kind, "public": reach.public, "people": reach.people, "outside": reach.outside,
             "apps": reach.apps })
 }
 
@@ -972,6 +973,7 @@ pub(super) fn describe(request: &Request) -> Value {
         "subject": request.subject,
         "account": request.account,
         "action": request.action,
+        "as": request.acts_as,
         "summary": request.summary,
         "target": request.target,
         "reach": request.reach.as_ref().map(reach_in_short),

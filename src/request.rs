@@ -1,4 +1,4 @@
-use crate::service::{Facts, Reach, Reference, Target};
+use crate::service::{ActsAs, Facts, Reach, Reference, Target};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -126,6 +126,9 @@ pub struct Request {
     /// The connection of the account, which a new one under its name changes.
     pub connection: String,
     pub action: String,
+    /// Not known of a request from before Gate kept it.
+    #[serde(default, rename = "as")]
+    pub acts_as: Option<ActsAs>,
     pub summary: String,
     pub target: Target,
     /// The thread of the target it replies in.
@@ -194,5 +197,25 @@ mod tests {
         assert_eq!(Class::of(facts(Some(false), Some(false))), Class::Final);
         assert_eq!(Class::of(facts(None, Some(true))), Class::Reaching);
         assert_eq!(Class::of(facts(Some(true), Some(true))), Class::Reaching);
+    }
+
+    #[test]
+    fn a_request_an_earlier_version_kept_can_still_be_read() {
+        let kept = r##"{
+            "subject": "task:t1", "entrance": "run:r", "account": "studio",
+            "connection": "c", "action": "message.post", "summary": "Post a message",
+            "target": { "id": "C1", "name": "#proofs" },
+            "reach": { "kind": "private channel", "people": 2, "outside": 0, "apps": 0,
+                       "members": ["U1", "U2"] },
+            "class": "reaching", "notifies": [], "reason": null, "editable": true,
+            "judged": null, "state": "waiting", "why": null, "decided": null,
+            "decided_at": null, "outcome": null, "mark": "m", "digest": "d",
+            "created": "2026-12-21T09:00:00Z", "updated": "2026-12-21T09:00:00Z",
+            "expires": "2026-12-22T09:00:00Z", "sent_at": null, "round": 1,
+            "unattended": false, "looked": false, "lifted": false, "earlier": null
+        }"##;
+        let request: Request = serde_json::from_str(kept).unwrap();
+        assert_eq!(request.acts_as, None);
+        assert!(!request.reach.unwrap().public);
     }
 }

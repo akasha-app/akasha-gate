@@ -2,8 +2,8 @@
 //! person opens.
 
 use akasha_gate::service::{
-    Caller, Connector, Facts, Keys, May, Note, Person, Plan, Reach, Reference, Reworded, Sent,
-    Service, SignedIn, Target, Task,
+    ActsAs, Caller, Connector, Facts, Keys, May, Note, Person, Plan, Reach, Reference, Reworded,
+    Sent, Service, SignedIn, Target, Task,
 };
 use akasha_gate::{GateError, Result};
 use jiff::Timestamp;
@@ -113,6 +113,10 @@ impl Connector for Board {
 impl Service for Board {
     fn actions(&self) -> &'static [(&'static str, bool)] {
         &[("note.pin", false), ("messages.list", true)]
+    }
+
+    fn acts_as(&self) -> ActsAs {
+        ActsAs::App
     }
 
     fn person(&self) -> Option<&dyn Person> {

@@ -109,6 +109,9 @@ pub trait Service: Send + Sync {
     /// Every action Gate has code for, and whether it only reads.
     fn actions(&self) -> &'static [(&'static str, bool)];
 
+    /// In whose name what Gate does appears there.
+    fn acts_as(&self) -> ActsAs;
+
     /// Looks up what a name in a rule stands for.
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>>;
 
@@ -282,11 +285,24 @@ pub struct Target {
     pub unsure: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActsAs {
+    /// It appears as done by the person themselves.
+    Person,
+    /// It appears as done by the assistant's own app.
+    App,
+}
+
 /// Who sees what is sent to a target.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reach {
     /// Such as “public channel”.
     pub kind: String,
+    /// Whether anybody at all can see it, also without an account. Nobody is
+    /// counted then.
+    #[serde(default)]
+    pub public: bool,
     pub people: usize,
     /// How many of them are guests or belong to another organization.
     pub outside: usize,

@@ -200,6 +200,7 @@ async fn a_note_is_written_in_the_persons_name_and_known_again() {
     let found = shown(&gate, &request).await;
     assert_eq!(found["class"], "reaching");
     assert_eq!(found["reach"], Value::Null);
+    assert_eq!(found["as"], "person");
     assert!(found["summary"].as_str().unwrap().contains("in your name"));
     approve(&gate, &request).await;
     until_state(&gate, &request["id"], "done").await;

@@ -469,6 +469,7 @@ mod tests {
             account: "studio".into(),
             connection: "c".into(),
             action: "message.post".into(),
+            acts_as: None,
             summary: "Post a message".into(),
             target: Target {
                 id: "C1".into(),

@@ -330,6 +330,8 @@ async fn a_comment_goes_out_in_the_persons_name_once_they_agree() {
     assert_eq!(found["target"]["name"], "acme/press");
     assert_eq!(found["reach"]["people"], 2);
     assert_eq!(found["reach"]["outside"], 1);
+    assert_eq!(found["reach"]["public"], false);
+    assert_eq!(found["as"], "person");
     assert_eq!(found["notifies"], json!(["@mika"]));
     let summary = found["summary"].as_str().unwrap();
     assert!(summary.contains("in your name"), "{summary}");
@@ -518,6 +520,7 @@ async fn a_repository_made_public_is_asked_about_again() {
         (found["why"] == "reach_grew").then_some(found)
     })
     .await;
+    assert_eq!(found["reach"]["public"], true);
     let kind = found["reach"]["kind"].as_str().unwrap();
     assert!(kind.contains("everyone on the internet"), "{kind}");
 }

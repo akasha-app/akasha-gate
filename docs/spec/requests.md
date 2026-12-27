@@ -26,9 +26,9 @@ when the run that asked has ended.
 
 ## What is shown
 
-Whoever decides sees the whole text as it will be sent, where it goes, how
-many people and apps see it and how many of them come from outside, whom it
-notifies, and the assistant's reason, marked as the assistant's. What Gate
+Whoever decides sees the whole text as it will be sent, where it goes, in
+whose name it appears there, how many people and apps see it and how many of
+them come from outside, or that anybody can, whom it notifies, and the assistant's reason, marked as the assistant's. What Gate
 could not find out is null.
 
 With it come the `words` the request rests on: what the person typed in the
