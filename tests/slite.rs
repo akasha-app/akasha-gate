@@ -61,6 +61,7 @@ async fn only_what_comes_after_connecting_is_news_and_nobody_is_named() {
     assert_eq!(made["item"]["kind"], "note");
     assert_eq!(made["place"]["name"], "Handbook");
     assert_eq!(made["text"], "About New paper");
+    ids_tell_nothing(&made, &["paper", "Handbook"]);
     assert_eq!(
         (&made["by"], &made["user"], &made["person"]),
         (&Value::Null, &Value::Null, &json!(false))

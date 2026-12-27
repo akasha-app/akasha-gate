@@ -34,7 +34,9 @@ lies within, and for a task that is shown in more than one list, those of each.
 Every task the person can see counts, not only their own. What is new in one
 [arrives](changes.md): the task itself, comments, and that it stands another way
 now. ClickUp does not say who changed a task. `for_person` is true where the
-person is assigned to the task, mentioned in a comment or assigned to one.
+person is assigned to the task, mentioned in a comment or assigned to one. Where
+a task is due on a day without a time, ClickUp gives 4 in the morning where
+whoever set it was.
 
 Replies are looked for below the latest comments of a task only. One below an
 older comment does not arrive.

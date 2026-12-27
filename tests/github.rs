@@ -110,6 +110,7 @@ async fn what_was_there_before_is_no_news_and_what_comes_after_is() {
         json!({ "id": "repo:3", "name": "acme/press" })
     );
     assert_eq!(made["text"], "About New paper");
+    ids_tell_nothing(&made, &["paper", MIKA, "acme"]);
     assert_eq!(made["user_name"], MIKA);
     assert_eq!(made["by"], "other");
     assert_eq!(made["for_person"], false);
