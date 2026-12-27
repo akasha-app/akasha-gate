@@ -44,6 +44,48 @@ pub trait Connector: Send + Sync {
     fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>>;
 
     fn open(&self, account: &str, profile: &Value, keys: Keys) -> Result<Arc<dyn Service>>;
+
+    /// The way to connect without keys made by hand, where there is one.
+    fn guide(&self) -> Option<&dyn Guide> {
+        None
+    }
+}
+
+/// Connects an account by the leave the person gives in their browser.
+pub trait Guide: Send + Sync {
+    /// The names of the keys it takes to begin. They are never kept.
+    fn keys(&self) -> &'static [&'static str];
+
+    /// Refuses keys that cannot be right, before anything is made with them.
+    fn check(&self, keys: &Keys) -> Result<()>;
+
+    /// Makes at the service what the person has to allow. The service sends
+    /// their browser to `back`, with `state`. An error leaves nothing behind
+    /// that is known of.
+    fn begin<'a>(
+        &'a self,
+        keys: &'a Keys,
+        back: &'a str,
+        state: &'a str,
+    ) -> Task<'a, Result<Begun>>;
+}
+
+pub struct Begun {
+    /// Where the person allows it.
+    pub link: String,
+    pub setup: Arc<dyn Setup>,
+}
+
+/// What was made for an account that is not connected yet.
+pub trait Setup: Send + Sync {
+    /// Trades the code the browser came back with for the account's keys, and
+    /// for who the person is there.
+    fn finish<'a>(&'a self, code: &'a str) -> Task<'a, Result<(Keys, String)>>;
+
+    /// Removes what was made, and says whether it did. What one of the
+    /// `connected` accounts uses stays, and so it does with an error when that
+    /// cannot be told.
+    fn undo<'a>(&'a self, connected: &'a [Keys]) -> Task<'a, Result<bool>>;
 }
 
 pub struct SignedIn {

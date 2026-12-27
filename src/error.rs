@@ -15,6 +15,8 @@ pub enum GateError {
     AccountExists,
     #[error("the first version connects one account of this kind")]
     OneAccountOnly,
+    #[error("no setup waits under this state; begin again")]
+    UnknownSetup,
     #[error("the new keys belong to another account; remove this one and connect that one")]
     AccountDiffers,
     #[error("Gate has no code for this action on this account, so it is refused")]
@@ -79,6 +81,7 @@ impl GateError {
             Self::UnknownAccount => "unknown_account",
             Self::AccountExists => "account_exists",
             Self::OneAccountOnly => "one_account_only",
+            Self::UnknownSetup => "unknown_setup",
             Self::AccountDiffers => "account_differs",
             Self::UnknownAction => "unknown_action",
             Self::UnknownTarget => "unknown_target",

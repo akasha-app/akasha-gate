@@ -66,7 +66,7 @@ impl Gate {
         })
     }
 
-    fn connector(&self, kind: &str) -> Result<&Arc<dyn Connector>> {
+    pub(super) fn connector(&self, kind: &str) -> Result<&Arc<dyn Connector>> {
         self.0
             .connectors
             .iter()
@@ -85,21 +85,31 @@ impl Gate {
         }
         for account in accounts {
             let connector = self.connector(&account.kind)?;
-            let mut keys = Keys::default();
-            for key in connector.keys() {
-                if let Some(value) = self.0.vault.reveal(&key_name(&account.name, key))? {
-                    keys.0.insert((*key).into(), value);
-                }
-            }
             // The vault stays behind when `data` moves to another computer.
             // The person can only hand the keys over again to a Gate that runs.
-            if keys.0.len() < connector.keys().len() {
+            let Some(keys) = self.kept_keys(&account.name, connector.as_ref())? else {
                 continue;
-            }
+            };
             let service = connector.open(&account.name, &account.profile, keys)?;
             self.go_live(&account, service);
         }
         Ok(())
+    }
+
+    /// The keys of an account, when the vault has all of them.
+    pub(super) fn kept_keys(
+        &self,
+        account: &str,
+        connector: &dyn Connector,
+    ) -> Result<Option<Keys>> {
+        let mut keys = Keys::default();
+        for key in connector.keys() {
+            let Some(value) = self.0.vault.reveal(&key_name(account, key))? else {
+                return Ok(None);
+            };
+            keys.0.insert((*key).into(), value);
+        }
+        Ok(Some(keys))
     }
 
     fn go_live(&self, account: &Account, service: Arc<dyn Service>) {
@@ -171,10 +181,10 @@ impl Gate {
         Ok(json!({ "accounts": shown.collect::<Vec<_>>() }))
     }
 
-    fn keys_for(&self, connector: &dyn Connector, asked: &Asked) -> Result<Keys> {
+    pub(super) fn keys_for(&self, names: &[&str], asked: &Asked) -> Result<Keys> {
         let given = asked.object("keys");
         let mut keys = Keys::default();
-        for name in connector.keys() {
+        for name in names {
             let key = given[name]
                 .as_str()
                 .map(str::trim)
@@ -190,18 +200,17 @@ impl Gate {
 
     pub(super) async fn connect(&self, asked: &Asked) -> Result<Value> {
         let name = asked.need("account")?;
-        let plain = name.len() <= 32
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-        if !plain {
-            return Err(GateError::malformed(
-                "an account's name is up to 32 lower-case letters, digits and -",
-            ));
-        }
+        check_name(name)?;
         let connector = Arc::clone(self.connector(asked.need("kind")?)?);
-        let keys = self.keys_for(connector.as_ref(), asked)?;
+        let keys = self.keys_for(connector.keys(), asked)?;
         let _changing = self.0.changing.lock().await;
+        self.check_vacant(name, connector.as_ref())?;
+        let person = asked.text("person").unwrap_or_default();
+        self.join(name, connector.as_ref(), keys, person).await
+    }
+
+    /// Whether an account of this name and kind can be added.
+    pub(super) fn check_vacant(&self, name: &str, connector: &dyn Connector) -> Result<()> {
         let accounts = self.0.store.read(|session| session.accounts())?;
         if accounts.iter().any(|account| account.name == name) {
             return Err(GateError::AccountExists);
@@ -209,9 +218,19 @@ impl Gate {
         if !connector.many() && accounts.iter().any(|one| one.kind == connector.kind()) {
             return Err(GateError::OneAccountOnly);
         }
-        let signed_in = connector
-            .sign_in(&keys, asked.text("person").unwrap_or_default())
-            .await?;
+        Ok(())
+    }
+
+    /// Adds the account. The caller holds `changing` and knows that the name
+    /// is vacant.
+    pub(super) async fn join(
+        &self,
+        name: &str,
+        connector: &dyn Connector,
+        keys: Keys,
+        person: &str,
+    ) -> Result<Value> {
+        let signed_in = connector.sign_in(&keys, person).await?;
         let service = connector.open(name, &signed_in.profile, keys.clone())?;
         let caught_up = match service.person() {
             // What the person says from here on is for the secretary.
@@ -251,7 +270,7 @@ impl Gate {
         let _changing = self.0.changing.lock().await;
         let account = self.0.store.read(|session| session.account(name))?;
         let connector = Arc::clone(self.connector(&account.kind)?);
-        let keys = self.keys_for(connector.as_ref(), asked)?;
+        let keys = self.keys_for(connector.keys(), asked)?;
         let person = account.profile["person"].as_str().unwrap_or_default();
         let signed_in = connector.sign_in(&keys, person).await?;
         if signed_in.identity != account.identity {
@@ -340,6 +359,16 @@ impl Gate {
         self.0.posts.notify_one();
         Ok(json!({ "removed": name }))
     }
+}
+
+pub(super) fn check_name(name: &str) -> Result<()> {
+    let plain = name.len() <= 32
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    plain.then_some(()).ok_or_else(|| {
+        GateError::malformed("an account's name is up to 32 lower-case letters, digits and -")
+    })
 }
 
 const GREETING: &str = "Akasha Gate is connected to this workspace. \
