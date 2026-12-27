@@ -442,3 +442,81 @@ async fn a_note_that_cannot_be_placed_does_not_hold_up_the_others() {
     let arrived = arrival(&gate, |one| one["item"]["title"] == "Paper").await;
     assert_eq!(arrived["place"]["name"], "Handbook");
 }
+
+async fn edits(gate: &Gate, note: &str, key: &str, title: &str) -> Value {
+    let run = run_for_task(gate, "t1").await;
+    let mut asks = to_do("note.update", json!({ "note": note, "title": title }));
+    asks["key"] = key.into();
+    let request = asked(gate, &run, asks).await;
+    approve(gate, &request).await;
+    until_state(gate, &request["id"], "done").await["request"].clone()
+}
+
+/// While they are deaf, looks find nothing.
+fn deaf(shelves: &Shelves, is_so: bool) {
+    shelves.room.lock().unwrap().broken = is_so.then(|| "orderBy".into());
+}
+
+#[tokio::test]
+async fn an_edition_of_somebody_else_is_never_taken_for_gates_own() {
+    let (shelves, _desk, gate) = shelves().await;
+    let before = shelves.note("handbook", "Paper", ago(60));
+    let after = shelves.note("handbook", "Ink", ago(60));
+    deaf(&shelves, true);
+    shelves.change(&before, |one| one.text = "Theirs".into());
+    edits(&gate, &before, "before", "Thin paper").await;
+    edits(&gate, &after, "after", "Blue ink").await;
+    shelves.change(&after, |one| one.text = "Theirs".into());
+    deaf(&shelves, false);
+    for title in ["Thin paper", "Blue ink"] {
+        let found = arrival(&gate, |one| one["item"]["title"] == title).await;
+        assert_eq!(found["what"], "changed", "{title}");
+        assert_eq!(found.get("own"), None, "{title}");
+    }
+}
+
+#[tokio::test]
+async fn all_that_only_gate_did_is_marked_however_quickly_it_came() {
+    let (shelves, _desk, gate) = shelves().await;
+    let note = shelves.note("handbook", "Paper", ago(60));
+    deaf(&shelves, true);
+    edits(&gate, &note, "first", "Thin paper").await;
+    let last = edits(&gate, &note, "second", "Thinner paper").await;
+    deaf(&shelves, false);
+    let own = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(own["own"], last["id"]);
+    a_while().await;
+    for one in arrivals(&gate).await {
+        assert!(one["kind"] != "change" || one["own"] == last["id"], "{one}");
+    }
+}
+
+#[tokio::test]
+async fn an_edition_whose_answer_was_lost_is_gates_own_only_if_it_is_the_last() {
+    for (title, is_own) in [("Paper", true), ("Ink", false)] {
+        let (shelves, _desk, gate) = shelves().await;
+        let note = shelves.note("handbook", title, ago(60));
+        deaf(&shelves, true);
+        let run = run_for_task(&gate, "t1").await;
+        let input = json!({ "note": note, "title": "New" });
+        let request = asked(&gate, &run, to_do("note.update", input)).await;
+        shelves.room.lock().unwrap().fault = Some(Fault::LosesTheAnswer);
+        if !is_own {
+            // Before it is looked for: it was read, sent and is read again.
+            let theirs = note.clone();
+            meanwhile(&shelves, &format!("/{note}"), 3, move |room| {
+                let found = room.notes.iter_mut().find(|one| one.id == theirs);
+                let found = found.unwrap();
+                assert_eq!(found.title, "New");
+                found.text = "Theirs".into();
+                found.edited = ago(-1);
+            });
+        }
+        approve(&gate, &request).await;
+        until_state(&gate, &request["id"], "done").await;
+        deaf(&shelves, false);
+        let found = arrival(&gate, |one| one["what"] == "changed").await;
+        let own = is_own.then_some(&request["id"]);
+        assert_eq!(found.get("own"), own, "{title}");
+    }
+}

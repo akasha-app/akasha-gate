@@ -226,13 +226,15 @@ impl Hub {
             let twins = self.twins_of(target, payload, Twins::since()).await;
             self.twins.note(mark, twins)?;
             let made = self.rest.send(Method::POST, &path, &body).await?.body;
+            self.opened
+                .has_added(&id_of(&made), time(&made["created_at"]));
             return reference(id_of(&made), &made);
         }
         let number = payload["number"].as_str().unwrap_or_default();
         let path = ["repos", owner, name, "issues", number];
         // Nothing has left yet, whatever comes of this.
-        let before = match self.rest.get(&path, &[]).await {
-            Ok(before) => before.body,
+        let (now, before) = match self.rest.get(&path, &[]).await {
+            Ok(answer) => (answer.now(), answer.body),
             Err(Trouble::Refused(why)) => return Err(Trouble::Refused(why)),
             Err(_) => return Err(Trouble::NeverLeft),
         };
@@ -242,14 +244,21 @@ impl Hub {
         if action == "issue.update" && payload["before"] != texts_of(&before) {
             return Err(Trouble::Refused("changed_meanwhile"));
         }
+        let updated = time(&before["updated_at"]);
+        self.opened.is_about_to_act(&id_of(&before), updated, now);
         let below = |list| ["repos", owner, name, "issues", number, list];
-        let send = async |method, path: &[&str], body| self.rest.send(method, path, &body).await;
+        let send = async |method, path: &[&str], body| {
+            let sent = self.rest.send(method, path, &body).await;
+            self.opened.came_to(&id_of(&before), sent)
+        };
         match action {
             "comment.post" => {
                 let twins = self.twins_of(target, payload, Twins::since()).await;
                 self.twins.note(mark, twins)?;
                 let body = json!({ "body": payload["text"] });
                 let made = send(Method::POST, &below("comments"), body).await?.body;
+                self.opened
+                    .has_added(&id_of(&before), time(&made["created_at"]));
                 return reference(format!("comment:{}", made["id"]), &made);
             }
             "issue.update" => {
@@ -264,6 +273,8 @@ impl Hub {
             "issue.close" => {
                 let body = json!({ "state": "closed", "state_reason": payload["reason"] });
                 let closed = send(Method::PATCH, &path, body).await?.body;
+                let updated = time(&closed["updated_at"]);
+                self.opened.has_changed(&id_of(&before), updated);
                 return reference(closing_of(&closed), &closed);
             }
             "issue.reopen" => {
@@ -292,8 +303,10 @@ impl Hub {
         // It is done. What it came to is only needed to know it again.
         let after = match self.rest.get(&path, &[]).await {
             Ok(after) => after.body,
-            Err(_) => before.clone(),
+            Err(_) => return Ok(brought_to(&before, &before, mark)),
         };
+        let updated = time(&after["updated_at"]);
+        self.opened.has_changed(&id_of(&before), updated);
         Ok(brought_to(&before, &after, mark))
     }
 
@@ -375,7 +388,15 @@ impl Hub {
                 id: closing_of(&issue),
                 link: link_of(&issue),
             },
-            _ => brought_to(&Value::Null, &issue, mark),
+            _ => {
+                let updated = time(&issue["updated_at"]);
+                let before = match self.opened.is_by_gate(&id_of(&issue), updated) {
+                    true => &Value::Null,
+                    // Somebody else can have changed it since.
+                    false => &issue,
+                };
+                brought_to(before, &issue, mark)
+            }
         }))
     }
 }

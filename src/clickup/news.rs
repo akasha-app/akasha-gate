@@ -33,6 +33,7 @@ impl Source for Hub {
             let Some(window) = window else {
                 return Ok(look);
             };
+            self.opened.looks_from(window);
             let mut seen = BTreeSet::new();
             for team in items(&teams.body["teams"]) {
                 // It is not told whether that very moment counts.
@@ -171,7 +172,7 @@ impl Hub {
         if let Some(at) = updated.filter(|at| reasons.leave_open(*at)) {
             let id = format!("{}:changed@{}", item.id, at.as_millisecond());
             changes.push(Change {
-                own: Some(version_of(task)),
+                own: (!reasons.is_mixed()).then(|| version_of(task)),
                 ..change(id, at, "changed", &Value::Null)
             });
         }

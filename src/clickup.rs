@@ -15,7 +15,7 @@ mod reading;
 
 use crate::error::{GateError, Result};
 use crate::polling::{self, Opened};
-use crate::rest::{Rest, Trouble};
+use crate::rest::{Answer, Rest, Trouble};
 use crate::service::{
     ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, May, Plan, Reach, Reference, Reworded,
     Sent, Service, SignedIn, Target, Task, Who,
@@ -194,8 +194,12 @@ impl Hub {
     }
 
     async fn task(&self, id: &str) -> Result<Value, Trouble> {
+        Ok(self.look_at(id).await?.body)
+    }
+
+    async fn look_at(&self, id: &str) -> Result<Answer, Trouble> {
         let query = [("include_markdown_description", "true")];
-        Ok(self.rest.get(&["task", id], &query).await?.body)
+        self.rest.get(&["task", id], &query).await
     }
 
     fn item(&self, task: &Value) -> Item {

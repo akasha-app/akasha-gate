@@ -766,3 +766,29 @@ async fn what_is_said_in_the_second_of_a_look_arrives_with_the_next() {
     a_while().await;
     assert_eq!(arrivals(&gate).await.len(), 2);
 }
+
+#[tokio::test]
+async fn a_change_of_somebody_else_is_never_taken_for_gates_own() {
+    let (hub, _desk, gate) = hub().await;
+    let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
+    hub.change(id, |one| one.title = "Thin paper".into());
+    // Its times have whole seconds, and the two are not to share one.
+    hub.room.lock().unwrap().behind = SignedDuration::from_secs(-5);
+    let input = at_12(json!({ "assignees": MIKA }));
+    done(&gate, "assignees.add", input).await;
+    hub.notify(id, "subscribed", now());
+    let found = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(found["item"]["title"], "Thin paper");
+    assert_eq!(found.get("own"), None);
+}
+
+#[tokio::test]
+async fn a_change_only_gate_made_is_marked() {
+    let (hub, _desk, gate) = hub().await;
+    let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
+    let input = at_12(json!({ "assignees": MIKA }));
+    let request = done(&gate, "assignees.add", input).await;
+    hub.notify(id, "subscribed", now());
+    let own = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(own["own"], request["id"]);
+}

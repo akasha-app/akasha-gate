@@ -11,6 +11,13 @@ made it. No run is opened for one, and nothing said in one supports a request.
 
 Gate acts in such a service with the person's own key, so that what it does
 there is done in their name. What it did for a request is marked as its `own`.
+Where somebody else changed the item too, before Gate or after it, and the
+service shows both as one change, that change is not marked: better that Akasha
+looks at something Gate did than that it passes over what others did. The same
+holds when Gate cannot tell, such as after it was restarted before it knew how a
+request ended. What others change in the very moment in which Gate changes the
+item, or within seconds after Gate made it or commented on it, can still go
+unnoticed.
 
 ## What arrives
 

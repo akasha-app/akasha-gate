@@ -15,7 +15,7 @@ mod reading;
 
 use crate::error::{GateError, Result};
 use crate::polling::{self, Opened};
-use crate::rest::{Rest, Trouble};
+use crate::rest::{Answer, Rest, Trouble};
 use crate::service::{
     ActsAs, Caller, Connector, Ear, Item, Keys, May, Plan, Reach, Reference, Sent, Service,
     SignedIn, Target, Task,
@@ -168,8 +168,11 @@ fn target_below(note: &Value, above: &[Value], unsure: bool) -> Target {
 
 impl Hub {
     async fn note(&self, id: &str) -> Result<Value, Trouble> {
-        let query = [("format", "md")];
-        Ok(self.rest.get(&["notes", id], &query).await?.body)
+        Ok(self.look_at(id).await?.body)
+    }
+
+    async fn look_at(&self, id: &str) -> Result<Answer, Trouble> {
+        self.rest.get(&["notes", id], &[("format", "md")]).await
     }
 
     /// Where a note lies, as `notes` shows it.
