@@ -246,6 +246,12 @@ impl Gate {
         action: &Matched,
         now: Timestamp,
     ) -> Result<Option<Rule>> {
+        // The names in the rules stand for what they mean at the account that
+        // is connected now, so they say nothing about one it replaced.
+        let account = session.account(action.account)?;
+        if account.connection != action.connection {
+            return Err(GateError::UnknownAccount);
+        }
         let found = rules::judge(
             rules,
             action.account,

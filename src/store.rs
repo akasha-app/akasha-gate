@@ -784,6 +784,13 @@ impl Session<'_> {
         Ok(dropped)
     }
 
+    /// Drops everything that arrived over an account and nobody confirmed.
+    pub fn drop_arrivals_of(&self, account: &str) -> Result<()> {
+        self.tx
+            .execute("DELETE FROM arrivals WHERE account = ?1", [account])?;
+        Ok(())
+    }
+
     /// Takes out the account's gap of dropped arrivals and returns its start.
     pub fn take_gap(&self, account: &str) -> Result<Option<Timestamp>> {
         let body: Option<String> = self

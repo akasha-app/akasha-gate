@@ -42,7 +42,7 @@ const OPERATIONS: &[Operation] = &[
         "set-up",
         &[Person, Akasha],
         &["account", "back"],
-        &["kind", "keys"],
+        &["kind", "keys", "replace"],
     ),
     operation(
         "set-up-done",
@@ -51,7 +51,7 @@ const OPERATIONS: &[Operation] = &[
         &["code", "refused"],
     ),
     operation("rekey", &[Person], &["account"], &["keys"]),
-    operation("disconnect", &[Person], &["account"], &[]),
+    operation("disconnect", &[Person, Akasha], &["account"], &[]),
     operation("policy", &[Person, Akasha], &[], &[]),
     operation("rules", &[Person, Akasha], &[], &[]),
     operation(
@@ -132,7 +132,7 @@ fn kind(field: &str) -> Kind {
         "to" | "ids" => Kind::Texts,
         "input" | "keys" => Kind::Object,
         "request" => Kind::Request,
-        "goes_on" => Kind::Flag,
+        "goes_on" | "replace" => Kind::Flag,
         _ => Kind::Text,
     }
 }

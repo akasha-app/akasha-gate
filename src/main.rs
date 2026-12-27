@@ -28,7 +28,8 @@ Run it:
 You:
   connect ACCOUNT          sign in; asks for the keys [--kind slack] --person MEMBER
   set-up ACCOUNT BACK      have the app made; asks for one token and answers with a link
-                           to allow it. Slack sends the browser to the address BACK
+                           to allow it. Slack sends the browser to the address BACK.
+                           [--replace true] in the place of the account of that name
   set-up-done STATE        --code CODE or --refused WHY, as the browser came back with them
   rekey ACCOUNT            replace its keys
   disconnect ACCOUNT       remove it with its keys

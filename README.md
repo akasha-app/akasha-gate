@@ -120,7 +120,10 @@ you do not finish.
 The answer names the workspace, the app and you. The app greets you in a direct
 message. Invite it to the channels it should know about: `/invite @Akasha`.
 
-To undo it, run `akasha-gate disconnect studio` and delete the app in Slack.
+To undo it, run `akasha-gate disconnect studio`. The app stays in Slack;
+delete it on <https://api.slack.com/apps>. To connect anew, also in another
+workspace, add `--replace true` to `set-up`. The account goes on working until the
+new connection stands.
 
 ## Live with it
 
