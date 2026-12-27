@@ -121,7 +121,7 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
         below: (thread != time).then(|| format!("{channel}/{thread}")),
         target: Target {
             id: channel.into(),
-            name: String::new(),
+            ..Target::default()
         },
         position: direct.then(|| at.max(time).into()),
         body,

@@ -10,12 +10,16 @@ use serde_json::{Value, json};
 
 /// What an arrival holds that somebody wrote.
 const WRITTEN: &[&str] = &[
-    "text",
-    "material",
-    "user_name",
-    "channel_name",
-    "text_before",
-    "text_sent",
+    "/text",
+    "/material",
+    "/user_name",
+    "/channel_name",
+    "/text_before",
+    "/text_sent",
+    "/item/name",
+    "/item/title",
+    "/item/assignees",
+    "/place/name",
 ];
 
 impl Gate {
@@ -50,7 +54,8 @@ impl Gate {
             for arrival in session.arrivals(true, usize::MAX)?.0 {
                 if WRITTEN
                     .iter()
-                    .any(|field| sought.is_in(&arrival.body[*field]))
+                    .filter_map(|field| arrival.body.pointer(field))
+                    .any(|value| sought.is_in(value))
                     || sought.is_in(&arrival.body["decided"]["why"])
                 {
                     items.push(json!({ "id": format!("arrival:{}", arrival.id) }));
@@ -138,7 +143,7 @@ fn erase_request(session: &Session, arrivals: &[Queued], number: &str) -> Result
 fn erase_arrival(session: &Session, arrival: &Queued) -> Result<()> {
     let mut body = arrival.body.clone();
     for field in WRITTEN {
-        match body.get_mut(*field) {
+        match body.pointer_mut(field) {
             Some(Value::Array(list)) => list.clear(),
             Some(one) => *one = "".into(),
             None => {}

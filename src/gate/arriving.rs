@@ -6,11 +6,11 @@ use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::request::State;
 use crate::rules::{Pinned, Verdict};
-use crate::service::{Arrival, Ear, What, Whose};
+use crate::service::{Arrival, Change, Ear, Target, What, Whose};
 use crate::store::{Account, By, Queued, Session, Words};
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -71,6 +71,29 @@ impl Hearing {
             account.heard = Some(heard);
             session.save_account(&account)
         })
+    }
+
+    /// Notes that the connection stands. `misses` tells whether something can
+    /// be missing from the time in which it did not.
+    fn stand(&self, misses: bool) -> Result<Account> {
+        let gate = self.gate()?;
+        let now = gate.now();
+        let account = gate.0.store.write(|session| {
+            let mut account = self.current(session)?;
+            if let Some(from) = account.heard.filter(|_| misses) {
+                let gap = gap(&self.account, "away", from, now, now);
+                session.queue(&gap, false)?;
+            }
+            account.heard = Some(now);
+            session.save_account(&account)?;
+            session.record(now, "listening", None, &json!({ "account": self.account }))?;
+            Ok(account)
+        })?;
+        *self.heard.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+        gate.0.arrived.send_replace(());
+        gate.0.posts.notify_one();
+        gate.0.acts.notify_one();
+        Ok(account)
     }
 }
 
@@ -145,7 +168,7 @@ impl Ear for Hearing {
         let rules = gate.rules_at_hand();
         let most = gate.0.preferences.arrivals as usize;
         gate.0.store.write(|session| {
-            self.current(session)?;
+            let account = self.current(session)?;
             let mut new = HashSet::new();
             for arrival in arrivals {
                 let id = format!("{}:{}", self.account, arrival.id);
@@ -162,18 +185,11 @@ impl Ear for Hearing {
                 let free = arrival.direct && arrival.whose == Whose::Person;
                 let never = match &rules {
                     Some(rules) if !free => {
-                        let matched = Matched {
-                            connection: &self.connection,
-                            account: &self.account,
-                            action: READING,
-                            target: &arrival.target.id,
-                        };
-                        let rule = gate.judge(session, rules, &matched, now)?;
-                        rule.is_some_and(|rule| rule.decision == Verdict::Never)
+                        gate.is_kept_from_akasha(session, rules, &account, &arrival.target, now)?
                     }
                     _ => false,
                 };
-                let target = (!free).then(|| arrival.target.id.clone());
+                let target = (!free).then(|| to_kept(&arrival.target));
                 self.keep_words(&gate, session, &arrival, target.as_deref(), never, now)?;
                 if never {
                     continue;
@@ -205,27 +221,7 @@ impl Ear for Hearing {
                 };
                 session.queue(&queued, arrival.whose != Whose::Person)?;
             }
-            for (account, mut from, to) in session.drop_arrivals(most)? {
-                // One gap that grows, or the gaps would pile up instead. It
-                // gets a new id, so that confirming it as it was before does
-                // not confirm what was added.
-                let before = session.take_gap(&account)?;
-                let begins = before.is_none();
-                if let Some(before) = before {
-                    from = from.min(before);
-                }
-                session.queue(&gap(&account, "dropped", from, to, now), false)?;
-                if !begins {
-                    continue;
-                }
-                session.record(
-                    now,
-                    "arrivals_dropped",
-                    None,
-                    &json!({ "account": account, "from": from, "to": to }),
-                )?;
-            }
-            Ok(())
+            drop_oldest(session, most, now)
         })?;
         gate.0.arrived.send_replace(());
         gate.0.posts.notify_one();
@@ -233,24 +229,64 @@ impl Ear for Hearing {
     }
 
     fn connected(&self) -> Result<Option<String>> {
+        Ok(self.stand(true)?.caught_up)
+    }
+
+    fn resumed(&self) -> Result<()> {
+        self.stand(false).map(|_| ())
+    }
+
+    fn position(&self) -> Result<Option<String>> {
+        let gate = self.gate()?;
+        let account = gate.0.store.read(|session| self.current(session))?;
+        Ok(account.caught_up)
+    }
+
+    fn changed(&self, changes: Vec<Change>) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
         let gate = self.gate()?;
         let now = gate.now();
-        let account = gate.0.store.write(|session| {
-            let mut account = self.current(session)?;
-            if let Some(from) = account.heard {
-                let gap = gap(&self.account, "away", from, now, now);
-                session.queue(&gap, false)?;
+        // Where the rules are not at hand they are applied when Akasha asks.
+        let rules = gate.rules_at_hand();
+        let most = gate.0.preferences.arrivals as usize;
+        gate.0.store.write(|session| {
+            let account = self.current(session)?;
+            for change in changes {
+                let id = format!("{}:{}", self.account, change.id);
+                if !session.see(&id, now, &self.account, None)? {
+                    continue;
+                }
+                if let Some(rules) = &rules
+                    && gate.is_kept_from_akasha(session, rules, &account, &change.target, now)?
+                {
+                    continue;
+                }
+                let queued = Queued {
+                    id,
+                    at: now,
+                    account: Some(self.account.clone()),
+                    target: Some(to_kept(&change.target)),
+                    body: body_of(change, &account.kind),
+                };
+                session.queue(&queued, true)?;
             }
-            account.heard = Some(now);
-            session.save_account(&account)?;
-            session.record(now, "listening", None, &json!({ "account": self.account }))?;
-            Ok(account)
+            drop_oldest(session, most, now)
         })?;
-        *self.heard.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
         gate.0.arrived.send_replace(());
-        gate.0.posts.notify_one();
-        gate.0.acts.notify_one();
-        Ok(account.caught_up)
+        Ok(())
+    }
+
+    fn skipped(&self, from: Timestamp, to: Timestamp) -> Result<()> {
+        let gate = self.gate()?;
+        let now = gate.now();
+        gate.0.store.write(|session| {
+            self.current(session)?;
+            session.queue(&gap(&self.account, "away", from, to, now), false)
+        })?;
+        gate.0.arrived.send_replace(());
+        Ok(())
     }
 
     fn heard(&self) {
@@ -305,8 +341,101 @@ impl Ear for Hearing {
     }
 }
 
-/// What an arrival from a channel counts as for the rules.
-const READING: &str = "messages.list";
+/// Drops what is too much to keep, and says so in a gap.
+fn drop_oldest(session: &Session, most: usize, now: Timestamp) -> Result<()> {
+    for (account, mut from, to) in session.drop_arrivals(most)? {
+        // One gap that grows, or the gaps would pile up instead. It
+        // gets a new id, so that confirming it as it was before does
+        // not confirm what was added.
+        let before = session.take_gap(&account)?;
+        let begins = before.is_none();
+        if let Some(before) = before {
+            from = from.min(before);
+        }
+        session.queue(&gap(&account, "dropped", from, to, now), false)?;
+        if !begins {
+            continue;
+        }
+        session.record(
+            now,
+            "arrivals_dropped",
+            None,
+            &json!({ "account": account, "from": from, "to": to }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Where something came from, as it is kept beside it: the identity of the
+/// place, those of what it lies in, and a mark where that may not be all. No
+/// identity holds a space.
+fn to_kept(target: &Target) -> String {
+    let mut kept = target.id.clone();
+    for id in &target.within {
+        kept += " ";
+        kept += id;
+    }
+    if target.unsure {
+        kept += UNSURE;
+    }
+    kept
+}
+
+fn from_kept(kept: &str) -> Target {
+    let (ids, unsure) = match kept.strip_suffix(UNSURE) {
+        Some(ids) => (ids, true),
+        None => (kept, false),
+    };
+    let mut ids = ids.split(' ').map(String::from);
+    Target {
+        id: ids.next().unwrap_or_default(),
+        name: String::new(),
+        within: ids.collect(),
+        unsure,
+    }
+}
+
+const UNSURE: &str = " ?";
+
+/// How much of a text comes with a change. The whole can be read.
+const LONGEST_TEXT: usize = 10_000;
+
+/// A change as it is kept until it is handed over.
+fn body_of(change: Change, service: &str) -> Value {
+    let cut = change.text.char_indices().nth(LONGEST_TEXT);
+    let text = match cut {
+        Some((end, _)) => &change.text[..end],
+        None => change.text.as_str(),
+    };
+    let mut body = json!({
+        "kind": "change",
+        "at": change.at,
+        "service": service,
+        "what": change.what,
+        "item": change.item,
+        "place": { "id": change.target.id, "name": change.target.name },
+        "user": change.user,
+        "user_name": change.user_name,
+        "by": change.by,
+        "text": text,
+        "link": change.link,
+        "for_person": change.for_person,
+        "reason": change.reason,
+        "person": false,
+        "direct": false,
+        "below": change.item.id,
+    });
+    if cut.is_some() {
+        body["cut"] = true.into();
+    }
+    if let Some(own) = change.own {
+        body[MAYBE_OWN] = own.into();
+    }
+    body
+}
+
+/// Holds, until a change is handed over, the reference it has if Gate made it.
+const MAYBE_OWN: &str = "maybe_own";
 
 fn gap(account: &str, why: &str, from: Timestamp, to: Timestamp, now: Timestamp) -> Queued {
     Queued {
@@ -356,14 +485,11 @@ impl Gate {
                     self.drop_forbidden(session, rules, limit, now)?;
                     self.forget_forbidden(session, rules, now)?;
                 }
-                let sending = session
-                    .open_requests()?
-                    .iter()
-                    .any(|request| request.state == State::Sending);
+                let open = Open::of(session)?;
                 let (arrivals, more) = session.arrivals(rules.is_some(), limit)?;
                 let mut offered = Vec::new();
                 for arrival in arrivals {
-                    offered.extend(offer(session, arrival, sending)?);
+                    offered.extend(offer(session, arrival, &open)?);
                 }
                 Ok((offered, more))
             })?;
@@ -390,7 +516,10 @@ impl Gate {
                 let (Some(account), Some(target)) = (&arrival.account, &arrival.target) else {
                     continue;
                 };
-                if self.is_kept_from_akasha(session, rules, account, target, now)? {
+                let Ok(account) = session.account(account) else {
+                    continue;
+                };
+                if self.is_kept_from_akasha(session, rules, &account, &from_kept(target), now)? {
                     session.confirm(&arrival.id)?;
                     dropped = true;
                 }
@@ -414,7 +543,10 @@ impl Gate {
             else {
                 continue;
             };
-            if self.is_kept_from_akasha(session, rules, account, target, now)? {
+            let Ok(account) = session.account(account) else {
+                continue;
+            };
+            if self.is_kept_from_akasha(session, rules, &account, &from_kept(target), now)? {
                 let subjects = session.drop_words(&words.source)?;
                 self.reconsider(session, &subjects)?;
             }
@@ -426,17 +558,14 @@ impl Gate {
         &self,
         session: &Session,
         rules: &[Pinned],
-        account: &str,
-        target: &str,
+        account: &Account,
+        target: &Target,
         now: Timestamp,
     ) -> Result<bool> {
-        let Ok(connection) = session.account(account) else {
-            return Ok(false);
-        };
         let matched = Matched {
-            connection: &connection.connection,
-            account,
-            action: READING,
+            connection: &account.connection,
+            account: &account.name,
+            action: self.connector(&account.kind)?.reading(),
             target,
         };
         let rule = self.judge(session, rules, &matched, now)?;
@@ -459,10 +588,31 @@ impl Gate {
     }
 }
 
+/// What of Gate's own doing may still come to light.
+struct Open {
+    sending: bool,
+    /// The connections over which something may have been done.
+    unsettled: BTreeSet<String>,
+}
+
+impl Open {
+    fn of(session: &Session) -> Result<Self> {
+        let requests = session.open_requests()?;
+        Ok(Self {
+            sending: requests.iter().any(|one| one.state == State::Sending),
+            unsettled: requests
+                .into_iter()
+                .filter(|one| matches!(one.state, State::Sending | State::Unknown))
+                .map(|one| one.connection)
+                .collect(),
+        })
+    }
+}
+
 /// An arrival as its reader gets it. Nothing for now, when Gate may itself be
 /// sending it at this moment: without the request it came from, it would look
 /// like somebody else's.
-fn offer(session: &Session, arrival: Queued, sending: bool) -> Result<Option<Value>> {
+fn offer(session: &Session, arrival: Queued, open: &Open) -> Result<Option<Value>> {
     let mut body = arrival.body;
     let account = arrival.account;
     let connection = match &account {
@@ -477,10 +627,23 @@ fn offer(session: &Session, arrival: Queued, sending: bool) -> Result<Option<Val
     // confirmed it, which may be after the message came back as an event.
     if let Some(reference) = body.get("own").cloned() {
         let request = request_of(&reference)?;
-        if request.is_none() && sending {
+        if request.is_none() && open.sending {
             return Ok(None);
         }
         body["own"] = json!(request);
+    }
+    let made = body.as_object_mut().and_then(|body| body.remove(MAYBE_OWN));
+    if let Some(reference) = made {
+        match request_of(&reference)? {
+            Some(request) => body["own"] = request.into(),
+            None if connection
+                .as_ref()
+                .is_some_and(|one| open.unsettled.contains(one)) =>
+            {
+                return Ok(None);
+            }
+            None => {}
+        }
     }
     let below = body.as_object_mut().and_then(|body| body.remove("below"));
     if let Some(request) = request_of(&below.unwrap_or_default())? {

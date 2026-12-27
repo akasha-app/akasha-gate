@@ -9,10 +9,11 @@ mod words;
 
 use crate::error::{GateError, Result};
 use crate::service::{
-    Caller, Connector, Ear, Facts, Guide, Keys, Note, Person, Place, Plan, Reach, Reference,
+    Caller, Connector, Ear, Facts, Guide, Keys, May, Note, Person, Place, Plan, Reach, Reference,
     Reworded, Sent, Service, SignedIn, Target, Task,
 };
 use client::{Client, Trouble};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -226,6 +227,7 @@ impl Workspace {
         Target {
             id: self.profile.channel.clone(),
             name: PERSON.into(),
+            ..Target::default()
         }
     }
 
@@ -506,6 +508,7 @@ impl Workspace {
             let nowhere = Target {
                 id: String::new(),
                 name: "the workspace".into(),
+                ..Target::default()
             };
             (nowhere, json!({}))
         };
@@ -784,6 +787,7 @@ fn channel_target(channel: &Value) -> Result<Target> {
         (Some(id), Some(name)) => Ok(Target {
             id: id.into(),
             name: format!("#{name}"),
+            ..Target::default()
         }),
         _ => Err(GateError::UnknownTarget),
     }
@@ -852,7 +856,7 @@ impl Service for Workspace {
         })
     }
 
-    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
+    fn read<'a>(&'a self, plan: &'a Plan, _may: &'a May<'a>) -> Task<'a, Result<Value>> {
         Box::pin(async move {
             match plan.action.as_str() {
                 "messages.list" => self.list_messages(&plan.payload).await,
@@ -943,6 +947,7 @@ impl Service for Workspace {
         payload: &'a Value,
         mark: &'a str,
         taken: &'a [String],
+        _since: Timestamp,
     ) -> Task<'a, Result<Option<Reference>>> {
         Box::pin(async move {
             let messages = self.recent(&target.id, payload["thread"].as_str()).await?;

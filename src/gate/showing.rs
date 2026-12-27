@@ -7,7 +7,7 @@ use super::{Gate, place_of};
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::rules::Verdict;
-use crate::service::Place;
+use crate::service::{Place, Target};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::BTreeMap;
 use std::sync::{MutexGuard, PoisonError};
@@ -261,7 +261,10 @@ impl Gate {
             connection: &live.connection,
             account: &place.account,
             action: "message.post",
-            target: &place.channel,
+            target: &Target {
+                id: place.channel.clone(),
+                ..Target::default()
+            },
         };
         let rule = self
             .0

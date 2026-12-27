@@ -3,6 +3,7 @@
 //! and carries out.
 
 use crate::error::{GateError, Result};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -37,6 +38,12 @@ pub trait Connector: Send + Sync {
     /// Whether more than one account of this kind can be connected.
     fn many(&self) -> bool {
         true
+    }
+
+    /// The reading that shows what arrives as well. A rule that forbids it for
+    /// a place keeps back what arrives from there.
+    fn reading(&self) -> &'static str {
+        "messages.list"
     }
 
     /// Signs in and returns what Gate keeps about the account. `person` says
@@ -116,7 +123,9 @@ pub trait Service: Send + Sync {
     /// Looks up again who a target reaches.
     fn reach<'a>(&'a self, target: &'a Target) -> Task<'a, Result<Option<Reach>>>;
 
-    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>>;
+    /// Carries out a planned reading. Where it spans more than the target of
+    /// the plan, only what `may` be read is in the answer.
+    fn read<'a>(&'a self, plan: &'a Plan, may: &'a May<'a>) -> Task<'a, Result<Value>>;
 
     /// Renders a planned action anew with a text the person wrote. Only plans
     /// that are `editable` get here.
@@ -139,13 +148,14 @@ pub trait Service: Send + Sync {
     ) -> Task<'a, Sent>;
 
     /// Looks for an action that may have arrived. `taken` are references that
-    /// belong to other requests.
+    /// belong to other requests, and `since` is when it was begun, by Gate's clock.
     fn find<'a>(
         &'a self,
         target: &'a Target,
         payload: &'a Value,
         mark: &'a str,
         taken: &'a [String],
+        since: Timestamp,
     ) -> Task<'a, Result<Option<Reference>>>;
 
     /// Shows at a thread what the assistant does, or nothing any more. Where
@@ -165,6 +175,9 @@ pub trait Service: Send + Sync {
         None
     }
 }
+
+/// Whether the rules let Gate read this.
+pub type May<'a> = dyn Fn(&Target) -> Result<bool> + Send + Sync + 'a;
 
 /// The direct conversation with the person.
 pub trait Person: Send + Sync {
@@ -232,10 +245,22 @@ pub trait Ear: Send + Sync {
     /// the first connection.
     fn connected(&self) -> Result<Option<String>>;
 
+    /// The same for a service that is asked what is new: nothing is missing.
+    fn resumed(&self) -> Result<()>;
+
+    /// Up to where everything was taken: nothing before the first time.
+    fn position(&self) -> Result<Option<String>>;
+
+    fn changed(&self, changes: Vec<Change>) -> Result<()>;
+
+    /// More happened in this time than was taken.
+    fn skipped(&self, from: Timestamp, to: Timestamp) -> Result<()>;
+
     /// The service was just heard from.
     fn heard(&self);
 
-    /// Everything up to this point of the direct conversation was taken.
+    /// Everything up to this point was taken: of the direct conversation, or
+    /// of what is asked for.
     fn caught_up(&self, until: &str) -> Result<()>;
 
     /// The service refused to show what was missed.
@@ -244,11 +269,17 @@ pub trait Ear: Send + Sync {
     fn disconnected(&self);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     /// The service's own identity, which a new name does not change.
     pub id: String,
     pub name: String,
+    /// The identities of what it lies in, such as a space or an owner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<String>,
+    /// Whether it may lie in more than that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
 }
 
 /// Who sees what is sent to a target.
@@ -292,7 +323,8 @@ pub struct Plan {
     pub notifies: Vec<String>,
     /// The content as it will be sent, for the person to read.
     pub shows: String,
-    /// The same for the service.
+    /// The same for the service. That of a reading is recorded for good, so
+    /// that a text in it, such as what is searched for, belongs in `shows`.
     pub payload: Value,
     /// Whether `shows` is a text that can be exchanged for another.
     pub editable: bool,
@@ -438,4 +470,59 @@ pub enum Whose {
     /// Looks like the person's words, but a program may have written it.
     Doubtful,
     Other,
+}
+
+/// Something that happened in a service that is no chat. Nothing in it is
+/// ever the person's words.
+#[derive(Debug, Clone)]
+pub struct Change {
+    /// Names what happened within the account, not its delivery.
+    pub id: String,
+    pub at: Timestamp,
+    /// `created`, `commented`, `reviewed`, `approved`, `changes_requested` or
+    /// `changed`.
+    pub what: String,
+    pub item: Item,
+    /// What the item lies in, for the rules.
+    pub target: Target,
+    pub user: Option<String>,
+    pub user_name: Option<String>,
+    /// Whose account did it, where the service says so.
+    pub by: Option<Who>,
+    pub text: String,
+    pub link: Option<String>,
+    /// Whether the service says that it is meant for the person.
+    pub for_person: bool,
+    pub reason: Option<String>,
+    /// The [`Reference`] a request of Gate's has if this is what it did.
+    pub own: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Who {
+    Person,
+    Other,
+}
+
+/// An issue, a task, a note or the like, as it stands.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Item {
+    /// Also the id of the [`Reference`] to a request that made it.
+    pub id: String,
+    pub kind: String,
+    pub name: Option<String>,
+    pub title: String,
+    pub state: Option<String>,
+    pub closed: Option<bool>,
+    pub assignees: Vec<Assignee>,
+    pub due: Option<Timestamp>,
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Assignee {
+    pub id: String,
+    pub name: String,
+    pub is_the_person: bool,
 }

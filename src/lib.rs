@@ -7,6 +7,7 @@ mod gate;
 mod harden;
 pub mod keys;
 mod operation;
+pub mod polling;
 mod request;
 mod root;
 mod rules;

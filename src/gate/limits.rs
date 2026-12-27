@@ -4,7 +4,7 @@ use super::{Gate, random};
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::rules::{self, Pinned, Rule};
-use crate::service::Service;
+use crate::service::{Service, Target};
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -352,7 +352,7 @@ pub(super) struct Matched<'a> {
     pub connection: &'a str,
     pub account: &'a str,
     pub action: &'a str,
-    pub target: &'a str,
+    pub target: &'a Target,
 }
 
 fn as_malformed(error: GateError) -> GateError {

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod board;
+pub mod shelf;
 pub mod slack;
 
 use akasha_gate::keys::KeyStore;
