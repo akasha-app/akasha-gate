@@ -6,6 +6,7 @@ mod arriving;
 mod asking;
 mod erasing;
 mod limits;
+mod setting_up;
 mod showing;
 mod telling;
 mod waiting;
@@ -115,8 +116,12 @@ struct Centre {
     pending: watch::Sender<u64>,
     /// When each piece of work acted or read in the last hour.
     spent: Mutex<HashMap<(String, &'static str), Vec<Timestamp>>>,
-    /// One connecting, replacing or removing at a time.
-    changing: tokio::sync::Mutex<()>,
+    /// One connecting, replacing or removing at a time. Holds the setups that
+    /// wait for the person.
+    changing: tokio::sync::Mutex<setting_up::Setups>,
+    /// One setup beginning at a time. It is not `changing`, because a service
+    /// can take long to begin one. Whoever needs both takes this one first.
+    beginning: tokio::sync::Mutex<()>,
     workers: Mutex<JoinSet<()>>,
     /// Keeps a second Gate off this directory while this one lives.
     _lock: std::fs::File,
@@ -162,6 +167,7 @@ impl Gate {
             pending: watch::Sender::new(Timestamp::now().as_millisecond().unsigned_abs()),
             spent: Mutex::default(),
             changing: tokio::sync::Mutex::default(),
+            beginning: tokio::sync::Mutex::default(),
             workers: Mutex::default(),
             _lock: lock,
         }));
@@ -189,6 +195,7 @@ impl Gate {
     /// Ends every activity and closes the entrances.
     pub async fn stop(&self) {
         self.0.doors.close_all();
+        self.end_every_setup().await;
         self.close_accounts();
         let mut workers = std::mem::take(
             &mut *self
@@ -210,6 +217,7 @@ impl Gate {
             // A failure here was recorded where it can be, and the next look
             // repeats the work.
             let _ = self.look().await;
+            self.end_lapsed_setups().await;
             tokio::time::sleep(self.0.pace).await;
         }
     }
@@ -254,6 +262,8 @@ impl Gate {
             ("status", _) => self.status(entrance).await,
             ("accounts", _) => self.list_accounts(entrance),
             ("connect", _) => self.connect(&asked).await,
+            ("set-up", _) => self.set_up(&asked).await,
+            ("set-up-done", _) => self.finish_setup(&asked).await,
             ("rekey", _) => self.rekey(&asked).await,
             ("disconnect", _) => self.disconnect(&asked).await,
             ("policy", _) => self.show_policy(),

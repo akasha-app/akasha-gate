@@ -1802,3 +1802,23 @@ async fn gates_own_message_is_never_taken_for_what_it_tells_of() {
     .await;
     assert_eq!(shown["request"]["reference"], Value::Null);
 }
+
+#[tokio::test]
+async fn akasha_sees_whom_gate_signed_in_as_and_a_run_does_not() {
+    let (_workspace, _desk, gate) = office().await;
+    let run = run_for_task(&gate, "12").await;
+    for (entrance, sees) in [
+        (Entrance::Person, true),
+        (Entrance::Akasha, true),
+        (run, false),
+    ] {
+        let accounts = gate.call(&entrance, &json!({ "op": "accounts" })).await;
+        let shown = accounts.unwrap()["accounts"][0]["signed_in"].clone();
+        let expected = match sees {
+            true => json!({ "workspace": "Studio", "app": "akasha",
+                            "person": { "id": PERSON, "name": "Rin" } }),
+            false => Value::Null,
+        };
+        assert_eq!(shown, expected, "{entrance:?}");
+    }
+}

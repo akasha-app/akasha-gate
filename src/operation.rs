@@ -38,6 +38,18 @@ const OPERATIONS: &[Operation] = &[
         &["account"],
         &["kind", "person", "keys"],
     ),
+    operation(
+        "set-up",
+        &[Person, Akasha],
+        &["account", "back"],
+        &["kind", "keys"],
+    ),
+    operation(
+        "set-up-done",
+        &[Person, Akasha],
+        &["state"],
+        &["code", "refused"],
+    ),
     operation("rekey", &[Person], &["account"], &["keys"]),
     operation("disconnect", &[Person], &["account"], &[]),
     operation("policy", &[Person, Akasha], &[], &[]),
@@ -419,6 +431,7 @@ mod tests {
             &["act", "studio", "message.post", "--input", "text"],
             // A key on a command line is open to every program.
             &["connect", "studio", "--keys", "bot=xoxb"],
+            &["set-up", "studio", "--keys", "setup=xoxe"],
         ] {
             assert!(
                 matches!(parsed(wrong), Err(GateError::Malformed(_))),

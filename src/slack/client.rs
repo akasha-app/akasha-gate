@@ -10,6 +10,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub(super) enum Trouble {
     /// Nothing reached Slack.
     NeverLeft,
+    /// Slack takes no more of these for a while, and did not take this one.
+    Limited,
     /// Slack says it did not do it, and why.
     Refused(String),
     /// It may have happened.
@@ -48,17 +50,19 @@ impl Client {
     }
 
     pub async fn call(&self, method: &str, form: &[(&str, &str)]) -> Result<Value, Trouble> {
-        Ok(self.send(method, form, &self.bot).await?.0)
+        Ok(self.send(method, form, Some(&self.bot)).await?.0)
     }
 
     /// Whom the key belongs to, and what it may do where Slack says so.
     pub async fn who(&self) -> Result<(Value, Option<String>), Trouble> {
-        self.send("auth.test", &[], &self.bot).await
+        self.send("auth.test", &[], Some(&self.bot)).await
     }
 
     /// Asks for the address of a new socket.
     pub async fn open_socket(&self) -> Result<String, Trouble> {
-        let (opened, _) = self.send("apps.connections.open", &[], &self.app).await?;
+        let (opened, _) = self
+            .send("apps.connections.open", &[], Some(&self.app))
+            .await?;
         let url = opened["url"].as_str().ok_or(Trouble::Unclear)?;
         // What arrives decides what the secretary does, so nobody in between
         // may write into it.
@@ -68,25 +72,24 @@ impl Client {
         }
     }
 
-    async fn send(
+    pub async fn send(
         &self,
         method: &str,
         form: &[(&str, &str)],
-        key: &str,
+        key: Option<&str>,
     ) -> Result<(Value, Option<String>), Trouble> {
         let mut turns = 0;
         loop {
-            let answer = self
-                .http
-                .post(format!("{}/{method}", self.api))
-                .bearer_auth(key)
-                .form(form)
-                .send()
-                .await
-                .map_err(|error| match error.is_connect() || error.is_builder() {
+            let mut call = self.http.post(format!("{}/{method}", self.api));
+            if let Some(key) = key {
+                call = call.bearer_auth(key);
+            }
+            let answer = call.form(form).send().await.map_err(|error| {
+                match error.is_connect() || error.is_builder() {
                     true => Trouble::NeverLeft,
                     false => Trouble::Unclear,
-                })?;
+                }
+            })?;
             if answer.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let wait = answer
                     .headers()
@@ -95,7 +98,7 @@ impl Client {
                     .unwrap_or(1);
                 turns += 1;
                 if turns > 3 || wait > 30 {
-                    return Err(Trouble::NeverLeft);
+                    return Err(Trouble::Limited);
                 }
                 // Slack did not take it, so sending it again is the first time.
                 tokio::time::sleep(Duration::from_secs(wait)).await;

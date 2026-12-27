@@ -2,14 +2,15 @@
 
 mod client;
 mod mark;
+mod setup;
 mod show;
 mod socket;
 mod words;
 
 use crate::error::{GateError, Result};
 use crate::service::{
-    Caller, Connector, Ear, Facts, Keys, Note, Person, Place, Plan, Reach, Reference, Reworded,
-    Sent, Service, SignedIn, Target, Task,
+    Caller, Connector, Ear, Facts, Guide, Keys, Note, Person, Place, Plan, Reach, Reference,
+    Reworded, Sent, Service, SignedIn, Target, Task,
 };
 use client::{Client, Trouble};
 use serde::{Deserialize, Serialize};
@@ -151,6 +152,10 @@ impl Connector for Slack {
             retry: self.retry,
             names: Mutex::default(),
         }))
+    }
+
+    fn guide(&self) -> Option<&dyn Guide> {
+        Some(self)
     }
 }
 
@@ -926,7 +931,7 @@ impl Service for Workspace {
                     id: format!("{}/{time}", target.id),
                 }),
                 Err(Trouble::Refused(why)) => Sent::Failed(why),
-                Err(Trouble::NeverLeft) => Sent::Failed("not_sent".into()),
+                Err(Trouble::NeverLeft | Trouble::Limited) => Sent::Failed("not_sent".into()),
                 Err(Trouble::Unclear) => Sent::Unknown,
             }
         })

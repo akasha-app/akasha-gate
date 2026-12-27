@@ -65,7 +65,38 @@ akasha-gate install skills "$HOME/.agents/skills"  # Codex
 
 ## Connect a workspace
 
-Start with a Slack workspace nobody else is in.
+Start with a Slack workspace nobody else is in. Run Gate and leave it running:
+
+```sh
+akasha-gate serve
+```
+
+### With one token
+
+1. On <https://api.slack.com/apps>, under *Your App Configuration Tokens*,
+   generate a token for the workspace and copy the *Access Token* (`xoxe.…`). It
+   lasts 12 hours, and Gate does not keep it.
+2. In another terminal, let Gate make the app. The token is asked for and not
+   shown:
+
+   ```sh
+   akasha-gate set-up studio http://localhost:4174/slack --text
+   ```
+
+3. Open the `link` of the answer and press *Allow*. Your browser then goes to an
+   address on your own computer. When nothing listens there it shows an error;
+   the address it shows is what you need. Within 10 minutes, hand over the
+   `state` and `code` in it:
+
+   ```sh
+   akasha-gate set-up-done STATE --code CODE --text
+   ```
+
+A program that has a page for the browser to come back to can do the last step
+for you; see [the command](docs/spec/command.md). Gate removes the app again when
+you do not finish.
+
+### With an app made by hand
 
 1. Print the definition of the app and create it on
    <https://api.slack.com/apps> with *Create New App*, *From a manifest*:
@@ -77,22 +108,17 @@ Start with a Slack workspace nobody else is in.
 2. Install the app to the workspace and copy its *Bot User OAuth Token*
    (`xoxb-…`). Under *Basic Information*, *App-Level Tokens*, generate one
    with the scope `connections:write` (`xapp-…`).
-3. Run Gate and leave it running:
-
-   ```sh
-   akasha-gate serve
-   ```
-
-4. In another terminal, connect. `--person` is your member ID, from *Copy
+3. In another terminal, connect. `--person` is your member ID, from *Copy
    member ID* in your Slack profile. The tokens are asked for and not shown:
 
    ```sh
    akasha-gate connect studio --person U012AB3CD --text
    ```
 
-   The answer names the workspace, the app and you. The app greets you in a
-   direct message.
-5. Invite the app to the channels it should know about: `/invite @Akasha`.
+### Either way
+
+The answer names the workspace, the app and you. The app greets you in a direct
+message. Invite it to the channels it should know about: `/invite @Akasha`.
 
 To undo it, run `akasha-gate disconnect studio` and delete the app in Slack.
 
@@ -208,6 +234,11 @@ silent or contradicts itself:
 - **Whether Slack lets an app leave a mark in its messages.** Gate uses it
   to find out whether a message arrived when the connection broke. Without
   it, Gate compares the text instead.
+
+Connecting with one token was tried with a script that made the same calls to
+Slack, and not yet with Gate itself. Removing an app that was not connected, and
+asking Slack which app a connected account uses, were tried only against the
+stand-in.
 
 Slack does not say either whether an app may show its status in a channel
 without being an "agent" in its settings. Where it may not, you see no status

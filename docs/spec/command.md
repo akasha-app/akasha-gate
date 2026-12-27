@@ -43,6 +43,8 @@ akasha-gate install skills <dir>
 | `status` | all | | |
 | `accounts` | all | | |
 | `connect` | person | `account` | `kind`, `person` |
+| `set-up` | person, akasha | `account`, `back` | `kind` |
+| `set-up-done` | person, akasha | `state` | `code` or `refused` |
 | `rekey`, `disconnect` | person | `account` | |
 | `rules`, `policy` | person, akasha | | |
 | `allow` | person, akasha | `account`, `action` | `to`, `per-day`, `until` |
@@ -76,8 +78,24 @@ On the socket the operation is the field `op`. `to` and `ids` are lists,
 the command line `--to` can be repeated, and `--input name=value` once for each
 field. A field the operation does not know is refused.
 
-`connect` and `rekey` ask for the keys on the terminal. With `-` they come in
-the object `keys`, for Slack `bot` and `app`.
+`connect`, `set-up` and `rekey` ask for the keys on the terminal. With `-` they
+come in the object `keys`, for Slack `bot` and `app`, and for `set-up` only
+`setup`.
+
+`set-up` connects an account without keys made by hand. For Slack, the `kind`
+without one, `setup` is an app configuration token. Gate makes an app of the
+person's own with it and answers with the `link` where they allow the app. Slack
+then sends their browser to `back`, an `https` address or an `http` one on
+`localhost`, with a `state` and either a `code` or an `error`. `set-up-done`
+hands these over, the `error` as `refused`. With a `code` it connects the
+account as the member who allowed it.
+
+A setup can be finished once, within 15 minutes and until Gate stops. A new one
+for the same account replaces it. Gate removes the app of a setup that did not
+end in an account, as far as Slack lets it, and never one that a connected
+account uses. The configuration token, the app's secret and the code are never
+written down. The record says when a setup began and, unless it ended in an
+account, whether its app was removed.
 
 `act` needs a `key`; see [requests and consent](requests.md). Its `until` is
 when the request loses its point, as a time with an offset or as `+30m`,
@@ -122,6 +140,8 @@ when its `revision` is not the one given, and otherwise when something changes.
 | Operation | Answer |
 | --- | --- |
 | `act`, `withdraw` | `request`, and `repeat`, true when the request was there already |
+| `connect`, `set-up-done`, `rekey` | `account` with its `name` and whom Gate `signed_in` as. After `refused` nothing |
+| `set-up` | `link`, and `until`, when the setup lapses |
 | `approve`, `refuse`, `judge` | `request` |
 | `pending` | `revision`, `judge` with the requests in the state `judging`, and `waiting` with those that wait for the person. Each has, besides the fields below, `shows`, its whole text as it will be sent, and `words`, a list of `at`, `text` and `here`, true when the person said it in the very thread the request replies in |
 | `requests` | `requests`, the newest first, and `more` |
@@ -131,7 +151,7 @@ when its `revision` is not the one given, and otherwise when something changes.
 | `confirm` | `confirmed` and `unknown`, the ids that were not waiting |
 | `open-run` | `run` with `id`, `subject`, `opened`, `socket` and `directory` |
 | `self` | `run` with `id`, `subject`, `opened` and, for a conversation, where it is |
-| `accounts` | `accounts`, each with `name`, `kind`, `listening` and `actions` |
+| `accounts` | `accounts`, each with `name`, `kind`, `listening`, `actions` and, except for a run, whom Gate `signed_in` as |
 | `record` | `record`, the newest last, and `more` |
 | `rules` | `rules`, each with its `number` and the `rule` in words, and the `file` |
 | `policy` | `policy`, the text of the file, empty when there is none |
@@ -185,6 +205,7 @@ the command; its `state` says so.
 | `missing_permission` | The app to connect lacks permissions, which the message names |
 | `service_unreachable` | The service could not be reached, and nothing was sent |
 | `account_exists`, `one_account_only` | No such account can be added |
+| `unknown_setup` | No setup waits under this state, or it was used or has lapsed |
 | `account_differs` | The new keys belong to another account |
 | `master_key` | The key to the vault is missing or wrong |
 | `not_running`, `already_running` | No Gate runs, or one does already |

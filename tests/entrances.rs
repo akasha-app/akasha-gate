@@ -18,6 +18,8 @@ const OPERATIONS: &[(&str, &[&str])] = &[
     ("status", &["person", "akasha", "run"]),
     ("accounts", &["person", "akasha", "run"]),
     ("connect", &["person"]),
+    ("set-up", &["person", "akasha"]),
+    ("set-up-done", &["person", "akasha"]),
     ("rekey", &["person"]),
     ("disconnect", &["person"]),
     ("policy", &["person", "akasha"]),

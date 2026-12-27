@@ -27,6 +27,9 @@ Run it:
 
 You:
   connect ACCOUNT          sign in; asks for the keys [--kind slack] --person MEMBER
+  set-up ACCOUNT BACK      have the app made; asks for one token and answers with a link
+                           to allow it. Slack sends the browser to the address BACK
+  set-up-done STATE        --code CODE or --refused WHY, as the browser came back with them
   rekey ACCOUNT            replace its keys
   disconnect ACCOUNT       remove it with its keys
   accounts
@@ -193,14 +196,14 @@ fn entrance(manner: &Manner) -> Result<PathBuf> {
 /// which every program on the machine can read.
 fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
     let op = request["op"].as_str().unwrap_or_default().to_owned();
-    if !["connect", "rekey"].contains(&op.as_str()) || request["keys"].is_object() {
+    if !["connect", "set-up", "rekey"].contains(&op.as_str()) || request["keys"].is_object() {
         return Ok(());
     }
-    if op == "connect" && request["kind"].is_null() {
+    if op != "rekey" && request["kind"].is_null() {
         request["kind"] = "slack".into();
     }
     let kind = match request["kind"].as_str() {
-        Some(kind) if op == "connect" => kind.to_owned(),
+        Some(kind) if op != "rekey" => kind.to_owned(),
         _ => {
             let accounts = send(path, &json!({ "op": "accounts" }))?;
             accounts["accounts"]
@@ -223,8 +226,15 @@ fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
             "keys are asked for on a terminal, or sent on stdin with `-`".into(),
         ));
     }
+    let names = match op.as_str() {
+        "set-up" => connector
+            .guide()
+            .ok_or_else(|| GateError::Malformed("use connect for this kind of service".into()))?
+            .keys(),
+        _ => connector.keys(),
+    };
     let mut keys = serde_json::Map::new();
-    for name in connector.keys() {
+    for name in names {
         let key = rpassword::prompt_password(format!("{kind} {name} token: "))?;
         keys.insert((*name).into(), key.trim().into());
     }

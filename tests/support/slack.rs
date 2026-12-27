@@ -17,6 +17,8 @@ use std::time::Duration;
 pub const BOT: &str = "xoxb-fictional-bot-token";
 pub const APP: &str = "xapp-fictional-app-token";
 pub const PERSON: &str = "URIN";
+/// What the person makes at Slack to have an app made.
+pub const CONFIGURATION: &str = "xoxe.xoxp-fictional-configuration-token";
 pub const DIRECT: &str = "D1";
 
 #[derive(Debug, Clone)]
@@ -30,6 +32,16 @@ pub enum Fault {
     Limited,
     /// Too many calls, and Slack wants no more for long.
     LimitedForLong,
+}
+
+/// An app made from a definition.
+#[derive(Debug, Clone)]
+pub struct App {
+    pub client: String,
+    pub secret: String,
+    pub definition: Value,
+    /// What the person's browser brought back, until it is traded.
+    code: Option<String>,
 }
 
 type Hook = Arc<dyn Fn(&str, bool) + Send + Sync>;
@@ -47,6 +59,12 @@ pub struct Room {
     pub status: BTreeMap<(String, String), String>,
     /// What Slack says the app may do, where it says so.
     pub granted: Option<&'static str>,
+    pub apps: BTreeMap<String, App>,
+    made: usize,
+    /// The app the bot token belongs to.
+    pub bot_app: String,
+    /// Slack makes the app and leaves out the token for its socket.
+    pub no_app_token: bool,
     clock: u64,
     envelopes: u64,
     /// Sent and not confirmed, in order.
@@ -67,6 +85,7 @@ impl Workspace {
     pub async fn open() -> Self {
         let mut room = Room {
             clock: 1_797_671_857_000_000,
+            bot_app: "AHAND".into(),
             granted: Some(
                 "channels:history,channels:read,chat:write,groups:history,groups:read,\
                  im:history,im:write,users:read",
@@ -129,6 +148,38 @@ impl Workspace {
             .iter()
             .map(|message| message["text"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// The names of the apps that were made and still exist.
+    pub fn apps(&self) -> Vec<String> {
+        self.room.lock().unwrap().apps.keys().cloned().collect()
+    }
+
+    /// The person opens the link and allows the app. Returns the state and the
+    /// code their browser is sent back with.
+    pub fn allow(&self, link: &str) -> (String, String) {
+        let link = reqwest::Url::parse(link).unwrap();
+        assert_eq!(link.origin().ascii_serialization(), "https://slack.com");
+        assert_eq!(link.path(), "/oauth/v2/authorize");
+        let sent: BTreeMap<String, String> = link.query_pairs().into_owned().collect();
+        let names: Vec<&str> = sent.keys().map(String::as_str).collect();
+        assert_eq!(names, ["client_id", "redirect_uri", "scope", "state"]);
+        let mut room = self.room.lock().unwrap();
+        let (id, app) = room
+            .apps
+            .iter_mut()
+            .find(|(_, app)| app.client == sent["client_id"])
+            .expect("the link is for an app that exists");
+        let asked: Vec<&str> = sent["scope"].split(',').collect();
+        assert_eq!(
+            json!(asked),
+            app.definition["oauth_config"]["scopes"]["bot"]
+        );
+        let backs = &app.definition["oauth_config"]["redirect_urls"];
+        assert_eq!(*backs, json!([sent["redirect_uri"]]));
+        let code = format!("fictional-code-{id}");
+        app.code = Some(code.clone());
+        (sent["state"].clone(), code)
     }
 
     /// Adds a message without anybody being told.
@@ -269,6 +320,60 @@ impl Room {
                 json!({ "team_id": "T1", "team": "Studio", "user_id": "UBOT",
                                       "user": "akasha", "bot_id": "B1" }),
             ),
+            "bots.info" => match need("bot")? {
+                "B1" => Ok(json!({ "bot": { "id": "B1", "app_id": self.bot_app } })),
+                _ => Err("bot_not_found".into()),
+            },
+            "apps.manifest.create" => {
+                let definition: Value =
+                    serde_json::from_str(need("manifest")?).map_err(|_| "invalid_manifest")?;
+                // With it Slack would not let an app on a desktop ask for a bot.
+                if !definition["oauth_config"]["pkce_enabled"].is_null() {
+                    return Err("invalid_manifest".into());
+                }
+                self.made += 1;
+                let id = format!("A{}", self.made);
+                let app = App {
+                    client: format!("client-{id}"),
+                    secret: format!("fictional-secret-{id}"),
+                    definition,
+                    code: None,
+                };
+                let mut answer = json!({ "app_id": id, "credentials": {
+                    "client_id": app.client, "client_secret": app.secret,
+                } });
+                if need("generate_app_token")? == "true" && !self.no_app_token {
+                    answer["app_token"] = APP.into();
+                }
+                self.apps.insert(id, app);
+                Ok(answer)
+            }
+            "apps.manifest.delete" => match self.apps.remove(need("app_id")?) {
+                Some(_) => Ok(json!({})),
+                None => Err("app_not_found".into()),
+            },
+            "oauth.v2.access" => {
+                let (id, app) = self
+                    .apps
+                    .iter_mut()
+                    .find(|(_, app)| Some(app.client.as_str()) == field("client_id"))
+                    .ok_or("invalid_client_id")?;
+                if field("client_secret") != Some(&app.secret) {
+                    return Err("bad_client_secret".into());
+                }
+                if app.code.take().as_deref() != field("code") {
+                    return Err("invalid_code".into());
+                }
+                let backs = &app.definition["oauth_config"]["redirect_urls"];
+                if *backs != json!([need("redirect_uri")?]) {
+                    return Err("bad_redirect_uri".into());
+                }
+                self.bot_app = id.clone();
+                Ok(
+                    json!({ "access_token": BOT, "token_type": "bot", "app_id": id,
+                           "authed_user": { "id": PERSON } }),
+                )
+            }
             "users.info" => user(need("user")?)
                 .map(|user| json!({ "user": user }))
                 .ok_or("user_not_found".into()),
@@ -528,10 +633,11 @@ async fn call(
     let answer = {
         let mut room = workspace.room.lock().unwrap();
         room.calls.push(method.clone());
-        let key = if method.starts_with("apps.") {
-            APP
-        } else {
-            BOT
+        let key = match method.as_str() {
+            "apps.manifest.create" | "apps.manifest.delete" => Some(CONFIGURATION),
+            "oauth.v2.access" => None,
+            "apps.connections.open" => Some(APP),
+            _ => Some(BOT),
         };
         let sent = headers
             .get("authorization")
@@ -541,7 +647,7 @@ async fn call(
             true => None,
             false => room.faults.get_mut(&method).and_then(VecDeque::pop_front),
         };
-        if sent != Some(&format!("Bearer {key}")) {
+        if sent != key.map(|key| format!("Bearer {key}")).as_deref() {
             json!({ "ok": false, "error": "invalid_auth" })
         } else {
             match fault {
