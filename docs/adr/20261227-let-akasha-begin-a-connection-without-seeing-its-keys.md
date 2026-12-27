@@ -1,6 +1,7 @@
 # Let Akasha begin a connection without seeing its keys
 
-Status: Proposed
+Status: Proposed. Amended by
+20261227-let-akasha-remove-and-replace-an-account-the-person-asks-it-to.md.
 
 ## Context
 

@@ -5,7 +5,7 @@
 
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
@@ -42,7 +42,25 @@ pub struct App {
     pub definition: Value,
     /// What the person's browser brought back, until it is traded.
     code: Option<String>,
+    /// Where it has keys and a conversation of its own. Without it the app
+    /// shares those of the one made by hand.
+    site: Option<Site>,
 }
+
+/// Where an app is allowed, and by whom.
+#[derive(Debug, Clone, Copy)]
+pub struct Site {
+    pub team: &'static str,
+    pub person: &'static str,
+    pub direct: &'static str,
+}
+
+/// The workspace the tests begin with.
+const STUDIO: Site = Site {
+    team: "T1",
+    person: PERSON,
+    direct: DIRECT,
+};
 
 type Hook = Arc<dyn Fn(&str, bool) + Send + Sync>;
 
@@ -61,6 +79,8 @@ pub struct Room {
     pub granted: Option<&'static str>,
     pub apps: BTreeMap<String, App>,
     made: usize,
+    /// Where the apps made from now on are allowed.
+    pub lands: Option<Site>,
     /// The app the bot token belongs to.
     pub bot_app: String,
     /// Slack makes the app and leaves out the token for its socket.
@@ -68,11 +88,18 @@ pub struct Room {
     clock: u64,
     envelopes: u64,
     /// Sent and not confirmed, in order.
-    open: Vec<(String, Value)>,
+    open: Vec<Envelope>,
     pub confirmed: Vec<String>,
-    sockets: Vec<tokio::sync::mpsc::UnboundedSender<Option<String>>>,
+    /// With the app each belongs to, which is empty for the one made by hand.
+    sockets: Vec<(String, tokio::sync::mpsc::UnboundedSender<Option<String>>)>,
     pub deaf: bool,
     pub hook: Option<Hook>,
+}
+
+struct Envelope {
+    id: String,
+    app: String,
+    body: Value,
 }
 
 #[derive(Clone)]
@@ -197,7 +224,12 @@ impl Workspace {
         let mut room = self.room.lock().unwrap();
         let mut event = room.find(channel, time).unwrap();
         event["channel"] = channel.into();
-        event["channel_type"] = if channel == DIRECT { "im" } else { "channel" }.into();
+        event["channel_type"] = if channel.starts_with('D') {
+            "im"
+        } else {
+            "channel"
+        }
+        .into();
         event["event_ts"] = time.into();
         room.event(event);
     }
@@ -261,14 +293,19 @@ impl Workspace {
     }
 
     pub fn is_listened_to(&self) -> bool {
+        !self.listened_to().is_empty()
+    }
+
+    /// The apps with a socket, as `sockets` names them.
+    pub fn listened_to(&self) -> Vec<String> {
         let mut room = self.room.lock().unwrap();
-        room.sockets.retain(|socket| !socket.is_closed());
-        !room.sockets.is_empty()
+        room.sockets.retain(|(_, socket)| !socket.is_closed());
+        room.sockets.iter().map(|(app, _)| app.clone()).collect()
     }
 
     /// Closes every socket, as Slack does from time to time.
     pub fn hang_up(&self) {
-        for socket in self.room.lock().unwrap().sockets.drain(..) {
+        for (_, socket) in self.room.lock().unwrap().sockets.drain(..) {
             let _ = socket.send(None);
         }
     }
@@ -293,35 +330,66 @@ impl Room {
     }
 
     fn event(&mut self, event: Value) {
+        let own = self
+            .apps
+            .iter()
+            .find_map(|(id, app)| Some((id, app.site?)))
+            .filter(|(_, site)| event["channel"] == site.direct);
+        let (app, site) = own.map_or((String::new(), STUDIO), |(id, site)| (id.clone(), site));
         self.envelope(
+            app,
             "events_api",
-            json!({ "team_id": "T1", "type": "event_callback", "event": event }),
+            json!({ "team_id": site.team, "type": "event_callback", "event": event }),
         );
     }
 
-    fn envelope(&mut self, kind: &str, payload: Value) {
+    /// The app a key belongs to, as `sockets` names them, and where it is.
+    fn owner(&self, key: &str) -> Option<(String, Site)> {
+        if key == BOT || key == APP {
+            return Some((String::new(), STUDIO));
+        }
+        let (_, id) = key.split_once("-fictional-")?;
+        Some((id.into(), self.apps.get(id)?.site?))
+    }
+
+    fn envelope(&mut self, app: String, kind: &str, payload: Value) {
         self.envelopes += 1;
         let id = format!("e{}", self.envelopes);
         let envelope = json!({ "envelope_id": id, "type": kind, "payload": payload });
-        self.open.push((id, envelope.clone()));
         if !self.deaf {
-            for socket in &self.sockets {
+            for (_, socket) in self.sockets.iter().filter(|(of, _)| *of == app) {
                 let _ = socket.send(Some(envelope.to_string()));
             }
         }
+        self.open.push(Envelope {
+            id,
+            app,
+            body: envelope,
+        });
     }
 
-    fn answer(&mut self, method: &str, form: &HashMap<String, String>) -> Result<Value, String> {
+    fn answer(
+        &mut self,
+        method: &str,
+        form: &HashMap<String, String>,
+        (caller, site): (String, Site),
+    ) -> Result<Value, String> {
         let field = |name: &str| form.get(name).map(String::as_str);
         let need = |name: &str| field(name).ok_or_else(|| "invalid_arguments".to_owned());
         let channel = || need("channel").map(str::to_owned);
         match method {
             "auth.test" => Ok(
-                json!({ "team_id": "T1", "team": "Studio", "user_id": "UBOT",
+                json!({ "team_id": site.team, "team": "Studio", "user_id": "UBOT",
                                       "user": "akasha", "bot_id": "B1" }),
             ),
             "bots.info" => match need("bot")? {
-                "B1" => Ok(json!({ "bot": { "id": "B1", "app_id": self.bot_app } })),
+                "B1" => {
+                    let app = match caller.is_empty() {
+                        true => &self.bot_app,
+                        false => &caller,
+                    };
+                    Ok(json!({ "bot": { "id": "B1", "app_id": app } }))
+                }
                 _ => Err("bot_not_found".into()),
             },
             "apps.manifest.create" => {
@@ -338,12 +406,21 @@ impl Room {
                     secret: format!("fictional-secret-{id}"),
                     definition,
                     code: None,
+                    site: self.lands,
                 };
+                if let Some(site) = app.site {
+                    self.messages.insert(site.direct.into(), Vec::new());
+                    let members = [site.person, "UBOT"].map(Into::into).into();
+                    self.members.insert(site.direct.into(), members);
+                }
                 let mut answer = json!({ "app_id": id, "credentials": {
                     "client_id": app.client, "client_secret": app.secret,
                 } });
                 if need("generate_app_token")? == "true" && !self.no_app_token {
-                    answer["app_token"] = APP.into();
+                    answer["app_token"] = match app.site {
+                        Some(_) => format!("xapp-fictional-{id}").into(),
+                        None => APP.into(),
+                    };
                 }
                 self.apps.insert(id, app);
                 Ok(answer)
@@ -368,10 +445,16 @@ impl Room {
                 if *backs != json!([need("redirect_uri")?]) {
                     return Err("bad_redirect_uri".into());
                 }
-                self.bot_app = id.clone();
+                let (bot, person) = match app.site {
+                    Some(site) => (format!("xoxb-fictional-{id}"), site.person),
+                    None => (BOT.into(), PERSON),
+                };
+                if app.site.is_none() {
+                    self.bot_app = id.clone();
+                }
                 Ok(
-                    json!({ "access_token": BOT, "token_type": "bot", "app_id": id,
-                           "authed_user": { "id": PERSON } }),
+                    json!({ "access_token": bot, "token_type": "bot", "app_id": id,
+                           "authed_user": { "id": person } }),
                 )
             }
             "users.info" => user(need("user")?)
@@ -384,7 +467,7 @@ impl Room {
                     .collect();
                 page("members", users, form)
             }
-            "conversations.open" => Ok(json!({ "channel": { "id": DIRECT } })),
+            "conversations.open" => Ok(json!({ "channel": { "id": site.direct } })),
             "conversations.list" => page(
                 "channels",
                 vec![about("C1").unwrap(), about("C2").unwrap()],
@@ -633,24 +716,31 @@ async fn call(
     let answer = {
         let mut room = workspace.room.lock().unwrap();
         room.calls.push(method.clone());
-        let key = match method.as_str() {
-            "apps.manifest.create" | "apps.manifest.delete" => Some(CONFIGURATION),
-            "oauth.v2.access" => None,
-            "apps.connections.open" => Some(APP),
-            _ => Some(BOT),
-        };
         let sent = headers
             .get("authorization")
-            .and_then(|value| value.to_str().ok());
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.strip_prefix("Bearer ").unwrap_or_default());
+        let owner = |kind| {
+            sent.filter(|key| key.starts_with(kind))
+                .and_then(|key| room.owner(key))
+        };
+        let nobody = || (String::new(), STUDIO);
+        let caller = match method.as_str() {
+            "apps.manifest.create" | "apps.manifest.delete" => {
+                (sent == Some(CONFIGURATION)).then(nobody)
+            }
+            "oauth.v2.access" => sent.is_none().then(nobody),
+            "apps.connections.open" => owner("xapp-"),
+            _ => owner("xoxb-"),
+        };
         // A refusal of the mark comes first and is not the fault waited for.
         let fault = match room.no_metadata && form.contains_key("metadata") {
             true => None,
             false => room.faults.get_mut(&method).and_then(VecDeque::pop_front),
         };
-        if sent != key.map(|key| format!("Bearer {key}")).as_deref() {
-            json!({ "ok": false, "error": "invalid_auth" })
-        } else {
-            match fault {
+        match caller {
+            None => json!({ "ok": false, "error": "invalid_auth" }),
+            Some(caller) => match fault {
                 Some(Fault::LostBefore) => return lost(),
                 Some(Fault::Status(code)) => {
                     return StatusCode::from_u16(code).unwrap().into_response();
@@ -665,9 +755,10 @@ async fn call(
                 Some(Fault::Error(code)) => json!({ "ok": false, "error": code }),
                 fault => {
                     let answer = if method == "apps.connections.open" {
-                        Ok(json!({ "url": format!("ws://{}/socket", workspace.address) }))
+                        let app = &caller.0;
+                        Ok(json!({ "url": format!("ws://{}/socket?app={app}", workspace.address) }))
                     } else {
-                        room.answer(&method, &form)
+                        room.answer(&method, &form, caller)
                     };
                     if matches!(fault, Some(Fault::LostAfter)) {
                         return lost();
@@ -680,7 +771,7 @@ async fn call(
                         Err(code) => json!({ "ok": false, "error": code }),
                     }
                 }
-            }
+            },
         }
     };
     if let Some(hook) = &hook {
@@ -696,21 +787,26 @@ fn lost() -> Response {
     ([(header::CONTENT_LENGTH, "100")], "{\"ok\":").into_response()
 }
 
-async fn socket(State(workspace): State<Workspace>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(|socket| serve(workspace, socket))
+async fn socket(
+    State(workspace): State<Workspace>,
+    Query(mut asked): Query<HashMap<String, String>>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let app = asked.remove("app").unwrap_or_default();
+    upgrade.on_upgrade(|socket| serve(workspace, app, socket))
 }
 
-async fn serve(workspace: Workspace, mut socket: WebSocket) {
+async fn serve(workspace: Workspace, app: String, mut socket: WebSocket) {
     let (to, mut events) = tokio::sync::mpsc::unbounded_channel();
     let hello = json!({ "type": "hello" }).to_string();
     let _ = socket.send(Message::Text(hello.into())).await;
     {
         let mut room = workspace.room.lock().unwrap();
         // What nobody confirmed comes again.
-        for (_, envelope) in &room.open {
-            let _ = to.send(Some(envelope.to_string()));
+        for envelope in room.open.iter().filter(|envelope| envelope.app == app) {
+            let _ = to.send(Some(envelope.body.to_string()));
         }
-        room.sockets.push(to);
+        room.sockets.push((app, to));
     }
     loop {
         tokio::select! {
@@ -735,7 +831,7 @@ async fn serve(workspace: Workspace, mut socket: WebSocket) {
                         hook("confirmation", true);
                     }
                     let mut room = workspace.room.lock().unwrap();
-                    room.open.retain(|(open, _)| *open != id);
+                    room.open.retain(|open| open.id != id);
                     room.confirmed.push(id);
                 }
                 Some(Ok(_)) => {}

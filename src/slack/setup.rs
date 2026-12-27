@@ -14,6 +14,10 @@ use std::sync::Arc;
 
 const AUTHORIZE: &str = "https://slack.com/oauth/v2/authorize";
 
+/// What Slack says of a key that opens nothing any more, as when its app was
+/// deleted or removed from the workspace.
+const DEAD: &[&str] = &["account_inactive", "invalid_auth", "token_revoked"];
+
 struct Making {
     api: String,
     client: Client,
@@ -137,7 +141,11 @@ impl Making {
     /// its keys from Slack's own pages and connected it by hand.
     async fn is_used_by(&self, keys: &Keys) -> Result<bool> {
         let client = Client::new(&self.api, keys)?;
-        let (own, _) = client.who().await?;
+        let own = match client.who().await {
+            Ok((own, _)) => own,
+            Err(Trouble::Refused(why)) if DEAD.contains(&why.as_str()) => return Ok(false),
+            Err(trouble) => return Err(trouble.into()),
+        };
         let bot = text(&own["bot_id"]);
         let found = client.call("bots.info", &[("bot", &bot)]).await?;
         match found["bot"]["app_id"].as_str() {

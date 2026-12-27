@@ -94,8 +94,24 @@ impl Vault {
             return Err(GateError::MasterKey(
                 "the vault was sealed with another key",
             ));
+        } else {
+            vault.drop_strays(&index)?;
         }
         Ok(vault)
+    }
+
+    /// Removes the sealed files the index does not know, which are left when
+    /// Gate was stopped between writing the two.
+    fn drop_strays(&self, index: &Index) -> Result<()> {
+        for entry in std::fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let is_key = Path::new(&name).extension().is_some_and(|end| end == "age");
+            if is_key && !index.keys.values().any(|kept| name == *kept.file) {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// Puts a key in, replacing one of the same name.
@@ -221,6 +237,28 @@ mod tests {
             Vault::open(dir.path(), &key()),
             Err(GateError::MasterKey(_))
         ));
+    }
+
+    #[test]
+    fn a_sealed_file_left_by_a_stop_goes_at_the_next_start_and_no_other_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = key();
+        let vault = Vault::open(dir.path(), &key).unwrap();
+        vault
+            .put("studio:bot", "xoxb-kept", Timestamp::UNIX_EPOCH)
+            .unwrap();
+        std::fs::copy(
+            dir.path().join("studio=bot.age"),
+            dir.path().join("studio=left.age"),
+        )
+        .unwrap();
+
+        let vault = Vault::open(dir.path(), &key).unwrap();
+        assert!(!dir.path().join("studio=left.age").exists());
+        assert_eq!(
+            vault.reveal("studio:bot").unwrap().as_deref(),
+            Some("xoxb-kept")
+        );
     }
 
     #[test]

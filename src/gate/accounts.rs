@@ -7,7 +7,8 @@ use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::request::State;
 use crate::service::{Connector, Keys, Place, Service};
-use crate::store::Account;
+use crate::store::{Account, Session};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -22,8 +23,15 @@ pub(super) struct Live {
     listener: Option<AbortHandle>,
 }
 
-fn key_name(account: &str, key: &str) -> String {
-    format!("{account}:{key}")
+/// A key belongs to one connection, so that those of a new one can be kept
+/// before they count and never mix with those it replaces.
+fn key_name(account: &Account, key: &str) -> String {
+    format!("{}:{}:{key}", account.name, account.connection)
+}
+
+/// How a key was named before.
+fn old_key_name(account: &Account, key: &str) -> String {
+    format!("{}:{key}", account.name)
 }
 
 impl Gate {
@@ -76,18 +84,13 @@ impl Gate {
 
     pub(super) fn open_accounts(&self) -> Result<()> {
         let accounts = self.0.store.read(|session| session.accounts())?;
-        // A key without an account is left when Gate stopped while connecting.
-        for name in self.0.vault.list()?.into_keys() {
-            let of = name.split_once(':').map_or("", |(account, _)| account);
-            if !accounts.iter().any(|account| account.name == of) {
-                self.0.vault.delete(&name)?;
-            }
-        }
+        // Some are left when Gate stopped while connecting.
+        self.drop_stray_keys()?;
         for account in accounts {
             let connector = self.connector(&account.kind)?;
             // The vault stays behind when `data` moves to another computer.
             // The person can only hand the keys over again to a Gate that runs.
-            let Some(keys) = self.kept_keys(&account.name, connector.as_ref())? else {
+            let Some(keys) = self.kept_keys(&account, connector.as_ref())? else {
                 continue;
             };
             let service = connector.open(&account.name, &account.profile, keys)?;
@@ -96,16 +99,45 @@ impl Gate {
         Ok(())
     }
 
+    /// Deletes every key that is not of a connection there is.
+    fn drop_stray_keys(&self) -> Result<()> {
+        let accounts = self.0.store.read(|session| session.accounts())?;
+        let names = self.0.vault.list()?;
+        for name in names.keys() {
+            let belongs =
+                accounts
+                    .iter()
+                    .any(|account| match name.split(':').collect::<Vec<_>>()[..] {
+                        [of, connection, _] => {
+                            of == account.name && connection == account.connection
+                        }
+                        [of, key] => {
+                            of == account.name && !names.contains_key(&key_name(account, key))
+                        }
+                        _ => false,
+                    });
+            if !belongs {
+                self.0.vault.delete(name)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The keys of an account, when the vault has all of them.
     pub(super) fn kept_keys(
         &self,
-        account: &str,
+        account: &Account,
         connector: &dyn Connector,
     ) -> Result<Option<Keys>> {
         let mut keys = Keys::default();
         for key in connector.keys() {
-            let Some(value) = self.0.vault.reveal(&key_name(account, key))? else {
-                return Ok(None);
+            let vault = &self.0.vault;
+            let value = match vault.reveal(&key_name(account, key))? {
+                Some(value) => value,
+                None => match vault.reveal(&old_key_name(account, key))? {
+                    Some(value) => value,
+                    None => return Ok(None),
+                },
             };
             keys.0.insert((*key).into(), value);
         }
@@ -206,25 +238,33 @@ impl Gate {
         let connector = Arc::clone(self.connector(asked.need("kind")?)?);
         let keys = self.keys_for(connector.keys(), asked)?;
         let _changing = self.0.changing.lock().await;
-        self.check_vacant(name, connector.as_ref())?;
+        self.check_vacant(name, connector.as_ref(), false)?;
         let person = asked.text("person").unwrap_or_default();
         self.join(name, connector.as_ref(), keys, person).await
     }
 
-    /// Whether an account of this name and kind can be added.
-    pub(super) fn check_vacant(&self, name: &str, connector: &dyn Connector) -> Result<()> {
+    /// Whether an account of this name and kind can be added, or put in the
+    /// place of the one of this name.
+    pub(super) fn check_vacant(
+        &self,
+        name: &str,
+        connector: &dyn Connector,
+        replace: bool,
+    ) -> Result<()> {
         let accounts = self.0.store.read(|session| session.accounts())?;
-        if accounts.iter().any(|account| account.name == name) {
+        let (same, others): (Vec<_>, Vec<_>) =
+            accounts.iter().partition(|account| account.name == name);
+        if !replace && !same.is_empty() {
             return Err(GateError::AccountExists);
         }
-        if !connector.many() && accounts.iter().any(|one| one.kind == connector.kind()) {
+        if !connector.many() && others.iter().any(|one| one.kind == connector.kind()) {
             return Err(GateError::OneAccountOnly);
         }
         Ok(())
     }
 
-    /// Adds the account. The caller holds `changing` and knows that the name
-    /// is vacant.
+    /// Adds the account, in the place of the one of this name when there is
+    /// one. The caller holds `changing` and has checked that it may.
     pub(super) async fn join(
         &self,
         name: &str,
@@ -251,20 +291,62 @@ impl Gate {
             caught_up,
             heard: None,
         };
-        for (key, value) in &keys.0 {
-            self.0.vault.put(&key_name(name, key), value, now)?;
+        let before = self.live(name).ok();
+        let kept = keys
+            .0
+            .iter()
+            .try_for_each(|(key, value)| self.0.vault.put(&key_name(&account, key), value, now))
+            .and_then(|()| {
+                self.0.store.write(|session| {
+                    let accounts = session.accounts()?;
+                    if let Some(old) = accounts.iter().find(|one| one.name == name) {
+                        // They would be handed over as the new one's.
+                        session.drop_arrivals_of(name)?;
+                        self.end_connection(session, old, now)?;
+                        let entry = json!({ "account": name, "replaced": true });
+                        session.record(now, "account_removed", None, &entry)?;
+                    }
+                    session.save_account(&account)?;
+                    let entry = json!({
+                        "account": name, "kind": account.kind, "signed_in": account.shows,
+                    });
+                    session.record(now, "account_connected", None, &entry)
+                })
+            });
+        if kept.is_ok() {
+            self.go_live(&account, service);
         }
-        self.0.store.write(|session| {
-            session.save_account(&account)?;
-            session.record(
-                now,
-                "account_connected",
-                None,
-                &json!({ "account": name, "kind": account.kind, "signed_in": account.shows }),
-            )
-        })?;
-        self.go_live(&account, service);
+        // What cannot be deleted now is when Gate starts again. Whether the
+        // account is connected does not depend on it.
+        let _ = self.drop_stray_keys();
+        kept?;
+        if let Some(before) = before {
+            let text = format!("The account {name} was replaced by a new connection.");
+            part_with(&before, &text).await;
+        }
         Ok(json!({ "account": { "name": name, "signed_in": account.shows } }))
+    }
+
+    /// Takes the account out, and ends what was asked for over it.
+    fn end_connection(&self, session: &Session, account: &Account, now: Timestamp) -> Result<()> {
+        session.remove_account(account)?;
+        for mut request in session.open_requests()? {
+            if request.connection == account.connection
+                && matches!(
+                    request.state,
+                    State::Judging | State::Waiting | State::Approved
+                )
+            {
+                self.change(
+                    session,
+                    &mut request,
+                    State::Failed,
+                    Some("account_removed"),
+                    now,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn rekey(&self, asked: &Asked) -> Result<Value> {
@@ -281,7 +363,7 @@ impl Gate {
         let service = connector.open(name, &account.profile, keys.clone())?;
         let now = self.now();
         for (key, value) in &keys.0 {
-            self.0.vault.put(&key_name(name, key), value, now)?;
+            self.0.vault.put(&key_name(&account, key), value, now)?;
         }
         let names: Vec<&String> = keys.0.keys().collect();
         let account = self.0.store.write(|session| {
@@ -300,6 +382,8 @@ impl Gate {
             session.account(name)
         })?;
         self.go_live(&account, service);
+        // Those under an old name are when Gate starts again, if not now.
+        let _ = self.drop_stray_keys();
         self.0.posts.notify_one();
         Ok(json!({ "account": { "name": name, "signed_in": account.shows } }))
     }
@@ -309,38 +393,14 @@ impl Gate {
         let _changing = self.0.changing.lock().await;
         let account = self.0.store.read(|session| session.account(name))?;
         let text = format!("The account {name} was removed from Gate.");
-        let mut told = false;
-        if let Ok(live) = self.live(name)
-            && let Some(person) = live.service.person()
-        {
-            // The last chance to say so; a service that does not answer must
-            // not keep the person from removing it.
-            let note = text.as_str().into();
-            let telling = person.tell(&note, None, &account.connection);
-            told = matches!(
-                tokio::time::timeout(Duration::from_secs(10), telling).await,
-                Ok(Ok(_))
-            );
-        }
+        let told = match self.live(name) {
+            // The last chance to say so.
+            Ok(live) => part_with(&live, &text).await,
+            Err(_) => false,
+        };
         let now = self.now();
         self.0.store.write(|session| {
-            session.remove_account(&account)?;
-            for mut request in session.open_requests()? {
-                if request.connection == account.connection
-                    && matches!(
-                        request.state,
-                        State::Judging | State::Waiting | State::Approved
-                    )
-                {
-                    self.change(
-                        session,
-                        &mut request,
-                        State::Failed,
-                        Some("account_removed"),
-                        now,
-                    )?;
-                }
-            }
+            self.end_connection(session, &account, now)?;
             session.record(
                 now,
                 "account_removed",
@@ -353,14 +413,24 @@ impl Gate {
             Ok(())
         })?;
         self.leave(name);
-        for key in self.0.vault.list()?.into_keys() {
-            if key.split_once(':').is_some_and(|(of, _)| of == name) {
-                self.0.vault.delete(&key)?;
-            }
-        }
+        self.drop_stray_keys()?;
         self.0.posts.notify_one();
         Ok(json!({ "removed": name }))
     }
+}
+
+/// Says something in a conversation Gate leaves, and whether that was
+/// possible. A service that does not answer keeps nobody from leaving it.
+async fn part_with(live: &Live, text: &str) -> bool {
+    let Some(person) = live.service.person() else {
+        return false;
+    };
+    let note = text.into();
+    let telling = person.tell(&note, None, &live.connection);
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), telling).await,
+        Ok(Ok(_))
+    )
 }
 
 pub(super) fn check_name(name: &str) -> Result<()> {

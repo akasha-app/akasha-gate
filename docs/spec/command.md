@@ -43,9 +43,10 @@ akasha-gate install skills <dir>
 | `status` | all | | |
 | `accounts` | all | | |
 | `connect` | person | `account` | `kind`, `person` |
-| `set-up` | person, akasha | `account`, `back` | `kind` |
+| `set-up` | person, akasha | `account`, `back` | `kind`, `replace` |
 | `set-up-done` | person, akasha | `state` | `code` or `refused` |
-| `rekey`, `disconnect` | person | `account` | |
+| `rekey` | person | `account` | |
+| `disconnect` | person, akasha | `account` | |
 | `rules`, `policy` | person, akasha | | |
 | `allow` | person, akasha | `account`, `action` | `to`, `per-day`, `until` |
 | `ask`, `never` | person, akasha | `account`, `action` | `to`, `until` |
@@ -74,9 +75,9 @@ With `-` in place of the arguments, the request is one JSON object on stdin.
 Its fields are the arguments and options above, spelled with `_` for `-`.
 On the socket the operation is the field `op`. `to` and `ids` are lists,
 `input` is an object, `limit`, `before`, `wait`, `seen`, `count`, `per_day` and
-`rule` are numbers, `goes_on` is true or false, and the others are strings. On
-the command line `--to` can be repeated, and `--input name=value` once for each
-field. A field the operation does not know is refused.
+`rule` are numbers, `goes_on` and `replace` are true or false, and the others are
+strings. On the command line `--to` can be repeated, and `--input name=value`
+once for each field. A field the operation does not know is refused.
 
 `connect`, `set-up` and `rekey` ask for the keys on the terminal. With `-` they
 come in the object `keys`, for Slack `bot` and `app`, and for `set-up` only
@@ -96,6 +97,20 @@ end in an account, as far as Slack lets it, and never one that a connected
 account uses. The configuration token, the app's secret and the code are never
 written down. The record says when a setup began and, unless it ended in an
 account, whether its app was removed.
+
+With `replace` true, `set-up` also takes the name of an account that is
+connected, to connect it again, as another member or in another workspace too.
+That account goes on working until `set-up-done` has signed in with the new
+keys, and a setup that comes to nothing leaves it as it was. Then the new
+connection takes its place at once. The old keys are gone, what was still asked
+for over the old connection ends as with `disconnect`, and what arrived over it
+and was not confirmed is dropped. An account of another name is never replaced.
+
+`disconnect` removes an account with its keys. A request over it that was not
+sent yet ends as `failed`. Neither `disconnect` nor a replacement removes the app
+of the account at the service; the person does that there. The conversation that
+Gate leaves is told so, as far as the service lets it. [Rules](rules.md) stay
+with the account's name.
 
 `act` needs a `key`; see [requests and consent](requests.md). Its `until` is
 when the request loses its point, as a time with an offset or as `+30m`,
@@ -141,6 +156,7 @@ when its `revision` is not the one given, and otherwise when something changes.
 | --- | --- |
 | `act`, `withdraw` | `request`, and `repeat`, true when the request was there already |
 | `connect`, `set-up-done`, `rekey` | `account` with its `name` and whom Gate `signed_in` as. After `refused` nothing |
+| `disconnect` | `removed`, the name |
 | `set-up` | `link`, and `until`, when the setup lapses |
 | `approve`, `refuse`, `judge` | `request` |
 | `pending` | `revision`, `judge` with the requests in the state `judging`, and `waiting` with those that wait for the person. Each has, besides the fields below, `shows`, its whole text as it will be sent, and `words`, a list of `at`, `text` and `here`, true when the person said it in the very thread the request replies in |

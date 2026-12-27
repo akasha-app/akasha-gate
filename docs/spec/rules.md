@@ -46,6 +46,11 @@ A channel can be named by its name or its ID. A name is looked up once: the
 rule keeps meaning that channel when it is renamed. To have it looked up
 anew, remove the rule, let Gate notice, and write it again.
 
+Rules belong to an account's name and stay when the account is removed or
+replaced. For the account that is connected under the name next, every channel
+name is looked up anew. In another workspace a rule then means the channel that
+has the name there, one that allows included.
+
 A file with a mistake is not used in part. Gate then does nothing for the
 assistant and tells the person what to mend. Of what arrives it then hands
 over only what needs no rule, such as the person's words in their direct

@@ -31,6 +31,8 @@ pub(super) struct Open {
     until: Timestamp,
     connector: Arc<dyn Connector>,
     setup: Arc<dyn Setup>,
+    /// Whether the account may take the place of one of its name.
+    replace: bool,
 }
 
 fn digest(state: &str) -> [u8; 32] {
@@ -73,12 +75,13 @@ impl Gate {
         let keys = self.keys_for(guide.keys(), asked)?;
         guide.check(&keys)?;
         let back = check_back(asked.need("back")?)?;
+        let replace = asked.flag("replace");
 
         let _beginning = self.0.beginning.lock().await;
         {
             // Whoever is just connecting may be about to take the place.
             let _changing = self.0.changing.lock().await;
-            self.check_vacant(name, connector.as_ref())?;
+            self.check_vacant(name, connector.as_ref(), replace)?;
         }
         self.note("setup_begun", name, connector.as_ref(), &json!({}))?;
         let state = random() + &random();
@@ -97,6 +100,7 @@ impl Gate {
             until,
             connector,
             setup: begun.setup,
+            replace,
         };
         if let Some(before) = setups.insert(name.into(), open) {
             self.end_setup(name, before, "replaced").await;
@@ -124,7 +128,7 @@ impl Gate {
             return Ok(json!({}));
         };
         let connected = async {
-            self.check_vacant(&name, open.connector.as_ref())?;
+            self.check_vacant(&name, open.connector.as_ref(), open.replace)?;
             let (keys, person) = open.setup.finish(code).await?;
             self.join(&name, open.connector.as_ref(), keys, &person)
                 .await
@@ -198,7 +202,7 @@ impl Gate {
             .iter()
             .filter(|account| account.kind == connector.kind())
             .map(|account| {
-                self.kept_keys(&account.name, connector)?
+                self.kept_keys(account, connector)?
                     .ok_or(GateError::UnknownAccount)
             })
             .collect()

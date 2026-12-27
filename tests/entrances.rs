@@ -21,7 +21,7 @@ const OPERATIONS: &[(&str, &[&str])] = &[
     ("set-up", &["person", "akasha"]),
     ("set-up-done", &["person", "akasha"]),
     ("rekey", &["person"]),
-    ("disconnect", &["person"]),
+    ("disconnect", &["person", "akasha"]),
     ("policy", &["person", "akasha"]),
     ("rules", &["person", "akasha"]),
     ("allow", &["person", "akasha"]),
