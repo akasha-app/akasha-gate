@@ -20,11 +20,12 @@ Gate is also the secretary's ear. What you write to it in Slack is kept
 before Slack is told that it arrived, and comes up again until somebody has
 taken care of it.
 
-It also works in GitHub, in your name, and hands over what changes there.
+It also works in GitHub and ClickUp, in your name, and hands over what changes
+there.
 
 **First version, experimental.** It was built and tested against
-stand-ins. Slack was tried only briefly with a real workspace, GitHub not yet
-with a real account; see
+stand-ins. Slack was tried only briefly with a real workspace, GitHub and
+ClickUp not yet with a real account; see
 [what is untested](#what-is-untested).
 
 ## Install
@@ -152,6 +153,27 @@ To keep something from the assistant, name a repository or a whole owner:
 akasha-gate never hub "*" --to acme/payroll --to someone
 ```
 
+## Connect ClickUp
+
+1. In ClickUp, open *Settings*, then *Apps*, and generate a personal API token.
+   It begins with `pk_`, can do all that you can, and has no end date.
+2. The token is asked for and not shown:
+
+   ```sh
+   akasha-gate connect works --kind clickup --text
+   ```
+
+What Gate does there appears as done by you. It makes and changes tasks and
+comments on them, and it cannot delete anything. What changes from then on in any
+task you can see is handed over, under the same condition as for GitHub.
+
+To keep something from the assistant, name a list, a folder or a space by its
+path, or a whole workspace:
+
+```sh
+akasha-gate never works "*" --to "Studio/Payroll"
+```
+
 ## Live with it
 
 ```sh
@@ -277,8 +299,10 @@ and everything else works the same.
 One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
 
-GitHub was built from its documentation and tried only against a stand-in: not
-with a real account, a real token or its limits.
+GitHub and ClickUp were built from their documentation and tried only against
+stand-ins: not with a real account, a real token or their limits. ClickUp does
+not say whether a comment counts as a change of its task. Where it does not, you
+hear of it only with the next change.
 
 Nor were these tried: workspaces that are shared or have very many members,
 Slack's rate limits in practice, and a confined, signed-in assistant working

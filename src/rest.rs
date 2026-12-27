@@ -1,6 +1,7 @@
 //! Calls to a service that speaks JSON over HTTP.
 
 use crate::error::{GateError, Result};
+use crate::service::Target;
 use jiff::{SignedDuration, Timestamp};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode, Url};
@@ -46,6 +47,27 @@ impl From<Trouble> for crate::service::Sent {
             Trouble::NeverLeft | Trouble::Limited => Self::Failed("not_sent".into()),
             Trouble::Unclear => Self::Unknown,
         }
+    }
+}
+
+/// What came of looking before something is sent: nothing has left yet, whatever
+/// went wrong.
+pub(crate) fn before_sending<T>(looked: Result<T, Trouble>) -> Result<T, Trouble> {
+    looked.map_err(|trouble| match trouble {
+        Trouble::Refused(why) => Trouble::Refused(why),
+        _ => Trouble::NeverLeft,
+    })
+}
+
+/// Tells before something is sent whether it would still go where the rules
+/// were asked about.
+pub(crate) fn check_unmoved(planned: &Target, now: &Target) -> Result<(), Trouble> {
+    if (&now.id, &now.within) != (&planned.id, &planned.within) {
+        return Err(Trouble::Refused("moved"));
+    }
+    match now.unsure && !planned.unsure {
+        true => Err(Trouble::NeverLeft),
+        false => Ok(()),
     }
 }
 

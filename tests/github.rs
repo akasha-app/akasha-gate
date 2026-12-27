@@ -12,44 +12,22 @@ use std::time::Duration;
 use support::github::{Fault, Hub, MIKA, RIN, Review, TOKEN, Thread, ago, now};
 use support::*;
 
-async fn connect(gate: &Gate) -> akasha_gate::Result<Value> {
-    person(
-        gate,
-        json!({ "op": "connect", "account": "hub", "kind": "github", "keys": { "token": TOKEN } }),
-    )
-    .await
-}
-
 /// A Gate that has looked once, so that what happens from now on is news.
 async fn hub() -> (Hub, Desk, Gate) {
     let hub = Hub::open().await;
     let desk = Desk::new(vec![hub.connector()]);
     let gate = desk.gate().await;
-    connect(&gate).await.unwrap();
+    connect(&gate, "hub", "github", TOKEN).await.unwrap();
     listens(&gate).await;
     (hub, desk, gate)
 }
 
-async fn listens(gate: &Gate) {
-    eventually("Gate listens", async || {
-        let accounts = person(gate, json!({ "op": "accounts" })).await.unwrap();
-        (accounts["accounts"][0]["listening"] == true).then_some(())
-    })
-    .await;
-}
-
 async fn read(gate: &Gate, action: &str, input: Value) -> akasha_gate::Result<Value> {
-    let request = json!({ "op": "read", "account": "hub", "action": action, "input": input });
-    Ok(akasha(gate, request).await?["result"].clone())
+    read_from(gate, "hub", action, input).await
 }
 
 fn to_do(action: &str, input: Value) -> Value {
-    json!({ "op": "act", "account": "hub", "action": action, "key": action, "input": input })
-}
-
-async fn shown(gate: &Gate, request: &Value) -> Value {
-    let asked = json!({ "op": "request", "request": request["id"] });
-    person(gate, asked).await.unwrap()["request"].clone()
+    act_in("hub", action, input)
 }
 
 /// Has it done with the person's leave, and returns the request.
@@ -91,7 +69,10 @@ async fn a_token_that_cannot_do_it_is_refused() {
     let desk = Desk::new(vec![hub.connector()]);
     let gate = desk.gate().await;
     hub.room.lock().unwrap().scopes = Some("notifications");
-    assert_eq!(code(connect(&gate).await), "missing_permission");
+    assert_eq!(
+        code(connect(&gate, "hub", "github", TOKEN).await),
+        "missing_permission"
+    );
     for token in ["github_pat_1", "nonsense"] {
         let request = json!({ "op": "connect", "account": "hub", "kind": "github",
                               "keys": { "token": token } });
@@ -109,7 +90,7 @@ async fn what_was_there_before_is_no_news_and_what_comes_after_is() {
     hub.notify(old, "subscribed", ago(50));
     let desk = Desk::new(vec![hub.connector()]);
     let gate = desk.gate().await;
-    connect(&gate).await.unwrap();
+    connect(&gate, "hub", "github", TOKEN).await.unwrap();
     listens(&gate).await;
     a_while().await;
     assert_eq!(arrivals(&gate).await, Vec::<Value>::new());

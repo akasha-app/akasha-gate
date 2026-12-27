@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod board;
+pub mod clickup;
 pub mod github;
 pub mod shelf;
 pub mod slack;
@@ -215,6 +216,34 @@ pub async fn connect_slack(gate: &Gate) -> Value {
     )
     .await
     .unwrap()
+}
+
+pub async fn connect(gate: &Gate, account: &str, kind: &str, token: &str) -> Result<Value> {
+    let asked = json!({ "op": "connect", "account": account, "kind": kind,
+                        "keys": { "token": token } });
+    person(gate, asked).await
+}
+
+pub async fn listens(gate: &Gate) {
+    eventually("Gate listens", async || {
+        let accounts = person(gate, json!({ "op": "accounts" })).await.unwrap();
+        (accounts["accounts"][0]["listening"] == true).then_some(())
+    })
+    .await;
+}
+
+pub async fn read_from(gate: &Gate, account: &str, action: &str, input: Value) -> Result<Value> {
+    let asked = json!({ "op": "read", "account": account, "action": action, "input": input });
+    Ok(akasha(gate, asked).await?["result"].clone())
+}
+
+pub fn act_in(account: &str, action: &str, input: Value) -> Value {
+    json!({ "op": "act", "account": account, "action": action, "key": action, "input": input })
+}
+
+pub async fn shown(gate: &Gate, request: &Value) -> Value {
+    let asked = json!({ "op": "request", "request": request["id"] });
+    person(gate, asked).await.unwrap()["request"].clone()
 }
 
 /// What nobody has confirmed yet.
