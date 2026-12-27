@@ -51,7 +51,9 @@ pub enum GateError {
     StaleVersion,
     #[error("the service refused ({0})")]
     ServiceRefused(String),
-    #[error("the app lacks permissions: {0}; add them, install the app again and connect")]
+    #[error(
+        "permissions are missing: {0}; add them, install the app again where there is one, and connect"
+    )]
     MissingPermission(String),
     #[error("the service could not be reached; nothing was sent")]
     ServiceUnreachable,

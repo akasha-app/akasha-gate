@@ -4,17 +4,21 @@
 mod entrance;
 mod error;
 mod gate;
+pub mod github;
 mod harden;
+mod input;
 pub mod keys;
 mod operation;
 pub mod polling;
 mod request;
+mod rest;
 mod root;
 mod rules;
 pub mod service;
 pub mod slack;
 mod store;
 pub mod text;
+mod twins;
 mod vault;
 
 pub use entrance::{Entrance, Role, SOCKET_VARIABLE, ask, socket};

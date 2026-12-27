@@ -1,6 +1,6 @@
 ---
 name: akasha-gate
-description: Read and write in the user's outside accounts, such as Slack, through Akasha Gate, which holds the keys and decides, by the user's rules and words, what may reach others. Use when you were started for a message or task and have to answer the user, when asked to post, reply, tell somebody or look something up in Slack, and when asked what became of such a request.
+description: Read and write in the user's outside accounts, such as Slack and GitHub, through Akasha Gate, which holds the keys and decides, by the user's rules and words, what may reach others. Use when you were started for a message or task and have to answer the user, when asked to post, reply, tell somebody or look something up in Slack, to read, open, change or comment on a GitHub issue, and when asked what became of such a request.
 ---
 
 # Akasha Gate
@@ -103,6 +103,36 @@ akasha-gate read studio messages.list --input in="#proofs" --input thread=179767
 In the direct conversation with the user you see the threads of your own work
 only.
 
+## GitHub
+
+What you do there appears as done by the user, in their name. Write as they
+would, and never as an assistant that speaks for them. `akasha-gate accounts`
+tells which account is of the kind `github`. Every value is a string, `in` is a
+repository such as `acme/press`, and several names are parted by commas.
+
+| Read | Input |
+| --- | --- |
+| `notifications.list` | `unread` (`false` for all) |
+| `repositories.list` | `page` |
+| `issues.list` | `in`, `state` (`open`, `closed`, `all`), `labels`, `assignee`, `page`. Without `in`, what is assigned to the user |
+| `issues.search` | `query` in GitHub's own syntax, `in` (also an owner), `kind` (`issue`, `pull_request`), `page` |
+| `issue.get`, `pull.get` | `in`, `number` |
+| `comments.list` | `in`, `number`, `since` |
+
+| Act | Input |
+| --- | --- |
+| `issue.create` | `in`, `title`, `text`, `labels`, `assignees` |
+| `issue.update` | `in`, `number`, `title`, `text`. The text replaces the whole old one, so read it first |
+| `issue.close` | `in`, `number`, `reason` (`completed`, `not_planned`) |
+| `issue.reopen` | `in`, `number` |
+| `comment.post` | `in`, `number`, `text`; also on a pull request |
+| `labels.add`, `labels.remove` | `in`, `number`, and `labels` or one `label` |
+| `assignees.add`, `assignees.remove` | `in`, `number`, `assignees` |
+
+`more` says that there is another page. A search leaves out what the user's
+rules keep back and does not say so. Code is not Gate's work: it cannot push,
+merge or release.
+
 ## Keys
 
 Every `act` needs a `key` you choose: short, and one for each thing to do. If
@@ -116,7 +146,7 @@ you go on with what another run began.
 | Code | Do |
 | --- | --- |
 | `not_allowed`, `forbidden` | The user's limit. Say so and go on without it |
-| `unknown_target` | Look the name up with `channels.list` |
+| `unknown_target` | Look the name up with `channels.list` or `repositories.list` |
 | `too_many_waiting` | Finish without it, and say that requests wait |
 | `too_often` | You asked or read too much. Stop, and do not go on in a loop |
 | `rules_unusable` | Nothing can be done until the user mends their rules |

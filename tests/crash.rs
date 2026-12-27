@@ -8,6 +8,7 @@
 mod support;
 
 use akasha_gate::{Entrance, Gate, Settings};
+use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use support::github::{Hub, MIKA, TOKEN, ago};
 use support::slack::{APP, BOT, DIRECT, PERSON, Workspace, typed};
 use support::{Desk, Pocket, akasha, judge, say, say_in};
 
@@ -123,11 +125,20 @@ impl Drop for Process {
 }
 
 fn start(desk: &Desk, workspace: &Workspace, crash_at: usize) -> Process {
+    start_as(
+        "the_process_that_is_killed",
+        desk,
+        &workspace.api(),
+        crash_at,
+    )
+}
+
+fn start_as(what: &str, desk: &Desk, api: &str, crash_at: usize) -> Process {
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "the_process_that_is_killed", "--ignored"])
+        .args(["--exact", what, "--ignored"])
         .env("CRASH_DIR", desk.dir.path())
         .env("CRASH_KEY", &desk.key)
-        .env("CRASH_API", workspace.api())
+        .env("CRASH_API", api)
         .env("CRASH_AT", crash_at.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -369,4 +380,117 @@ async fn gate_killed_as_it_confirms_an_event_has_kept_it() {
     scene.recover("at the confirmation").await;
     let report = scene.report().to_string();
     assert!(report.contains("The plates are ready"), "{report}");
+}
+
+/// Gate again, with an account it has to ask what is new.
+#[tokio::test]
+#[ignore = "another test starts it as a process of its own"]
+async fn the_process_that_looks_for_news() {
+    let Ok(dir) = std::env::var("CRASH_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let last: usize = std::env::var("CRASH_AT").unwrap().parse().unwrap();
+    let commits = AtomicUsize::new(0);
+    let hub = akasha_gate::github::GitHub::at(
+        std::env::var("CRASH_API").unwrap(),
+        Duration::from_millis(20),
+    );
+    let settings = Settings {
+        watch: Some(Arc::new(move || {
+            if commits.fetch_add(1, Ordering::SeqCst) + 1 == last {
+                kill_myself();
+            }
+        })),
+        ..Settings::new(
+            dir.join("gate"),
+            Box::new(Pocket(std::env::var("CRASH_KEY").unwrap())),
+            vec![Arc::new(hub)],
+        )
+    };
+    let gate = Gate::start(settings).await.unwrap();
+    loop {
+        let accounts = json!({ "op": "accounts" });
+        let accounts = gate.call(&Entrance::Person, &accounts).await.unwrap();
+        if accounts["accounts"] == json!([]) {
+            let request = json!({ "op": "connect", "account": "hub", "kind": "github",
+                                  "keys": { "token": TOKEN } });
+            let _ = gate.call(&Entrance::Person, &request).await;
+        }
+        let arrived = akasha(&gate, json!({ "op": "arrivals" })).await.unwrap();
+        let report = json!({ "listening": accounts["accounts"][0]["listening"],
+                             "arrived": arrived["arrivals"] });
+        std::fs::write(dir.join("new"), report.to_string()).unwrap();
+        std::fs::rename(dir.join("new"), dir.join("report")).unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Gate looks back a little at every look, which would hide a wrong order.
+/// So this happened in the middle of a long absence.
+#[tokio::test(flavor = "multi_thread")]
+async fn gate_killed_while_it_catches_up_on_news_hands_over_each_once() {
+    let scenes = (1..=12).map(|commit| tokio::spawn(catch_up_and_die_at(commit)));
+    let mut killed = 0;
+    for scene in scenes.collect::<Vec<_>>() {
+        killed += usize::from(scene.await.unwrap());
+    }
+    assert!(killed >= 4, "only {killed} were killed");
+}
+
+/// Whether Gate got to that commit before it had handed over everything.
+async fn catch_up_and_die_at(commit: usize) -> bool {
+    let hub = Hub::open().await;
+    let desk = Desk::new(Vec::new());
+    let start = |crash_at| {
+        start_as(
+            "the_process_that_looks_for_news",
+            &desk,
+            hub.api(),
+            crash_at,
+        )
+    };
+    let path = desk.dir.path().join("report");
+    let report = || {
+        let text = std::fs::read_to_string(&path);
+        text.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap())
+    };
+    let until = async |process: &mut Process, there: fn(&Value) -> bool| {
+        let begun = Instant::now();
+        while !there(&report()) {
+            assert!(begun.elapsed() < PATIENCE, "commit {commit}: it never came");
+            if process.0.try_wait().unwrap().is_some() {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        true
+    };
+
+    hub.room.lock().unwrap().behind = SignedDuration::from_hours(3);
+    let mut process = start(0);
+    assert!(until(&mut process, |report| report["listening"] == true).await);
+    drop(process);
+    std::fs::remove_file(&path).unwrap();
+
+    hub.room.lock().unwrap().behind = SignedDuration::ZERO;
+    let issue = hub.issue("acme/press", 12, MIKA, "Paper", ago(600));
+    hub.comment(issue, MIKA, "It is here", ago(60));
+    hub.notify(issue, "mention", ago(60));
+    let arrived = |report: &Value| {
+        report["arrived"]
+            .as_array()
+            .is_some_and(|one| !one.is_empty())
+    };
+    let mut process = start(commit);
+    let killed = !until(&mut process, arrived).await;
+    if killed {
+        process = start(0);
+        assert!(until(&mut process, arrived).await, "it ended by itself");
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let arrived = report()["arrived"].clone();
+    assert_eq!(arrived.as_array().unwrap().len(), 1, "{commit}: {arrived}");
+    assert_eq!(arrived[0]["text"], "It is here", "commit {commit}");
+    killed
 }

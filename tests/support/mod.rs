@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod board;
+pub mod github;
 pub mod shelf;
 pub mod slack;
 

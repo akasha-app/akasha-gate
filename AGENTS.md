@@ -30,17 +30,19 @@ the person sets.
   reason or a field that was sent. Say which field is wrong, not what it
   held.
 - **The centre knows no service.** What is particular to Slack stays in
-  `src/slack`. The tests run the centre with a made-up service.
+  `src/slack`, what is particular to GitHub in `src/github`. The tests run the centre with a made-up service.
 - **A state is kept before the world changes.** Write down that something is
   about to be sent, then send it. A change of this order needs a test that
   stops Gate in between; `tests/crash.rs` holds them.
-- **What was not tried against Slack stays in one place** and says so:
-  `src/slack/mark.rs` and `may_be_a_program` in `src/slack/words.rs`.
+- **What was not tried against a service says so.** For Slack it stays in
+  `src/slack/mark.rs` and `may_be_a_program` in `src/slack/words.rs`. The
+  others were built from their documentation alone; the head of each module
+  names what that leaves open.
 
 ## Never in a test
 
-- A real account, token or workspace. The stand-in for Slack is
-  `tests/support/slack.rs`.
+- A real account, token or workspace. The stand-ins are in
+  `tests/support/`.
 - The person's keychain. Tests carry a key of their own. The real keychain
   is tried with `tests/keychain.sh`, in a virtual machine.
 - The default directory. Point `AKASHA_DIR` at a temporary one whenever you run
@@ -62,6 +64,8 @@ or the keychain is tried there by hand.
 | `docs/` | concept, ADRs and specs |
 | `src/gate.rs`, `src/gate/` | the centre: accounts, requests, decisions, rules, arrivals, erasing, and what Gate says itself |
 | `src/slack.rs`, `src/slack/` | everything about Slack, with the app's definition |
+| `src/github.rs`, `src/github/` | everything about GitHub |
+| `src/rest.rs`, `src/polling.rs` | calling a service over HTTP, and asking it again and again what is new |
 | `src/service.rs` | what the centre expects of a service |
 | `src/` | the other parts: entrances, record, vault, keys, the command |
 | `tests/` | behaviour tests, with the stand-ins in `tests/support/` |
@@ -100,6 +104,7 @@ Scoped Commits:
 | `docs` | README, concept and writing conventions |
 | `gate` | the centre, its entrances, record and vault |
 | `slack` | `src/slack.rs`, `src/slack/` |
+| `github` | `src/github.rs`, `src/github/` |
 | `command` | `src/main.rs`, `src/install.rs`, `src/text.rs` |
 | `skills` | `skills/` |
 | `build` | `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |
