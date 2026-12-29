@@ -971,8 +971,9 @@ async fn a_post_to_a_channel_happens_once_the_person_agrees() {
     assert_eq!(
         waiting["reach"],
         json!({ "kind": "public channel, open to everyone in the workspace",
-                "people": 3, "outside": 1, "apps": 1 })
+                "public": false, "people": 3, "outside": 1, "apps": 1 })
     );
+    assert_eq!(waiting["as"], "app");
     assert!(workspace.texts("C1").is_empty());
     // Nothing is asked in Slack: Gate only says that it waits.
     a_while().await;

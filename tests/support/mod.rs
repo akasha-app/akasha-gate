@@ -261,6 +261,15 @@ pub async fn arrival(gate: &Gate, fits: impl Fn(&Value) -> bool) -> Value {
     .await
 }
 
+/// Checks that what is kept of a change after its texts are erased tells
+/// nothing.
+pub fn ids_tell_nothing(change: &Value, words: &[&str]) {
+    for id in [&change["id"], &change["item"]["id"]] {
+        let id = id.as_str().unwrap();
+        assert!(!words.iter().any(|word| id.contains(word)), "{id}");
+    }
+}
+
 /// What the person said and nobody has confirmed yet.
 pub async fn said(gate: &Gate) -> Vec<Value> {
     let mut arrivals = arrivals(gate).await;

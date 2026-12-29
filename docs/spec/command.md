@@ -183,8 +183,9 @@ when its `revision` is not the one given, and otherwise when something changes.
 | `state`, `why` | Where it stands, and a code that says why, or null |
 | `subject` | The work it belongs to, `task:…` or `conversation:…` |
 | `account`, `action`, `summary` | What was asked for |
+| `as` | In whose name it appears there: `person`, as if the person had done it themselves, or `app`, the assistant's own. Null when Gate does not know |
 | `target` | `id` and `name` of where it goes |
-| `reach` | Null, or `kind`, `people`, `outside` and `apps` that see it |
+| `reach` | Null, or `kind`, and the `people`, `outside` and `apps` that see it. Where `public` is true anybody can see it, and nobody is counted |
 | `class` | `read`, `private`, `final` or `reaching` |
 | `notifies` | Whom it notifies |
 | `reason` | The assistant's, or null |

@@ -28,7 +28,12 @@ lies in, keeps what changes there from Akasha too, what already waits included.
 
 ## The fields
 
-It has `id`, `kind`, `account`, `arrived` and `at` as every arrival has, and:
+It has `id`, `kind`, `account`, `arrived` and `at` as every arrival has, and the
+fields below. The `id` of the item is made of what the service numbers things
+with, and `id` of that and the name the account has in Gate. Neither ever holds
+a title, another text or the name of a person or place there, so both can be
+kept when the texts are erased.
+
 
 | Field | Value |
 | --- | --- |
@@ -61,7 +66,7 @@ An `item` has:
 | `state` | The service's word for where it stands, or null |
 | `closed` | Whether it is done with, or null where that means nothing |
 | `assignees` | A list of `id`, `name` and `is_the_person` |
-| `due` | When it is due, or null |
+| `due` | When it is due, or null: always an RFC 3339 time in UTC, such as `2027-01-08T03:00:00Z`. A day without a time comes as a moment of that day where whoever set it was, and cannot be told from a time |
 | `link` | Where to look at it, or null |
 
 The item is as Gate found it when it looked, which can be later than `at`.

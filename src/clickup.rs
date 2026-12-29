@@ -17,8 +17,8 @@ use crate::error::{GateError, Result};
 use crate::polling::{self, Opened};
 use crate::rest::{Rest, Trouble};
 use crate::service::{
-    Assignee, Caller, Connector, Ear, Item, Keys, May, Plan, Reach, Reference, Reworded, Sent,
-    Service, SignedIn, Target, Task, Who,
+    ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, May, Plan, Reach, Reference, Reworded,
+    Sent, Service, SignedIn, Target, Task, Who,
 };
 use crate::twins::Twins;
 use jiff::Timestamp;
@@ -293,6 +293,10 @@ const ACTIONS: &[(&str, bool)] = &[
 impl Service for Hub {
     fn actions(&self) -> &'static [(&'static str, bool)] {
         ACTIONS
+    }
+
+    fn acts_as(&self) -> ActsAs {
+        ActsAs::Person
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {

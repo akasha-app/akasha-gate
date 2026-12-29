@@ -61,6 +61,7 @@ async fn only_what_comes_after_connecting_is_news_and_nobody_is_named() {
     assert_eq!(made["item"]["kind"], "note");
     assert_eq!(made["place"]["name"], "Handbook");
     assert_eq!(made["text"], "About New paper");
+    ids_tell_nothing(&made, &["paper", "Handbook"]);
     assert_eq!(
         (&made["by"], &made["user"], &made["person"]),
         (&Value::Null, &Value::Null, &json!(false))
@@ -200,6 +201,7 @@ async fn a_note_is_written_in_the_persons_name_and_known_again() {
     let found = shown(&gate, &request).await;
     assert_eq!(found["class"], "reaching");
     assert_eq!(found["reach"], Value::Null);
+    assert_eq!(found["as"], "person");
     assert!(found["summary"].as_str().unwrap().contains("in your name"));
     approve(&gate, &request).await;
     until_state(&gate, &request["id"], "done").await;

@@ -60,7 +60,10 @@ async fn only_what_comes_after_connecting_is_news() {
     for one in &mut works.room.lock().unwrap().comments {
         one.at = ago(50);
     }
-    works.change(&old, |one| one.updated = ago(50));
+    works.change(&old, |one| {
+        one.updated = ago(50);
+        one.due = Some(1_799_377_200_000);
+    });
     let desk = Desk::new(vec![works.connector()]);
     let gate = desk.gate().await;
     connect(&gate, "works", "clickup", TOKEN).await.unwrap();
@@ -80,6 +83,10 @@ async fn only_what_comes_after_connecting_is_news() {
     assert_eq!(made["person"], false);
     let said = arrival(&gate, |one| one["what"] == "commented").await;
     assert_eq!(said["text"], "said just now, @rin");
+    assert_eq!(said["item"]["due"], "2027-01-08T03:00:00Z");
+    for one in [&made, &said] {
+        ids_tell_nothing(one, &["paper", "mika", "Print"]);
+    }
     assert_eq!(said["for_person"], true);
     a_while().await;
     assert_eq!(arrivals(&gate).await.len(), 2);
@@ -202,6 +209,8 @@ async fn a_task_is_made_in_the_persons_name_and_known_again() {
     assert_eq!(found["class"], "reaching");
     assert_eq!(found["reach"]["people"], 2);
     assert_eq!(found["reach"]["outside"], 1);
+    assert_eq!(found["reach"]["public"], false);
+    assert_eq!(found["as"], "person");
     assert_eq!(found["notifies"], json!(["mika"]));
     assert!(found["summary"].as_str().unwrap().contains("in your name"));
     approve(&gate, &request).await;

@@ -10,8 +10,8 @@ mod words;
 use crate::error::{GateError, Result};
 use crate::input::Fields;
 use crate::service::{
-    Caller, Connector, Ear, Facts, Guide, Keys, May, Note, Person, Place, Plan, Reach, Reference,
-    Reworded, Sent, Service, SignedIn, Target, Task,
+    ActsAs, Caller, Connector, Ear, Facts, Guide, Keys, May, Note, Person, Place, Plan, Reach,
+    Reference, Reworded, Sent, Service, SignedIn, Target, Task,
 };
 use client::{Client, Trouble};
 use jiff::Timestamp;
@@ -798,6 +798,10 @@ impl Service for Workspace {
             ("channels.list", true),
             ("people.list", true),
         ]
+    }
+
+    fn acts_as(&self) -> ActsAs {
+        ActsAs::App
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {

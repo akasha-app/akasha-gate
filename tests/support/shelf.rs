@@ -3,8 +3,8 @@
 
 use akasha_gate::polling::{self, Look, Source, Window};
 use akasha_gate::service::{
-    Caller, Change, Connector, Ear, Facts, Item, Keys, May, Plan, Reach, Reference, Sent, Service,
-    SignedIn, Target, Task, Who,
+    ActsAs, Caller, Change, Connector, Ear, Facts, Item, Keys, May, Plan, Reach, Reference, Sent,
+    Service, SignedIn, Target, Task, Who,
 };
 use akasha_gate::{GateError, Result};
 use jiff::Timestamp;
@@ -161,6 +161,10 @@ impl Source for Shelf {
 impl Service for Shelf {
     fn actions(&self) -> &'static [(&'static str, bool)] {
         &[("note.put", false), ("proof.get", true), ("search", true)]
+    }
+
+    fn acts_as(&self) -> ActsAs {
+        ActsAs::App
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {
