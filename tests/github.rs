@@ -529,9 +529,15 @@ async fn a_repository_made_public_is_asked_about_again() {
 #[tokio::test]
 async fn once_github_wants_rest_it_is_left_alone() {
     let (hub, _desk, gate) = hub().await;
-    hub.room.lock().unwrap().down = Some(Fault::Limited);
-    a_while().await;
-    let asked = hub.asked("");
+    let before = {
+        let mut room = hub.room.lock().unwrap();
+        room.down = Some(Fault::Limited);
+        room.asked.len()
+    };
+    let asked = eventually("GitHub refuses a call", async || {
+        Some(hub.asked("")).filter(|asked| *asked > before)
+    })
+    .await;
     a_while().await;
     assert_eq!(hub.asked(""), asked);
     let why = read(&gate, "repositories.list", json!({})).await;
