@@ -6,17 +6,19 @@
 //! edited, and whether the time of the last edition in the answer to an update is the one
 //! that is listed later. Where a note lies is only taken for certain when the
 //! search shows it, and nothing tells how soon it shows that a note further up
-//! was moved. It never says who edited a note or who can read it.
+//! was moved. Nor does it tell whether something but the times moves in a note
+//! that nobody edits. If so, some of what Gate did arrives without its mark. It
+//! never says who edited a note or who can read it.
 
 mod doing;
 mod news;
 mod reading;
 
 use crate::error::{GateError, Result};
-use crate::polling::{self, Opened};
+use crate::polling::{self, Opened, state_without};
 use crate::rest::{Answer, Rest, Trouble};
 use crate::service::{
-    ActsAs, Caller, Connector, Ear, Item, Keys, May, Plan, Reach, Reference, Sent, Service,
+    ActsAs, Caller, Connector, Ear, Item, Keys, May, Memory, Plan, Reach, Reference, Sent, Service,
     SignedIn, Target, Task,
 };
 use crate::twins::Twins;
@@ -89,12 +91,18 @@ impl Connector for Slite {
         })
     }
 
-    fn open(&self, account: &str, _profile: &Value, keys: Keys) -> Result<Arc<dyn Service>> {
+    fn open(
+        &self,
+        account: &str,
+        _profile: &Value,
+        keys: Keys,
+        memory: Arc<dyn Memory>,
+    ) -> Result<Arc<dyn Service>> {
         Ok(Arc::new(Hub {
             account: account.into(),
             rest: self.rest(&keys)?,
             pace: self.pace,
-            opened: Opened::default(),
+            opened: Opened::with(memory),
             twins: Twins::default(),
         }))
     }
@@ -136,8 +144,20 @@ fn id_of(note: &Value) -> String {
 
 /// Names the state a note was brought to.
 fn version_of(note: &Value) -> String {
-    format!("{}@{}", id_of(note), string(&note["lastEditedAt"]))
+    version_at(&id_of(note), time(&note["lastEditedAt"]))
 }
+
+fn version_at(item: &str, edited: Option<Timestamp>) -> String {
+    format!("{item}@{}", edited.unwrap_or_default())
+}
+
+/// What a note holds. Everything counts but what Slite moves by itself, so that
+/// a field nobody thought of is news rather than passed over.
+fn state_of(note: &Value) -> String {
+    state_without(note, VOLATILE)
+}
+
+const VOLATILE: &[&str] = &["lastEditedAt", "updatedAt"];
 
 fn check_note(id: &str) -> Result<&str> {
     let id = id.strip_prefix("note:").unwrap_or(id);

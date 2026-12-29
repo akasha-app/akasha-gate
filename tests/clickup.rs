@@ -3,8 +3,10 @@
 mod support;
 
 use akasha_gate::Gate;
+use jiff::SignedDuration;
 use serde_json::{Value, json};
-use support::clickup::{Fault, MIKA, RIN, TOKEN, Works, ago, now};
+use std::time::Duration;
+use support::clickup::{Fault, MIKA, Meanwhile, RIN, TOKEN, Task, Works, ago, now};
 use support::*;
 
 async fn works() -> (Works, Desk, Gate) {
@@ -570,4 +572,282 @@ async fn somebody_elses_comment_before_gates_change_arrives_once() {
     let changes = found.iter().filter(|one| one["kind"] == "change");
     let theirs: Vec<_> = changes.filter(|one| one.get("own").is_none()).collect();
     assert_eq!(theirs.len(), 1, "{theirs:?}");
+}
+
+async fn again(desk: &Desk, gate: Gate) -> Gate {
+    gate.stop().await;
+    drop(gate);
+    let gate = desk.gate().await;
+    listens(&gate).await;
+    gate
+}
+
+async fn changes(gate: &Gate) -> Vec<Value> {
+    a_while().await;
+    let mut found = arrivals(gate).await;
+    found.retain(|one| one["kind"] == "change");
+    found
+}
+
+/// ClickUp says that the task was updated, and nothing in it is new.
+fn touch(works: &Works, task: &str) {
+    let later = now() + SignedDuration::from_secs(60);
+    works.change(task, |one| one.updated = one.updated.max(later));
+}
+
+#[tokio::test]
+async fn a_time_that_moves_on_after_gates_change_is_no_news() {
+    for is_seen in [true, false] {
+        let (works, desk, gate) = works().await;
+        let task = works.task("1", MIKA, "Paper", ago(60));
+        deaf(&works, !is_seen);
+        let input = json!({ "task": task, "status": "complete" });
+        let request = done(&gate, "task.update", input).await;
+        if is_seen {
+            arrival(&gate, |one| one["what"] == "changed").await;
+        }
+        touch(&works, &task);
+        a_while().await;
+        works.change(&task, |one| {
+            one.updated = now() + SignedDuration::from_secs(120)
+        });
+        gate.stop().await;
+        drop(gate);
+        deaf(&works, false);
+        let gate = desk.gate().await;
+        listens(&gate).await;
+        works.change(&task, |one| {
+            one.updated = now() + SignedDuration::from_secs(180)
+        });
+        let found = changes(&gate).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["own"], request["id"]);
+
+        works.change(&task, |one| {
+            one.updated = now() + SignedDuration::from_secs(240);
+            one.due = Some(1_800_000_000_000);
+        });
+        let theirs = arrival(&gate, |one| one["item"]["due"].is_string()).await;
+        assert_eq!(theirs.get("own"), None);
+        // What they came back to is as new as what they left.
+        works.change(&task, |one| {
+            one.updated = now() + SignedDuration::from_secs(300);
+            one.due = None;
+        });
+        eventually("that arrives too", async || {
+            (arrivals(&gate).await.len() == 3).then_some(())
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_time_that_moves_on_after_gate_made_or_said_something_is_no_news() {
+    let (works, desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    let input = json!({ "task": task, "text": "90 g" });
+    done(&gate, "comment.post", input).await;
+    let input = json!({ "in": "Print/Proofs", "title": "Proof", "text": "By Monday" });
+    done(&gate, "task.create", input).await;
+    let made = works.room.lock().unwrap().tasks[1].id.clone();
+    let gate = again(&desk, gate).await;
+    for one in [&task, &made] {
+        touch(&works, one);
+    }
+    let found = changes(&gate).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|one| one["own"].is_number()), "{found:?}");
+    // Seconds after it is told from what Gate did as well.
+    works.change(&made, |one| one.watchers.push(MIKA));
+    let theirs = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(theirs["item"]["title"], "Proof");
+    assert_eq!(theirs.get("own"), None);
+}
+
+#[tokio::test]
+async fn what_somebody_changed_seconds_after_gates_comment_arrives() {
+    let (works, _desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    let input = json!({ "task": task, "text": "90 g" });
+    done(&gate, "comment.post", input).await;
+    works.change(&task, |one| one.name = "Thin paper".into());
+    let theirs = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(theirs["item"]["title"], "Thin paper");
+    assert_eq!(theirs.get("own"), None);
+}
+
+#[tokio::test]
+async fn what_somebody_changes_while_gate_does_is_not_gates_own() {
+    // It is read, changed and read back.
+    for (action, input, times) in [
+        ("task.update", json!({ "assign": "me" }), 3),
+        ("task.update", json!({ "assign": "me" }), 2),
+        ("comment.post", json!({ "text": "90 g" }), 5),
+    ] {
+        let (works, _desk, gate) = works().await;
+        let task = works.task("1", MIKA, "Paper", ago(60));
+        let mut input = input.clone();
+        input["task"] = task.clone().into();
+        let run = run_for_task(&gate, "t1").await;
+        let request = asked(&gate, &run, to_do(action, input)).await;
+        let theirs = task.clone();
+        works.room.lock().unwrap().meanwhile = Some((
+            format!("/task/{task}"),
+            times,
+            Box::new(move |room| {
+                let found = room.tasks.iter_mut().find(|one| one.id == theirs);
+                let found = found.unwrap();
+                // Gate never touches this one.
+                found.public = true;
+                found.updated = now();
+            }),
+        ));
+        deaf(&works, true);
+        approve(&gate, &request).await;
+        until_state(&gate, &request["id"], "done").await;
+        assert!(works.room.lock().unwrap().meanwhile.is_none(), "{action}");
+        // Another change of Gate's does not cover it.
+        let input = json!({ "task": task, "status": "complete" });
+        done(&gate, "task.update", input).await;
+        deaf(&works, false);
+        let found = arrival(&gate, |one| one["what"] == "changed").await;
+        assert_eq!(found.get("own"), None, "{action} {times}");
+    }
+}
+
+#[tokio::test]
+async fn what_somebody_changed_beside_gates_comment_is_not_lost_with_a_restart() {
+    let (works, desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    let run = run_for_task(&gate, "t1").await;
+    let input = json!({ "task": task, "text": "90 g" });
+    let request = asked(&gate, &run, to_do("comment.post", input)).await;
+    let theirs = task.clone();
+    works.room.lock().unwrap().meanwhile = Some((
+        format!("/task/{task}"),
+        5,
+        Box::new(move |room| {
+            let found = room.tasks.iter_mut().find(|one| one.id == theirs);
+            let found = found.unwrap();
+            found.name = "Thin paper".into();
+            found.updated = now();
+        }),
+    ));
+    deaf(&works, true);
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    gate.stop().await;
+    drop(gate);
+    deaf(&works, false);
+    let gate = desk.gate().await;
+    let theirs = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(theirs.get("own"), None);
+}
+
+#[tokio::test]
+async fn a_time_that_moves_on_while_gate_changes_the_task_again_is_no_news() {
+    let (works, _desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    let input = json!({ "task": task, "status": "at the press" });
+    let first = done(&gate, "task.update", input).await;
+    arrival(&gate, |one| one["own"] == first["id"]).await;
+    let run = run_for_task(&gate, "t1").await;
+    let input = json!({ "task": task, "status": "complete" });
+    let request = asked(&gate, &run, to_do("task.update", input)).await;
+    let touched = task.clone();
+    {
+        let mut room = works.room.lock().unwrap();
+        room.slow = Some(Duration::from_millis(400));
+        room.meanwhile = Some((
+            format!("/task/{task}"),
+            2,
+            Box::new(move |room| {
+                let found = room.tasks.iter_mut().find(|one| one.id == touched);
+                found.unwrap().updated = now();
+            }),
+        ));
+    }
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    arrival(&gate, |one| one["own"] == request["id"]).await;
+    let found = changes(&gate).await;
+    assert!(found.iter().all(|one| one["own"].is_number()), "{found:?}");
+}
+
+#[tokio::test]
+async fn what_somebody_changed_before_two_comments_of_gate_outlives_a_restart() {
+    let (works, desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    deaf(&works, true);
+    works.change(&task, |one| one.name = "Thin paper".into());
+    a_while().await;
+    let input = |text: &str| json!({ "task": task, "text": text });
+    done(&gate, "comment.post", input("90 g")).await;
+    gate.stop().await;
+    drop(gate);
+    // The first look after the restart finds nothing yet either.
+    let gate = desk.gate().await;
+    done(&gate, "comment.post", input("80 g")).await;
+    deaf(&works, false);
+    let theirs = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(theirs["item"]["title"], "Thin paper");
+    assert_eq!(theirs.get("own"), None);
+}
+
+#[tokio::test]
+async fn what_somebody_changes_while_a_moved_time_is_looked_at_arrives_once() {
+    let (works, _desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    let input = json!({ "task": task, "status": "complete" });
+    let request = done(&gate, "task.update", input).await;
+    arrival(&gate, |one| one["own"] == request["id"]).await;
+    let theirs = task.clone();
+    works.room.lock().unwrap().meanwhile = Some((
+        format!("/task/{task}"),
+        1,
+        Box::new(move |room| {
+            let found = room.tasks.iter_mut().find(|one| one.id == theirs);
+            let found = found.unwrap();
+            found.due = Some(1_800_000_000_000);
+            found.updated = now() + SignedDuration::from_secs(120);
+        }),
+    ));
+    touch(&works, &task);
+    arrival(&gate, |one| one["item"]["due"].is_string()).await;
+    let found = changes(&gate).await;
+    let own: Vec<_> = found.iter().filter_map(|one| one.get("own")).collect();
+    assert_eq!((found.len(), own), (2, vec![&request["id"]]), "{found:?}");
+}
+
+#[tokio::test]
+async fn what_somebody_took_back_right_after_gate_saw_it_arrives() {
+    let (works, _desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    let input = json!({ "task": task, "status": "complete" });
+    let request = done(&gate, "task.update", input).await;
+    arrival(&gate, |one| one["own"] == request["id"]).await;
+    let theirs = task.clone();
+    works.room.lock().unwrap().meanwhile = Some((
+        format!("/task/{task}"),
+        1,
+        Box::new(move |room| {
+            let is_it = |one: &&mut Task| one.id == theirs;
+            let found = room.tasks.iter_mut().find(is_it).unwrap();
+            found.due = Some(1_800_000_000_000);
+            found.updated = now() + SignedDuration::from_secs(120);
+            let back: Meanwhile = Box::new(move |room| {
+                let is_it = |one: &&mut Task| one.id == theirs;
+                let found = room.tasks.iter_mut().find(is_it).unwrap();
+                found.due = None;
+                found.updated = now() + SignedDuration::from_secs(180);
+            });
+            room.meanwhile = Some(("order_by".into(), 1, back));
+        }),
+    ));
+    touch(&works, &task);
+    let theirs = arrival(&gate, |one| {
+        one["what"] == "changed" && one.get("own").is_none()
+    })
+    .await;
+    assert_eq!(theirs["item"]["due"], Value::Null);
 }

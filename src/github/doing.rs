@@ -1,9 +1,10 @@
 //! What is done on GitHub, in the person's name.
 
 use super::reading::check_repo;
-use super::{Hub, PAGE, Repo, closing_of, id_of, is_pull, parts, string, time, version_of};
+use super::{Hub, PAGE, Repo, closing_of, id_of, is_pull, parts, string, time, version_at};
 use crate::error::{GateError, Result};
 use crate::input::Fields;
+use crate::polling::state_without;
 use crate::rest::Trouble;
 use crate::service::{Facts, Plan, Reference, Reworded, Sent, Target};
 use crate::twins::{Twin, Twins, same_text};
@@ -245,7 +246,23 @@ impl Hub {
             return Err(Trouble::Refused("changed_meanwhile"));
         }
         let updated = time(&before["updated_at"]);
-        self.opened.is_about_to_act(&id_of(&before), updated, now);
+        let rest = apart_from(payload, &before);
+        let _acting = self
+            .opened
+            .is_about_to_act(&id_of(&before), updated, now, &rest)?;
+        let is_all = |there: &Value| {
+            let is_all = apart_from(payload, there) == rest
+                && (action == "comment.post" || stands_as_wanted(action, payload, there));
+            if !is_all {
+                let updated = time(&there["updated_at"]).unwrap_or(now);
+                self.opened.is_by_others(&id_of(&before), updated);
+            }
+            if let Some(updated) = time(&there["updated_at"]) {
+                let state = state_without(there, VOLATILE);
+                self.opened.has_left(&id_of(&before), updated, &state);
+            }
+            is_all
+        };
         let below = |list| ["repos", owner, name, "issues", number, list];
         let send = async |method, path: &[&str], body| {
             let sent = self.rest.send(method, path, &body).await;
@@ -259,6 +276,13 @@ impl Hub {
                 let made = send(Method::POST, &below("comments"), body).await?.body;
                 self.opened
                     .has_added(&id_of(&before), time(&made["created_at"]));
+                is_all(
+                    &self
+                        .rest
+                        .get(&path, &[])
+                        .await
+                        .map_or(Value::Null, |one| one.body),
+                );
                 return reference(format!("comment:{}", made["id"]), &made);
             }
             "issue.update" => {
@@ -275,6 +299,7 @@ impl Hub {
                 let closed = send(Method::PATCH, &path, body).await?.body;
                 let updated = time(&closed["updated_at"]);
                 self.opened.has_changed(&id_of(&before), updated);
+                is_all(&closed);
                 return reference(closing_of(&closed), &closed);
             }
             "issue.reopen" => {
@@ -303,11 +328,17 @@ impl Hub {
         // It is done. What it came to is only needed to know it again.
         let after = match self.rest.get(&path, &[]).await {
             Ok(after) => after.body,
-            Err(_) => return Ok(brought_to(&before, &before, mark)),
+            Err(_) => Value::Null,
         };
         let updated = time(&after["updated_at"]);
+        let is_all = is_all(&after);
+        let moved = after["updated_at"] != before["updated_at"];
         self.opened.has_changed(&id_of(&before), updated);
-        Ok(brought_to(&before, &after, mark))
+        Ok(brought_to(
+            &before,
+            updated.filter(|_| is_all && moved),
+            mark,
+        ))
     }
 
     /// What the person has there of the kind that is sent, unless there is more
@@ -389,16 +420,48 @@ impl Hub {
                 link: link_of(&issue),
             },
             _ => {
-                let updated = time(&issue["updated_at"]);
-                let before = match self.opened.is_by_gate(&id_of(&issue), updated) {
-                    true => &Value::Null,
-                    // Somebody else can have changed it since.
-                    false => &issue,
-                };
-                brought_to(before, &issue, mark)
+                let rest = apart_from(payload, &issue);
+                // Somebody else can have changed it since.
+                let is_all = self.opened.is_all_gate_did(&id_of(&issue), &rest);
+                let updated = time(&issue["updated_at"]).filter(|_| is_all);
+                if is_all {
+                    self.opened.has_changed(&id_of(&issue), updated);
+                }
+                brought_to(&issue, updated, mark)
             }
         }))
     }
+}
+
+const VOLATILE: &[&str] = &["updated_at", "comments"];
+
+/// The state of all in an issue that this does not change. What is said below
+/// it arrives by itself.
+fn apart_from(payload: &Value, issue: &Value) -> String {
+    let changed: &[&str] = match payload["action"].as_str().unwrap_or_default() {
+        "issue.close" | "issue.reopen" => &["state", "state_reason", "closed_at", "closed_by"],
+        // The first of the assignees.
+        "assignees.add" | "assignees.remove" => &["assignee"],
+        _ => &[],
+    };
+    let mut fields = [VOLATILE, changed].concat();
+    for (sent, field) in [("title", "title"), ("text", "body")] {
+        if payload["action"] == "issue.update" && !payload[sent].is_null() {
+            fields.push(field);
+        }
+    }
+    let mut issue = issue.clone();
+    for (list, key) in [("labels", "name"), ("assignees", "login")] {
+        let names = payload[list].as_array().into_iter().flatten();
+        let names: Vec<&str> = names.filter_map(Value::as_str).collect();
+        if let Some(there) = issue[list].as_array_mut() {
+            there.retain(|one| {
+                let name = one[key].as_str().unwrap_or_default();
+                !names.iter().any(|sent| sent.eq_ignore_ascii_case(name))
+            });
+        }
+    }
+    state_without(&issue, &fields)
 }
 
 fn stands_as_wanted(action: &str, payload: &Value, issue: &Value) -> bool {
@@ -442,15 +505,15 @@ pub(super) fn reword(payload: &Value, text: &str) -> Result<Reworded> {
     })
 }
 
-/// The state an issue was brought to. Where it looks as before, naming that
-/// state would claim the change that brought it there.
-fn brought_to(before: &Value, after: &Value, mark: &str) -> Reference {
+/// The state an issue was brought to at that time. Without one the change that
+/// is seen there is not only Gate's, and is not claimed.
+fn brought_to(issue: &Value, updated: Option<Timestamp>, mark: &str) -> Reference {
     Reference {
-        id: match before["updated_at"] == after["updated_at"] {
-            true => format!("{}:{mark}", id_of(after)),
-            false => version_of(after),
+        id: match updated {
+            Some(_) => version_at(&id_of(issue), updated),
+            None => format!("{}:{mark}", id_of(issue)),
         },
-        link: link_of(after),
+        link: link_of(issue),
     }
 }
 

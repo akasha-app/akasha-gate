@@ -1,6 +1,8 @@
 //! What is new on Slite: every note that was edited is looked at.
 
-use super::{Hub, fits, id_of, items, string, target_below, time, version_of};
+use super::{
+    Hub, fits, id_of, items, state_of, string, target_below, time, version_at, version_of,
+};
 use crate::error::Result;
 use crate::polling::{Found, Look, Source, Window};
 use crate::rest::Trouble;
@@ -51,6 +53,10 @@ impl Source for Hub {
             for note in &notes {
                 let key = version_of(note);
                 if !self.opened.knows(&key) {
+                    let item = id_of(note);
+                    if self.opened.is_acting(&item) {
+                        continue;
+                    }
                     let above = hits.get(&id_of(note)).and_then(|hit| fits(note, hit));
                     let target = match above {
                         Some(above) => target_below(note, &above, false),
@@ -70,6 +76,10 @@ impl Source for Hub {
                     else {
                         continue;
                     };
+                    // The next look tells what came of it.
+                    if self.opened.is_acting(&item) {
+                        continue;
+                    }
                     self.opened.keep(key.clone(), found);
                 }
                 seen.insert(key);
@@ -110,6 +120,31 @@ impl Hub {
         Ok(hits)
     }
 
+    /// When a note was last edited, which Slite may say was updated since.
+    async fn last_edited(&self, note: &Value, key: &str) -> Result<Option<Timestamp>, Trouble> {
+        let updated = time(&note["lastEditedAt"]);
+        let item = id_of(note);
+        let Some(left) = self.opened.left_before(&item, updated) else {
+            return Ok(updated);
+        };
+        match self.note(&string(&note["id"])).await {
+            Ok(whole) => {
+                let there = time(&whole["lastEditedAt"]).max(updated);
+                let state = state_of(&whole);
+                let changed = self.opened.last_changed(&item, &left, &state, there)?;
+                // The next look tells of what came after this one listed it.
+                Ok(match there > updated {
+                    true if left.is_known() => Some(left.at()),
+                    true => updated,
+                    false => changed,
+                })
+            }
+            Err(Trouble::Refused(_)) => Ok(updated),
+            Err(Trouble::Unclear) if self.opened.gives_up_on(key) => Ok(updated),
+            Err(trouble) => Err(trouble),
+        }
+    }
+
     async fn open_note(
         &self,
         note: &Value,
@@ -118,8 +153,9 @@ impl Hub {
         key: &str,
         now: Timestamp,
     ) -> Result<Option<Found>> {
+        let updated = self.last_edited(note, key).await?;
         let mut item = self.item(note);
-        let mut reasons = self.opened.reasons(&item.id, key, window);
+        let mut reasons = self.opened.reasons(&item.id, key, updated, window);
         let created = reasons.note(time(&note["createdAt"]));
         let mut text = String::new();
         if created.is_some() {
@@ -168,11 +204,10 @@ impl Hub {
                 ..change(format!("{}:created", item.id), at, "created")
             });
         }
-        let updated = time(&note["lastEditedAt"]);
         if let Some(at) = updated.filter(|at| reasons.leave_open(*at)) {
             let id = format!("{}:changed@{at}", item.id);
             changes.push(Change {
-                own: (!reasons.is_mixed()).then(|| version_of(note)),
+                own: (!reasons.is_mixed()).then(|| version_at(&item.id, updated)),
                 ..change(id, at, "changed")
             });
         }

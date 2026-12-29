@@ -3,8 +3,8 @@
 
 use akasha_gate::polling::{self, Look, Source, Window};
 use akasha_gate::service::{
-    ActsAs, Caller, Change, Connector, Ear, Facts, Item, Keys, May, Plan, Reach, Reference, Sent,
-    Service, SignedIn, Target, Task, Who,
+    ActsAs, Caller, Change, Connector, Ear, Facts, Item, Keys, May, Memory, Plan, Reach, Reference,
+    Sent, Service, SignedIn, Target, Task, Who,
 };
 use akasha_gate::{GateError, Result};
 use jiff::Timestamp;
@@ -97,7 +97,13 @@ impl Connector for Shelf {
             })
         })
     }
-    fn open(&self, _account: &str, _profile: &Value, _keys: Keys) -> Result<Arc<dyn Service>> {
+    fn open(
+        &self,
+        _account: &str,
+        _profile: &Value,
+        _keys: Keys,
+        _memory: Arc<dyn Memory>,
+    ) -> Result<Arc<dyn Service>> {
         Ok(Arc::new(self.clone()))
     }
 }

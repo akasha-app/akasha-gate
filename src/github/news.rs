@@ -165,7 +165,8 @@ impl Hub {
         }
 
         let mut changes = Vec::new();
-        let mut reasons = self.opened.reasons(&item.id, key, window);
+        let updated = time(&issue["updated_at"]);
+        let mut reasons = self.opened.reasons(&item.id, key, updated, window);
         if let Some(at) = reasons.note(time(&issue["created_at"])) {
             let mut made = about.change(format!("{}:created", item.id), at, "created", &item);
             self.sign(&mut made, &issue["user"], &issue);
@@ -202,7 +203,6 @@ impl Hub {
             change.own = Some(closing);
             changes.push(change);
         }
-        let updated = time(&issue["updated_at"]);
         let beyond = updated.filter(|at| reasons.leave_open(*at));
         // What GitHub tells of without changing the issue, such as a wish for a
         // review.

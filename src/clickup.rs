@@ -6,7 +6,9 @@
 //! arrives only once something else changes at its task. Nothing tells when
 //! somebody last replied to a comment, so only the latest threads are looked
 //! into. How a workspace names the role of a guest is not in it either: without
-//! that, `reach` stays unknown.
+//! that, `reach` stays unknown. Nor does it tell whether something but the time
+//! moves in a task that nobody changes, or whether the description comes back
+//! as it was given. If so, some of what Gate did arrives without its mark.
 
 mod doing;
 mod news;
@@ -14,11 +16,11 @@ mod places;
 mod reading;
 
 use crate::error::{GateError, Result};
-use crate::polling::{self, Opened};
+use crate::polling::{self, Opened, state_without};
 use crate::rest::{Answer, Rest, Trouble};
 use crate::service::{
-    ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, May, Plan, Reach, Reference, Reworded,
-    Sent, Service, SignedIn, Target, Task, Who,
+    ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, May, Memory, Plan, Reach, Reference,
+    Reworded, Sent, Service, SignedIn, Target, Task, Who,
 };
 use crate::twins::Twins;
 use jiff::Timestamp;
@@ -109,7 +111,13 @@ impl Connector for ClickUp {
         })
     }
 
-    fn open(&self, account: &str, profile: &Value, keys: Keys) -> Result<Arc<dyn Service>> {
+    fn open(
+        &self,
+        account: &str,
+        profile: &Value,
+        keys: Keys,
+        memory: Arc<dyn Memory>,
+    ) -> Result<Arc<dyn Service>> {
         Ok(Arc::new(Hub {
             account: account.into(),
             profile: serde_json::from_value(profile.clone())
@@ -117,7 +125,7 @@ impl Connector for ClickUp {
             rest: self.rest(&keys)?,
             pace: self.pace,
             places: Mutex::default(),
-            opened: Opened::default(),
+            opened: Opened::with(memory),
             twins: Twins::default(),
         }))
     }
@@ -164,9 +172,20 @@ fn id_of(task: &Value) -> String {
 
 /// Names the state a task was brought to.
 fn version_of(task: &Value) -> String {
-    let at = time(&task["date_updated"]).map_or(0, Timestamp::as_millisecond);
-    format!("{}@{at}", id_of(task))
+    version_at(&id_of(task), time(&task["date_updated"]))
 }
+
+fn version_at(item: &str, updated: Option<Timestamp>) -> String {
+    format!("{item}@{}", updated.map_or(0, Timestamp::as_millisecond))
+}
+
+/// What a task holds. Everything counts but what ClickUp moves by itself, so
+/// that a field nobody thought of is news rather than passed over.
+fn state_of(task: &Value) -> String {
+    state_without(task, VOLATILE)
+}
+
+const VOLATILE: &[&str] = &["date_updated"];
 
 /// Task ids are letters and digits.
 fn check_task(id: &str) -> Result<&str> {

@@ -15,8 +15,8 @@ use crate::error::{GateError, Result};
 use crate::polling::{self, Opened};
 use crate::rest::{Answer, Rest, Trouble};
 use crate::service::{
-    ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, May, Plan, Reach, Reference, Reworded,
-    Sent, Service, SignedIn, Target, Task, Who,
+    ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, May, Memory, Plan, Reach, Reference,
+    Reworded, Sent, Service, SignedIn, Target, Task, Who,
 };
 use crate::twins::Twins;
 use jiff::Timestamp;
@@ -118,14 +118,20 @@ impl Connector for GitHub {
         })
     }
 
-    fn open(&self, account: &str, profile: &Value, keys: Keys) -> Result<Arc<dyn Service>> {
+    fn open(
+        &self,
+        account: &str,
+        profile: &Value,
+        keys: Keys,
+        memory: Arc<dyn Memory>,
+    ) -> Result<Arc<dyn Service>> {
         Ok(Arc::new(Hub {
             account: account.into(),
             profile: serde_json::from_value(profile.clone())
                 .map_err(|_| GateError::Storage("unreadable profile".into()))?,
             rest: self.rest(&keys)?,
             pace: self.pace,
-            opened: Opened::default(),
+            opened: Opened::with(memory),
             twins: Twins::default(),
         }))
     }
@@ -367,7 +373,11 @@ fn id_of(issue: &Value) -> String {
 
 /// Names the state an issue was brought to.
 fn version_of(issue: &Value) -> String {
-    format!("{}@{}", id_of(issue), string(&issue["updated_at"]))
+    version_at(&id_of(issue), time(&issue["updated_at"]))
+}
+
+fn version_at(item: &str, updated: Option<Timestamp>) -> String {
+    format!("{item}@{}", updated.unwrap_or_default())
 }
 
 /// Names the closing of an issue, which stays what it was whatever is done to

@@ -73,6 +73,8 @@ pub struct Room {
     pub meanwhile: Option<(String, usize, Meanwhile)>,
     /// What names this is never answered.
     pub broken: Option<String>,
+    /// How long everything takes that changes something.
+    pub slow: Option<Duration>,
     /// How many readings at a stretch are answered before one is not.
     pub stretch: Option<usize>,
     since_break: usize,
@@ -458,8 +460,15 @@ async fn answer(
         .split('/')
         .collect();
     let sent = serde_json::from_slice(&body).unwrap_or_default();
+    let slow = {
+        let mut room = works.room.lock().unwrap();
+        room.pass(&uri.to_string());
+        room.slow.filter(|_| method != Method::GET)
+    };
+    if let Some(slow) = slow {
+        tokio::time::sleep(slow).await;
+    }
     let mut room = works.room.lock().unwrap();
-    room.pass(&uri.to_string());
     if let Some(broken) = &room.broken
         && uri.to_string().contains(broken.as_str())
     {

@@ -6,11 +6,11 @@ use crate::entrance::{Entrance, Role};
 use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::request::State;
-use crate::service::{Connector, Keys, Place, Service};
+use crate::service::{Connector, Keys, Memory, Place, Service};
 use crate::store::{Account, Session};
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 use tokio::task::AbortHandle;
 
@@ -21,6 +21,42 @@ pub(super) struct Live {
     pub service: Arc<dyn Service>,
     pub hearing: Arc<Hearing>,
     listener: Option<AbortHandle>,
+}
+
+/// What the service of one connection remembers.
+struct Remembered {
+    gate: Weak<super::Centre>,
+    connection: String,
+}
+
+impl Remembered {
+    fn gate(&self) -> Result<Gate> {
+        self.gate.upgrade().map(Gate).ok_or(GateError::NotRunning)
+    }
+}
+
+impl Memory for Remembered {
+    fn recall(&self, item: &str) -> Result<Option<String>> {
+        let gate = self.gate()?;
+        gate.0
+            .store
+            .read(|session| session.left(&self.connection, item))
+    }
+
+    fn remember(&self, item: &str, what: &str) -> Result<()> {
+        let gate = self.gate()?;
+        let now = gate.now();
+        gate.0
+            .store
+            .write(|session| session.leave(&self.connection, item, what, now))
+    }
+
+    fn forget(&self, item: &str, what: &str) -> Result<()> {
+        let gate = self.gate()?;
+        gate.0
+            .store
+            .write(|session| session.drop_left(&self.connection, item, what))
+    }
 }
 
 /// A key belongs to one connection, so that those of a new one can be kept
@@ -82,6 +118,13 @@ impl Gate {
             .ok_or_else(|| GateError::malformed("Gate has no code for this kind of service"))
     }
 
+    fn memory(&self, connection: &str) -> Arc<dyn Memory> {
+        Arc::new(Remembered {
+            gate: Arc::downgrade(&self.0),
+            connection: connection.into(),
+        })
+    }
+
     pub(super) fn open_accounts(&self) -> Result<()> {
         let accounts = self.0.store.read(|session| session.accounts())?;
         // Some are left when Gate stopped while connecting.
@@ -93,7 +136,10 @@ impl Gate {
             let Some(keys) = self.kept_keys(&account, connector.as_ref())? else {
                 continue;
             };
-            let service = connector.open(&account.name, &account.profile, keys)?;
+            let service = {
+                let memory = self.memory(&account.connection);
+                connector.open(&account.name, &account.profile, keys, memory)?
+            };
             self.go_live(&account, service);
         }
         Ok(())
@@ -273,7 +319,11 @@ impl Gate {
         person: &str,
     ) -> Result<Value> {
         let signed_in = connector.sign_in(&keys, person).await?;
-        let service = connector.open(name, &signed_in.profile, keys.clone())?;
+        let connection = random();
+        let service = {
+            let memory = self.memory(&connection);
+            connector.open(name, &signed_in.profile, keys.clone(), memory)?
+        };
         let caught_up = match service.person() {
             // What the person says from here on is for the secretary.
             Some(person) => Some(person.tell(&GREETING.into(), None, &random()).await?),
@@ -283,7 +333,7 @@ impl Gate {
         let account = Account {
             name: name.into(),
             kind: connector.kind().into(),
-            connection: random(),
+            connection,
             identity: signed_in.identity,
             profile: signed_in.profile,
             shows: signed_in.shows,
@@ -360,7 +410,10 @@ impl Gate {
         if signed_in.identity != account.identity {
             return Err(GateError::AccountDiffers);
         }
-        let service = connector.open(name, &account.profile, keys.clone())?;
+        let service = {
+            let memory = self.memory(&account.connection);
+            connector.open(name, &account.profile, keys.clone(), memory)?
+        };
         let now = self.now();
         for (key, value) in &keys.0 {
             self.0.vault.put(&key_name(&account, key), value, now)?;

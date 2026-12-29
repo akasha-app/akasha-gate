@@ -3,8 +3,9 @@
 mod support;
 
 use akasha_gate::Gate;
+use jiff::SignedDuration;
 use serde_json::{Value, json};
-use support::slite::{Fault, Room, Shelves, TOKEN, ago, now};
+use support::slite::{Fault, Meanwhile, Note, Room, Shelves, TOKEN, ago, now};
 use support::*;
 
 async fn shelves() -> (Shelves, Desk, Gate) {
@@ -524,4 +525,206 @@ async fn an_edition_whose_answer_was_lost_is_gates_own_only_if_it_is_the_last() 
         let own = is_own.then_some(&request["id"]);
         assert_eq!(found.get("own"), own, "{title}");
     }
+}
+
+async fn again(desk: &Desk, gate: Gate) -> Gate {
+    gate.stop().await;
+    drop(gate);
+    let gate = desk.gate().await;
+    listens(&gate).await;
+    gate
+}
+
+async fn changes(gate: &Gate) -> Vec<Value> {
+    a_while().await;
+    let mut found = arrivals(gate).await;
+    found.retain(|one| one["kind"] == "change");
+    found
+}
+
+#[tokio::test]
+async fn a_time_that_moves_on_after_gates_edition_is_no_news() {
+    let (shelves, desk, gate) = shelves().await;
+    let note = shelves.note("handbook", "Paper", ago(60));
+    let request = edits(&gate, &note, "first", "Thin paper").await;
+    let run = run_for_task(&gate, "t1").await;
+    let input = json!({ "in": "Handbook", "title": "Ink", "text": "Blue" });
+    let written = asked(&gate, &run, to_do("note.create", input)).await;
+    approve(&gate, &written).await;
+    until_state(&gate, &written["id"], "done").await;
+    let made = shelves.find("Ink").remove(0).id;
+    let touch = |after: i64| {
+        for one in [&note, &made] {
+            shelves.change(one, |one| {
+                one.edited = now() + SignedDuration::from_secs(after)
+            });
+        }
+    };
+    touch(60);
+    a_while().await;
+    touch(120);
+    let gate = again(&desk, gate).await;
+    touch(180);
+    let found = changes(&gate).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    for id in [&request["id"], &written["id"]] {
+        assert!(found.iter().any(|one| one["own"] == *id), "{found:?}");
+    }
+    for one in [&note, &made] {
+        shelves.change(one, |one| {
+            one.edited = now() + SignedDuration::from_secs(240);
+            one.text = "Theirs".into();
+        });
+    }
+    eventually("both arrive", async || {
+        let mut found = arrivals(&gate).await;
+        found.retain(|one| one["what"] == "changed" && one.get("own").is_none());
+        (found.len() == 2).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_somebody_writes_while_gate_edits_is_not_gates_own() {
+    // It is read, changed and read back.
+    for times in [2, 3] {
+        let (shelves, _desk, gate) = shelves().await;
+        let note = shelves.note("handbook", "Paper", ago(60));
+        let run = run_for_task(&gate, "t1").await;
+        let input = json!({ "note": note, "title": "Thin paper" });
+        let request = asked(&gate, &run, to_do("note.update", input)).await;
+        deaf(&shelves, true);
+        let theirs = note.clone();
+        meanwhile(&shelves, &format!("/notes/{note}"), times, move |room| {
+            let found = room.notes.iter_mut().find(|one| one.id == theirs);
+            let found = found.unwrap();
+            found.text = "Theirs".into();
+            found.edited = now();
+        });
+        approve(&gate, &request).await;
+        until_state(&gate, &request["id"], "done").await;
+        assert!(shelves.room.lock().unwrap().meanwhile.is_none());
+        edits(&gate, &note, "again", "Thinner paper").await;
+        deaf(&shelves, false);
+        let found = arrival(&gate, |one| one["what"] == "changed").await;
+        assert_eq!(found.get("own"), None, "{times}");
+    }
+}
+
+#[tokio::test]
+async fn what_others_did_is_not_gates_own_after_a_restart_either() {
+    for is_before in [true, false] {
+        let (shelves, desk, gate) = shelves().await;
+        let note = shelves.note("handbook", "Paper", ago(60));
+        deaf(&shelves, true);
+        if is_before {
+            shelves.change(&note, |one| one.text = "Theirs".into());
+        } else {
+            let theirs = note.clone();
+            meanwhile(&shelves, &format!("/notes/{note}"), 4, move |room| {
+                let found = room.notes.iter_mut().find(|one| one.id == theirs);
+                let found = found.unwrap();
+                found.text = "Theirs".into();
+                found.edited = now();
+            });
+            edits(&gate, &note, "first", "Thin paper").await;
+        }
+        edits(&gate, &note, "second", "Thinner paper").await;
+        shelves.change(&note, |one| {
+            one.edited = now() + SignedDuration::from_secs(60)
+        });
+        gate.stop().await;
+        drop(gate);
+        deaf(&shelves, false);
+        let gate = desk.gate().await;
+        listens(&gate).await;
+        let found = arrival(&gate, |one| one["what"] == "changed").await;
+        assert_eq!(found.get("own"), None, "{is_before}");
+    }
+}
+
+#[tokio::test]
+async fn what_somebody_takes_back_arrives_where_gate_could_not_look_at_its_edition() {
+    let (shelves, _desk, gate) = shelves().await;
+    let note = shelves.note("handbook", "Paper", ago(60));
+    let first = edits(&gate, &note, "first", "Thin paper").await;
+    arrival(&gate, |one| one["own"] == first["id"]).await;
+    deaf(&shelves, true);
+    let run = run_for_task(&gate, "t1").await;
+    let input = json!({ "note": note, "title": "Thinner paper" });
+    let request = asked(&gate, &run, to_do("note.update", input)).await;
+    meanwhile(&shelves, &format!("/notes/{note}"), 3, |room| {
+        room.broken = Some("notes".into());
+    });
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    shelves.change(&note, |one| one.title = "Thin paper".into());
+    deaf(&shelves, false);
+    arrival(&gate, |one| {
+        one["what"] == "changed" && one.get("own").is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_somebody_writes_while_a_moved_time_is_looked_at_arrives_once() {
+    let (shelves, _desk, gate) = shelves().await;
+    let note = shelves.note("handbook", "Paper", ago(60));
+    let request = edits(&gate, &note, "first", "Thin paper").await;
+    arrival(&gate, |one| one["own"] == request["id"]).await;
+    let theirs = note.clone();
+    shelves.room.lock().unwrap().meanwhile = Some((
+        format!("/notes/{note}"),
+        1,
+        Box::new(move |room| {
+            let found = room.notes.iter_mut().find(|one| one.id == theirs);
+            let found = found.unwrap();
+            found.text = "Theirs".into();
+            found.edited = now() + SignedDuration::from_secs(120);
+        }),
+    ));
+    shelves.change(&note, |one| {
+        one.edited = now() + SignedDuration::from_secs(60)
+    });
+    arrival(&gate, |one| {
+        one["what"] == "changed" && one.get("own").is_none()
+    })
+    .await;
+    let found = changes(&gate).await;
+    let own: Vec<_> = found.iter().filter_map(|one| one.get("own")).collect();
+    assert_eq!((found.len(), own), (2, vec![&request["id"]]), "{found:?}");
+}
+
+#[tokio::test]
+async fn what_somebody_took_back_right_after_gate_saw_it_arrives() {
+    let (shelves, _desk, gate) = shelves().await;
+    let note = shelves.note("handbook", "Paper", ago(60));
+    let request = edits(&gate, &note, "first", "Thin paper").await;
+    arrival(&gate, |one| one["own"] == request["id"]).await;
+    let text = shelves.find("Thin paper").remove(0).text;
+    let theirs = note.clone();
+    shelves.room.lock().unwrap().meanwhile = Some((
+        format!("/notes/{note}"),
+        1,
+        Box::new(move |room| {
+            let is_it = |one: &&mut Note| one.id == theirs;
+            let found = room.notes.iter_mut().find(is_it).unwrap();
+            found.text = "Theirs".into();
+            found.edited = now() + SignedDuration::from_secs(120);
+            let back: Meanwhile = Box::new(move |room| {
+                let is_it = |one: &&mut Note| one.id == theirs;
+                let found = room.notes.iter_mut().find(is_it).unwrap();
+                found.text = text;
+                found.edited = now() + SignedDuration::from_secs(180);
+            });
+            room.meanwhile = Some(("orderBy".into(), 1, back));
+        }),
+    ));
+    shelves.change(&note, |one| {
+        one.edited = now() + SignedDuration::from_secs(60)
+    });
+    arrival(&gate, |one| {
+        one["what"] == "changed" && one.get("own").is_none()
+    })
+    .await;
 }
