@@ -33,6 +33,7 @@ impl Source for Hub {
             let Some(window) = window else {
                 return Ok(look);
             };
+            self.opened.looks_from(window);
             let (mut notes, more) = self.notes(None, window.since(), NOTES).await?;
             if more {
                 let oldest = notes.last().and_then(|one| time(&one["lastEditedAt"]));
@@ -171,7 +172,7 @@ impl Hub {
         if let Some(at) = updated.filter(|at| reasons.leave_open(*at)) {
             let id = format!("{}:changed@{at}", item.id);
             changes.push(Change {
-                own: Some(version_of(note)),
+                own: (!reasons.is_mixed()).then(|| version_of(note)),
                 ..change(id, at, "changed")
             });
         }

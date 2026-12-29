@@ -26,7 +26,9 @@ fn to_do(action: &str, input: Value) -> Value {
 
 async fn done(gate: &Gate, action: &str, input: Value) -> Value {
     let run = run_for_task(gate, "t1").await;
-    let request = asked(gate, &run, to_do(action, input)).await;
+    let mut asks = to_do(action, input.clone());
+    asks["key"] = input.to_string().into();
+    let request = asked(gate, &run, asks).await;
     approve(gate, &request).await;
     until_state(gate, &request["id"], "done").await["request"].clone()
 }
@@ -501,4 +503,71 @@ async fn a_task_that_cannot_be_opened_does_not_hold_up_the_others() {
         arrival(&gate, |one| one["item"]["title"] == "Paper").await;
         arrival(&gate, |one| one["kind"] == "gap").await;
     }
+}
+
+/// While they are deaf, looks find nothing.
+fn deaf(works: &Works, is_so: bool) {
+    works.room.lock().unwrap().broken = is_so.then(|| "order_by".into());
+}
+
+#[tokio::test]
+async fn a_change_of_somebody_else_is_never_taken_for_gates_own() {
+    let (works, _desk, gate) = works().await;
+    let titles = ["Paper", "Ink", "Glue"];
+    let [before, after, said] = titles.map(|title| works.task("1", MIKA, title, ago(60)));
+    let theirs = |task: &str| works.change(task, |one| one.status = "complete".into());
+    deaf(&works, true);
+    theirs(&before);
+    let input = json!({ "task": before, "assign": "me" });
+    done(&gate, "task.update", input).await;
+    let input = json!({ "task": after, "assign": "me" });
+    done(&gate, "task.update", input).await;
+    theirs(&after);
+    theirs(&said);
+    let input = json!({ "task": said, "text": "90 g" });
+    let comment = done(&gate, "comment.post", input).await;
+    deaf(&works, false);
+    for title in titles {
+        let is_it = |one: &Value| one["item"]["title"] == title && one["what"] == "changed";
+        let found = arrival(&gate, is_it).await;
+        assert_eq!(found.get("own"), None, "{title}");
+    }
+    let own = arrival(&gate, |one| one["what"] == "commented").await;
+    assert_eq!(own["own"], comment["id"]);
+}
+
+#[tokio::test]
+async fn all_that_only_gate_did_is_marked_however_quickly_it_came() {
+    let (works, _desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    deaf(&works, true);
+    let input = json!({ "task": task, "text": "90 g" });
+    done(&gate, "comment.post", input).await;
+    for status in ["at the press", "complete"] {
+        let input = json!({ "task": task, "status": status });
+        done(&gate, "task.update", input).await;
+    }
+    deaf(&works, false);
+    arrival(&gate, |one| one["what"] == "commented").await;
+    a_while().await;
+    for one in arrivals(&gate).await {
+        assert!(one["kind"] != "change" || one["own"].is_number(), "{one}");
+    }
+}
+
+#[tokio::test]
+async fn somebody_elses_comment_before_gates_change_arrives_once() {
+    let (works, _desk, gate) = works().await;
+    let task = works.task("1", MIKA, "Paper", ago(60));
+    deaf(&works, true);
+    works.comment(&task, MIKA, "80 g?", None);
+    let input = json!({ "task": task, "status": "complete" });
+    done(&gate, "task.update", input).await;
+    deaf(&works, false);
+    arrival(&gate, |one| one["text"] == "80 g?").await;
+    a_while().await;
+    let found = arrivals(&gate).await;
+    let changes = found.iter().filter(|one| one["kind"] == "change");
+    let theirs: Vec<_> = changes.filter(|one| one.get("own").is_none()).collect();
+    assert_eq!(theirs.len(), 1, "{theirs:?}");
 }

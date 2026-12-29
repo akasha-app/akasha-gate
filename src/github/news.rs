@@ -38,6 +38,7 @@ impl Source for Hub {
             let Some(window) = window else {
                 return Ok(look);
             };
+            self.opened.looks_from(window);
             let mut notices = Vec::new();
             for page in 1.. {
                 let next = super::next_page(&answer);
@@ -210,7 +211,9 @@ impl Hub {
             let id = format!("{}:changed@{at}", item.id);
             let mut change = about.change(id, at, "changed", &item);
             change.link = item.link.clone();
-            change.own = beyond.map(|_| version_of(&issue));
+            change.own = beyond
+                .filter(|_| !reasons.is_mixed())
+                .map(|_| version_of(&issue));
             changes.push(change);
         }
         Ok(Found {

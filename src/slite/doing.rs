@@ -98,21 +98,25 @@ impl Hub {
             let twins = self.twins_of(payload, Twins::since()).await;
             self.twins.note(mark, twins)?;
             let made = self.rest.send(Method::POST, &["notes"], send).await?.body;
+            self.opened
+                .has_added(&id_of(&made), time(&made["createdAt"]));
             return match made["id"].is_string() {
                 true => Ok(reference(id_of(&made), &made)),
                 false => Err(Trouble::Unclear),
             };
         }
-        let before = before_sending(self.note(id).await)?;
+        let answer = before_sending(self.look_at(id).await)?;
+        let (now, before) = (answer.now(), answer.body);
         check_unmoved(target, &before_sending(self.target_of(&before).await)?)?;
         if payload["before"] != texts_of(&before) {
             return Err(Trouble::Refused("changed_meanwhile"));
         }
-        let after = self
-            .rest
-            .send(Method::PUT, &["notes", id], send)
-            .await?
-            .body;
+        let updated = time(&before["lastEditedAt"]);
+        self.opened.is_about_to_act(&id_of(&before), updated, now);
+        let sent = self.rest.send(Method::PUT, &["notes", id], send).await;
+        let after = self.opened.came_to(&id_of(&before), sent)?.body;
+        let updated = time(&after["lastEditedAt"]);
+        self.opened.has_changed(&id_of(&before), updated);
         Ok(brought_to(&before, &after, mark))
     }
 
@@ -161,7 +165,13 @@ impl Hub {
         let same =
             |field: &str, there: &Value| send[field].is_null() || same_text(&send[field], there);
         let stands = same("title", &note["title"]) && same("markdown", &note["content"]);
-        Ok(stands.then(|| brought_to(&Value::Null, &note, mark)))
+        let updated = time(&note["lastEditedAt"]);
+        let before = match self.opened.is_by_gate(&id_of(&note), updated) {
+            true => &Value::Null,
+            // Somebody else can have edited it since.
+            false => &note,
+        };
+        Ok(stands.then(|| brought_to(before, &note, mark)))
     }
 }
 

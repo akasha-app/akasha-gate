@@ -237,6 +237,8 @@ impl Hub {
                 .send(Method::POST, &["list", list, "task"], send)
                 .await?
                 .body;
+            self.opened
+                .has_added(&id_of(&made), time(&made["date_created"]));
             return match made["id"].is_string() {
                 true => Ok(Reference {
                     id: id_of(&made),
@@ -246,17 +248,22 @@ impl Hub {
             };
         }
         let id = payload["task"].as_str().unwrap_or_default();
-        let before = before_sending(self.task(id).await)?;
+        let answer = before_sending(self.look_at(id).await)?;
+        let (now, before) = (answer.now(), answer.body);
+        let updated = time(&before["date_updated"]);
         check_unmoved(target, &before_sending(self.target_of(&before).await)?)?;
         if payload["action"] == "comment.post" {
             let twins = self.twins_of(target, payload, Twins::since()).await;
             self.twins.note(mark, twins)?;
+            self.opened.is_about_to_act(&id_of(&before), updated, now);
             let reply = payload["reply_to"].as_str();
             let path = match reply {
                 Some(comment) => ["comment", comment, "reply"],
                 None => ["task", id, "comment"],
             };
-            let made = self.rest.send(Method::POST, &path, send).await?.body;
+            let sent = self.rest.send(Method::POST, &path, send).await;
+            let made = self.opened.came_to(&id_of(&before), sent)?.body;
+            self.opened.has_added(&id_of(&before), time(&made["date"]));
             let comment = value_text(&made["id"]);
             return match comment.is_empty() {
                 true => Err(Trouble::Unclear),
@@ -269,7 +276,11 @@ impl Hub {
         if payload["before"].is_string() && payload["before"] != texts_of(&before) {
             return Err(Trouble::Refused("changed_meanwhile"));
         }
-        let after = self.rest.send(Method::PUT, &["task", id], send).await?.body;
+        self.opened.is_about_to_act(&id_of(&before), updated, now);
+        let sent = self.rest.send(Method::PUT, &["task", id], send).await;
+        let after = self.opened.came_to(&id_of(&before), sent)?.body;
+        let updated = time(&after["date_updated"]);
+        self.opened.has_changed(&id_of(&before), updated);
         Ok(brought_to(&before, &after, mark))
     }
 
@@ -362,7 +373,13 @@ impl Hub {
         let task = self.task(id).await?;
         // When it was asked for, the task stood another way. Now it stands as
         // wanted, and it hardly matters who saw to that.
-        Ok(stands_as_wanted(send, &task).then(|| brought_to(&Value::Null, &task, mark)))
+        let updated = time(&task["date_updated"]);
+        let before = match self.opened.is_by_gate(&id_of(&task), updated) {
+            true => &Value::Null,
+            // Somebody else can have changed it since.
+            false => &task,
+        };
+        Ok(stands_as_wanted(send, &task).then(|| brought_to(before, &task, mark)))
     }
 }
 
