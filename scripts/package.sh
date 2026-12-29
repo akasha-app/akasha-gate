@@ -7,7 +7,7 @@ target=${2:-$host}
 [[ $tag == v* ]] || { echo "Expected a v-prefixed tag" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp -R Cargo.toml Cargo.lock src skills "$work/"
+cp -R Cargo.toml Cargo.lock src crates skills "$work/"
 perl scripts/stamp-version.pl "${tag#v}" "$work"
 
 name=akasha-gate-$tag-$target

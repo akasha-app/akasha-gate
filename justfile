@@ -17,7 +17,7 @@ fmt-check:
 
 # Lint with every warning as an error.
 lint:
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
 
 # Run the tests.
 test:
@@ -36,7 +36,7 @@ package:
 # in `nix develop .#cross`. It starts nothing: the tests for macOS are run by
 # `just ci` on a Mac.
 darwin:
-    cargo zigbuild --locked --all-targets --target aarch64-apple-darwin
+    cargo zigbuild --locked --workspace --all-targets --target aarch64-apple-darwin
     bash scripts/package.sh v0.0.0-ci aarch64-apple-darwin
 
 # Everything CI runs.

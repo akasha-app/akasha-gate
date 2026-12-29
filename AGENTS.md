@@ -30,14 +30,22 @@ the person sets.
   reason or a field that was sent. Say which field is wrong, not what it
   held.
 - **The centre knows no service.** What is particular to Slack stays in
-  `src/slack`, what is particular to GitHub in `src/github`, and so for every
-  service. The tests run the centre with a made-up service.
+  `crates/connector-slack`, what is particular to GitHub in
+  `crates/connector-github`, and so for every service. The tests run the
+  centre with a made-up service.
+- **A crate depends on another only as listed here.** `core` on `connector`
+  and `vault`; `vault` on `connector`; `connector-slack` and
+  `connector-github` on `connector`; the package `akasha-gate` on all of them.
+  `core`, `vault` and `connector` know no service, and `core` reads neither
+  the environment nor a default directory: a program can hold Gate without the
+  package `akasha-gate`.
 - **A state is kept before the world changes.** Write down that something is
   about to be sent, then send it. A change of this order needs a test that
   stops Gate in between; `tests/crash.rs` holds them.
 - **What was not tried against a service says so.** For Slack it stays in
-  `src/slack/mark.rs` and `may_be_a_program` in `src/slack/words.rs`.
-  GitHub was built from its documentation alone; the head of its module names
+  `crates/connector-slack/src/mark.rs` and `may_be_a_program` in
+  `crates/connector-slack/src/words.rs`. GitHub was built from its
+  documentation alone; the head of `crates/connector-github/src/lib.rs` names
   what that leaves open.
 
 ## Never in a test
@@ -63,12 +71,12 @@ or the keychain is tried there by hand.
 | Path | What lives there |
 | --- | --- |
 | `docs/` | concept, ADRs and specs |
-| `src/gate.rs`, `src/gate/` | the centre: accounts, requests, decisions, rules, arrivals, erasing, and what Gate says itself |
-| `src/slack.rs`, `src/slack/` | everything about Slack, with the app's definition |
-| `src/github.rs`, `src/github/` | everything about GitHub |
-| `src/rest.rs`, `src/polling.rs` | calling a service over HTTP, and asking it again and again what is new |
-| `src/service.rs` | what the centre expects of a service |
-| `src/` | the other parts: entrances, record, vault, keys, the command |
+| `crates/core/` | the centre: accounts, requests, decisions, rules, arrivals, erasing, what Gate says itself, the record, and the sockets it listens on |
+| `crates/vault/` | the vault, where its master key comes from, and Gate's folder on the disk |
+| `crates/connector/` | what the centre expects of a service, and what connectors share: errors, calling a service over HTTP, and asking it again and again what is new |
+| `crates/connector-slack/` | everything about Slack, with the app's definition |
+| `crates/connector-github/` | everything about GitHub |
+| `src/` | the package `akasha-gate`: the command, its call to an entrance, and finding Gate's folder |
 | `tests/` | behaviour tests, with the stand-ins in `tests/support/` |
 | `skills/` | the agent skill the command installs |
 | `scripts/` | the version stamp the release runs and `just ci` checks |
@@ -103,11 +111,14 @@ Scoped Commits:
 | `adr` | `docs/adr/` |
 | `spec` | `docs/spec/` |
 | `docs` | README, concept and writing conventions |
-| `gate` | the centre, its entrances, record and vault |
-| `slack` | `src/slack.rs`, `src/slack/` |
-| `github` | `src/github.rs`, `src/github/` |
+| `gate` | `src/`: the command |
+| `core` | `crates/core/` |
+| `vault` | `crates/vault/` |
+| `connector` | `crates/connector/` |
+| `slack` | `crates/connector-slack/` |
+| `github` | `crates/connector-github/` |
 | `skills` | `skills/` |
-| `build` | `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |
+| `build` | every `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |
 | `ci` | `.github/workflows/` |
 
 Tests go with what they test. Add a row when a new area appears.
