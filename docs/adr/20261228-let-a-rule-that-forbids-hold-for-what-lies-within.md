@@ -1,6 +1,7 @@
 # Let a rule that forbids hold for what lies within
 
-Status: Proposed
+Status: Superseded by
+20261229-leave-every-judgement-to-hooks.md.
 
 ## Context
 

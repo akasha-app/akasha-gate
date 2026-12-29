@@ -1,6 +1,8 @@
 # Keep the keys in a process of their own
 
-Status: Proposed
+Status: Proposed. Amended by
+20261229-leave-every-judgement-to-hooks.md and
+20261229-let-another-program-run-gate-within-itself.md.
 
 ## Context
 

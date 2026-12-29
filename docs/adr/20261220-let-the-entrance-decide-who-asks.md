@@ -1,6 +1,7 @@
 # Let the entrance decide who asks
 
-Status: Proposed
+Status: Superseded by
+20261229-let-each-caller-prove-who-it-is-at-one-entrance.md.
 
 ## Context
 

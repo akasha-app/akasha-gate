@@ -2,6 +2,8 @@
 
 Status: Proposed. Amends
 20261227-let-akasha-begin-a-connection-without-seeing-its-keys.md.
+Amended by 20261229-manage-gate-on-a-web-page.md and
+20261229-let-the-person-log-in-with-a-passkey.md.
 
 ## Context
 

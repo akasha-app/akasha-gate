@@ -1,7 +1,7 @@
 # Let a verdict refuse what is meant to harm
 
-Status: Proposed. Amends
-20261220-let-a-verdict-pass-only-what-no-rule-decides.md.
+Status: Superseded by
+20261229-leave-every-judgement-to-hooks.md.
 
 ## Context
 

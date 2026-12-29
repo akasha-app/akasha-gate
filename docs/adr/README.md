@@ -13,6 +13,9 @@ The significant decisions behind Akasha Gate, one decision per file.
   considered and Consequences.
 - An accepted record is not rewritten. When the decision changes, a new record
   supersedes it, and both say so in their status.
+- A record says what was decided, not what is built. Until the change that builds
+  it, the specification tells what Gate does, and that can still be what a
+  superseded record says.
 - Records refer to each other by file name. A record does not link to the
   specification, which keeps changing; the decision is complete within the
   record.

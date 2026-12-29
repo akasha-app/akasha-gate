@@ -1,6 +1,7 @@
 # Take consent only from the Desk or the command
 
-Status: Proposed
+Status: Superseded by
+20261229-leave-every-judgement-to-hooks.md.
 
 ## Context
 
