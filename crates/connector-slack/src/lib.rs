@@ -83,6 +83,14 @@ impl Connector for Slack {
         &["bot", "app"]
     }
 
+    fn needs_person(&self) -> bool {
+        true
+    }
+
+    fn app_definition(&self) -> Option<&'static str> {
+        Some(MANIFEST)
+    }
+
     fn many(&self) -> bool {
         false
     }

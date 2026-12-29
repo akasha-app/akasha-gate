@@ -126,6 +126,11 @@ takes the program's word that the person agreed. So the program
 
 ## Connecting
 
+Gate tells which ways there are to connect each service: by signing in there or by
+keys the person has, which fields that takes, and whether the person has to say
+who they are. For a service where the person first makes an app, Gate has its
+definition.
+
 The program asks Gate for a form, once the person agreed, and draws it on a page
 of its own. It gets the names of the fields and the path to post them to. **The
 keys go from the browser to Gate, and the program never gets one.** Only a page

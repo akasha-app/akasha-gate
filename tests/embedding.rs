@@ -1,7 +1,7 @@
 //! What another program can do with Gate, by nothing but what it is given.
 
 use akasha_gate::{
-    Confirmed, Filter, Gate, GateError, GrantAnswer, KeySource, MasterKey, NewAccount, Request,
+    By, Confirmed, Filter, Gate, GateError, GrantAnswer, KeySource, MasterKey, NewAccount, Request,
     Settings, Subject, Web, connectors, erase,
 };
 use axum::Router;
@@ -22,6 +22,45 @@ fn settings(dir: &Path, key: &str) -> Settings {
             grant_page: "/allow".into(),
         },
     }
+}
+
+#[test]
+fn a_program_learns_how_each_service_is_connected() {
+    let all = connectors();
+    let ways = |service: &str| {
+        let of = |one: &&akasha_gate::Connector| one.service() == service;
+        let ways = all.iter().find(of).unwrap().ways();
+        ways.into_iter()
+            .map(|way| (way.by, way.fields.join(" "), way.needs_person))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ways("slack"),
+        [
+            (By::SignIn, "setup".into(), false),
+            (By::Keys, "bot app".into(), true)
+        ]
+    );
+    assert_eq!(ways("github"), [(By::Keys, "token".into(), false)]);
+}
+
+#[test]
+fn the_app_a_program_hands_out_is_the_one_the_command_prints() {
+    let app = |service: &str| {
+        let all = connectors();
+        let one = all.iter().find(|one| one.service() == service).unwrap();
+        one.app_definition()
+    };
+    let printed = std::process::Command::new(env!("CARGO_BIN_EXE_akasha-gate"))
+        .arg("manifest")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(printed.stdout).unwrap();
+    let given = app("slack").unwrap();
+    assert_eq!(given.trim_end(), printed.trim_end());
+    let given: serde_json::Value = serde_json::from_str(given).unwrap();
+    assert!(given["oauth_config"]["scopes"]["bot"].is_array());
+    assert_eq!(app("github"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
