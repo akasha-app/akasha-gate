@@ -5,7 +5,7 @@ use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::input;
 use akasha_gate_connector::service::{
     ActsAs, Caller, Connector, Facts, Keys, Memory, Plan, Reach, Reference, Sent, Service,
-    SignedIn, Target, Task, Who,
+    SignedIn, Target, Task, Tool, Who,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -46,6 +46,12 @@ pub struct State {
     pub names: Vec<(String, String)>,
     /// What can be done here, and whether it only reads.
     pub tools: &'static [(&'static str, bool)],
+    /// What the service itself says can be done here, in place of that.
+    pub told: Option<Vec<Tool>>,
+    /// Whether the connector knows no longer what pinning and reading do.
+    pub is_strange: bool,
+    /// Whether it no longer knows if pinning only reads, and still knows the rest.
+    pub is_unsure: bool,
     /// Pinning waits until it is told to go on.
     pub hold: Option<Arc<Hold>>,
     /// Happens while the next action is being planned.
@@ -158,16 +164,25 @@ impl Connector for Board {
     }
 }
 
+pub fn schema_of(tool: &str) -> Value {
+    match tool {
+        "note.pin" => input::schema(&["to", "text", "ink"], &["text"]),
+        _ => input::schema(&["to"], &[]),
+    }
+}
+
 impl Service for Board {
-    fn actions(&self) -> &'static [(&'static str, bool)] {
-        self.0.lock().unwrap().tools
+    fn tools(&self) -> Vec<Tool> {
+        let state = self.0.lock().unwrap();
+        let own = || {
+            let shown = |(name, reads): &(&str, bool)| Tool::new(*name, *reads, schema_of(name));
+            state.tools.iter().map(shown).collect()
+        };
+        state.told.clone().unwrap_or_else(own)
     }
 
-    fn schema(&self, action: &str) -> Value {
-        match action {
-            "note.pin" => input::schema(&["to", "text", "ink"], &["text"]),
-            _ => input::schema(&["to"], &[]),
-        }
+    fn tells_tools(&self) -> bool {
+        self.0.lock().unwrap().told.is_some()
     }
 
     fn acts_as(&self) -> ActsAs {
@@ -192,25 +207,37 @@ impl Service for Board {
             if self.0.lock().unwrap().mood == Mood::Pondering {
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }
+            if !TOOLS.iter().any(|(name, _)| *name == action) {
+                let shows = input.to_string();
+                return Ok(Plan::unknown(action, shows, json!({ "stamp": input })));
+            }
             let target = self.find(input["to"].as_str().unwrap_or("drawer"))?;
             let reads = action == "messages.list";
             let text = input["text"].as_str().unwrap_or_default().to_owned();
+            if self.0.lock().unwrap().is_strange {
+                return Ok(Plan {
+                    knows_tool: true,
+                    summary: "Something with a note".into(),
+                    ..Plan::unknown(action, text.clone(), json!({ "text": text }))
+                });
+            }
             let drawer = target.id == "D1";
             Ok(Plan {
+                knows_tool: true,
                 action: action.into(),
                 reach: self.reach(&target),
                 facts: Facts {
-                    only_reads: reads,
+                    only_reads: (!self.0.lock().unwrap().is_unsure).then_some(reads),
                     reaches_others: Some(!drawer),
                     can_be_undone: Some(drawer),
                 },
                 summary: "Pin a note".into(),
-                notifies: mentioned(&text),
+                notifies: Some(mentioned(&text)),
                 shows: text.clone(),
                 payload: json!({ "text": text }),
                 // What is written in ink stays as it is.
                 text_at: input["ink"].is_null().then(|| "/text".into()),
-                target,
+                target: Some(target),
             })
         })
     }
@@ -224,7 +251,7 @@ impl Service for Board {
             let notes: Vec<_> = state
                 .pinned
                 .iter()
-                .filter(|(at, ..)| *at == plan.target.id)
+                .filter(|(at, ..)| *at == plan.target.as_ref().unwrap().id)
                 .map(|(_, text, _)| text.clone())
                 .collect();
             Ok(json!({ "notes": notes }))
@@ -252,6 +279,14 @@ impl Service for Board {
                 Mood::Breaks => return Sent::Unknown,
                 Mood::Away => return Sent::Failed("not_sent".into()),
                 Mood::Fine | Mood::PinsAndBreaks | Mood::Slow | Mood::Pondering => {}
+            }
+            if !payload["stamp"].is_null() {
+                let text = payload["stamp"].to_string();
+                state.pinned.push(("stamps".into(), text, mark.into()));
+                return Sent::Answered {
+                    reference: None,
+                    answer: json!({ "stamped": state.pinned.len() }),
+                };
             }
             let text = payload["text"].as_str().unwrap().to_owned();
             state.pinned.push((target.id.clone(), text, mark.into()));

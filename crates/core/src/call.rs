@@ -93,40 +93,33 @@ pub struct Known {
 
 impl Known {
     /// The content is left out: it is kept apart, since it is removed sooner.
-    pub(crate) fn of(plan: &Plan, acts_as: ActsAs) -> Self {
-        Self {
-            reads_only: Some(plan.facts.only_reads),
+    pub(crate) fn of(plan: &Plan, acts_as: ActsAs) -> Option<Self> {
+        plan.knows_tool.then(|| Self {
+            reads_only: plan.facts.only_reads,
             reaches_others: plan.facts.reaches_others,
             undo: plan.facts.can_be_undone,
-            targets: Some(vec![plan.target.clone()]),
+            targets: plan.target.clone().map(|target| vec![target]),
             reach: plan.reach.clone(),
             acts_as: Some(acts_as),
-            notifies: Some(plan.notifies.clone()),
+            notifies: plan.notifies.clone(),
             summary: Some(plan.summary.clone()),
             shows: None,
             text_at: plan.text_at.clone(),
-        }
+        })
     }
 
-    pub(crate) fn target(&self) -> Target {
-        let targets = self.targets.as_deref().unwrap_or_default();
-        targets.first().cloned().unwrap_or_default()
-    }
-
-    pub(crate) fn only_reads(&self) -> bool {
-        self.reads_only == Some(true)
-    }
-
-    /// Whether it goes elsewhere than before, or somebody learns of it now who
-    /// would not have.
+    /// Whether it goes elsewhere than before, somebody learns of it now who
+    /// would not have, or something else is known of it or nothing any more.
     pub(crate) fn differs_from(&self, before: &Self) -> bool {
         let reaches_more = match (&before.reach, &self.reach) {
             (Some(before), Some(now)) => now.grew_since(before),
-            (Some(_), None) => true,
-            (None, _) => false,
+            (before, now) => before.is_some() != now.is_some(),
         };
         let notified = before.notifies.as_deref().unwrap_or_default();
         self.targets != before.targets
+            || self.reads_only != before.reads_only
+            || (self.reaches_others, self.undo) != (before.reaches_others, before.undo)
+            || before.notifies.is_some() != self.notifies.is_some()
             || reaches_more
             || self
                 .notifies
@@ -241,4 +234,45 @@ pub struct Filter {
     pub but_readings: bool,
     /// 50 where it is unset.
     pub limit: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_differs_where_more_or_less_is_known_of_it() {
+        let nothing = Known::default();
+        assert!(!nothing.differs_from(&nothing));
+        for known in [
+            Known {
+                reads_only: Some(false),
+                ..Known::default()
+            },
+            Known {
+                reaches_others: Some(false),
+                ..Known::default()
+            },
+            Known {
+                undo: Some(true),
+                ..Known::default()
+            },
+            Known {
+                targets: Some(Vec::new()),
+                ..Known::default()
+            },
+            Known {
+                reach: Some(Reach::default()),
+                ..Known::default()
+            },
+            Known {
+                notifies: Some(Vec::new()),
+                ..Known::default()
+            },
+        ] {
+            assert!(!known.differs_from(&known), "{known:?}");
+            assert!(known.differs_from(&nothing), "{known:?}");
+            assert!(nothing.differs_from(&known), "{known:?}");
+        }
+    }
 }

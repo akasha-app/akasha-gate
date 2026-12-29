@@ -64,16 +64,17 @@ impl Hub {
             _ => {}
         }
         Ok(Plan {
+            knows_tool: true,
             action: action.into(),
-            target,
+            target: Some(target),
             reach: None,
             facts: Facts {
-                only_reads: true,
+                only_reads: Some(true),
                 reaches_others: Some(false),
                 can_be_undone: Some(true),
             },
             summary: "Read".into(),
-            notifies: Vec::new(),
+            notifies: Some(Vec::new()),
             shows: words.into(),
             payload,
             text_at: None,
@@ -81,12 +82,13 @@ impl Hub {
     }
 
     pub(super) async fn carry_out_reading(&self, plan: &Plan) -> Result<Value> {
-        let repo = plan.target.name.as_str();
+        let target = plan.target.clone().unwrap_or_default();
+        let repo = target.name.as_str();
         let number = plan.payload["number"].as_str().unwrap_or_default();
         match plan.action.as_str() {
             "notifications.list" => self.notifications(&plan.payload).await,
             "repositories.list" => self.repositories(&plan.payload).await,
-            "issues.list" => self.issues(&plan.target, &plan.payload).await,
+            "issues.list" => self.issues(&target, &plan.payload).await,
             "issues.search" => self.search(plan).await,
             "issue.get" => {
                 let issue = self.issue(repo, number).await?;
@@ -177,6 +179,7 @@ impl Hub {
             shows,
             ..
         } = plan;
+        let target = target.clone().unwrap_or_default();
         let kind = match payload["kind"] == "pull_request" {
             true => "is:pull-request",
             false => "is:issue",

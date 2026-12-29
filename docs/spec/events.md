@@ -87,9 +87,10 @@ not listen or did not take everything, `dropped` when too much waited, and
 The end of a [call](calls.md) arrives when nobody waited for it any more, or
 when it is unknown. It has `call`, `subject`, `caller`, `tool`, `target`,
 `state`, `withheld`, `hook`, `code` and `key`, and `goes_on` as whoever called
-said it. `reference` has the `id` and `link` of what was made, unless a hook
-kept the result back. `changed` is true when a hook wrote the text anew; then
-there are also `text_before` and `text_sent`.
+said it. `target` is null where it was not known. `reference` has the `id` and
+`link` of what was made, unless a hook kept the result back. `changed` is true
+when a hook wrote the text anew; then there are also `text_before` and
+`text_sent`.
 
 ## What can be done in Slack
 

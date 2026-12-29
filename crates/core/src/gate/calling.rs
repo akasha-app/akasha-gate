@@ -270,14 +270,16 @@ impl Gate {
         }
 
         let live = self.live(&account)?;
-        let (_, reads) = *live
-            .service
-            .actions()
-            .iter()
-            .find(|(name, _)| *name == tool)
-            .ok_or(GateError::UnknownAction)?;
-        if matches!(caller, Caller::Run { .. } | Caller::Ai { .. }) {
-            self.spend(&subject, reads)?;
+        let offered = live.offered(&account).into_iter();
+        let seems_to_read = offered
+            .map(|one| one.tool)
+            .find(|one| one.name == tool)
+            .ok_or(GateError::UnknownAction)?
+            .reads_only
+            == Some(true);
+        let is_limited = matches!(caller, Caller::Run { .. } | Caller::Ai { .. });
+        if is_limited {
+            self.spend(&subject, seems_to_read)?;
         }
         let seen_as = self.seen_as(&caller, &subject, &account)?;
         let plan = live.service.plan(&tool, &arguments, &seen_as).await?;
@@ -294,7 +296,6 @@ impl Gate {
             result: None,
             notes: Vec::new(),
         };
-        let digest = digest(live.connection.as_str(), &tool, &known, &content);
         let mut call = Kept {
             id: 0,
             subject,
@@ -319,7 +320,7 @@ impl Gate {
             withheld: false,
             result_replaced: false,
             mark: crate::random::<10>(),
-            digest,
+            digest: String::new(),
             asked_as: None,
             reference: None,
             created: now,
@@ -330,6 +331,11 @@ impl Gate {
             looked: false,
             earlier: None,
         };
+        call.digest = digest(&call, &content);
+        let reads = call.only_reads();
+        if is_limited && seems_to_read && !reads {
+            self.spend(&call.subject, false)?;
+        }
         let kept = self.0.store.write(|session| {
             self.running()?;
             // The run or the AI may have ended meanwhile, or the AI be shown
@@ -371,11 +377,12 @@ impl Gate {
             if let Some(key) = &key {
                 session.set_key(&call.subject, key, &as_asked, call.id)?;
             }
+            let known = call.known.as_ref();
             let mut entry = json!({
                 "caller": call.caller, "account": call.account.name, "tool": call.tool,
-                "as": call.known.acts_as, "target": call.known.target(),
-                "reach": call.known.reach.as_ref().map(reach_in_short),
-                "reads_only": reads, "earlier": call.earlier.map(|id| id.to_string()),
+                "as": known.and_then(|known| known.acts_as), "target": call.target(),
+                "reach": known.and_then(|known| known.reach.as_ref()).map(reach_in_short),
+                "reads_only": known.and_then(|known| known.reads_only), "earlier": call.earlier.map(|id| id.to_string()),
             });
             if reads {
                 // What was read is not kept, so this says what it was.
@@ -581,9 +588,10 @@ impl Run {
 }
 
 /// Names a call as it is carried out.
-pub(super) fn digest(connection: &str, tool: &str, known: &Known, content: &Content) -> String {
-    let target = known.target().id;
-    let name = match known.only_reads() {
+pub(super) fn digest(call: &Kept, content: &Content) -> String {
+    let (connection, tool) = (call.account.id.as_str(), call.tool.as_str());
+    let target = call.target().map_or("", |target| &target.id);
+    let name = match call.only_reads() {
         // The words of a search are kept out of the payload, which goes into
         // the ledger, and are only in what is shown.
         true => json!([connection, tool, target, content.payload, content.shows]),

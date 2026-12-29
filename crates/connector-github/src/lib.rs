@@ -17,7 +17,7 @@ use akasha_gate_connector::polling::{self, Opened};
 use akasha_gate_connector::rest::{Answer, Rest, Trouble};
 use akasha_gate_connector::service::{
     ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, Memory, Plan, Reach, Reference, Sent,
-    Service, Side, SignedIn, Target, Task,
+    Service, Side, SignedIn, Target, Task, Tool,
 };
 use akasha_gate_connector::twins::Twins;
 use jiff::Timestamp;
@@ -426,28 +426,31 @@ fn fields(action: &str) -> &'static [&'static str] {
     }
 }
 
-impl Service for Hub {
-    fn actions(&self) -> &'static [(&'static str, bool)] {
-        ACTIONS
+fn schema_of(action: &str) -> Value {
+    let fields = fields(action);
+    let mut needed: Vec<&str> = ["in", "number"]
+        .into_iter()
+        .filter(|field| fields.contains(field))
+        .collect();
+    match action {
+        "issues.list" => needed.clear(),
+        "issues.search" => needed = vec!["query"],
+        "issue.create" => needed.push("title"),
+        "comment.post" => needed.push("text"),
+        "labels.add" => needed.push("labels"),
+        "labels.remove" => needed.push("label"),
+        "assignees.add" | "assignees.remove" => needed.push("assignees"),
+        _ => {}
     }
+    schema(fields, &needed)
+}
 
-    fn schema(&self, action: &str) -> Value {
-        let fields = fields(action);
-        let mut needed: Vec<&str> = ["in", "number"]
-            .into_iter()
-            .filter(|field| fields.contains(field))
-            .collect();
-        match action {
-            "issues.list" => needed.clear(),
-            "issues.search" => needed = vec!["query"],
-            "issue.create" => needed.push("title"),
-            "comment.post" => needed.push("text"),
-            "labels.add" => needed.push("labels"),
-            "labels.remove" => needed.push("label"),
-            "assignees.add" | "assignees.remove" => needed.push("assignees"),
-            _ => {}
-        }
-        schema(fields, &needed)
+impl Service for Hub {
+    fn tools(&self) -> Vec<Tool> {
+        ACTIONS
+            .iter()
+            .map(|(name, reads)| Tool::new(*name, *reads, schema_of(name)))
+            .collect()
     }
 
     fn acts_as(&self) -> ActsAs {

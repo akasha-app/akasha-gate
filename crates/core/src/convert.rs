@@ -197,7 +197,7 @@ fn requests(session: &Session, now: Timestamp) -> Result<()> {
                 name: request.account,
             },
             tool: request.action,
-            known: Known {
+            known: Some(Known {
                 reads_only: Some(false),
                 reaches_others: match request.class.as_str() {
                     "private" | "final" => Some(false),
@@ -223,7 +223,7 @@ fn requests(session: &Session, now: Timestamp) -> Result<()> {
                 summary: Some(request.summary),
                 shows: None,
                 text_at: None,
-            },
+            }),
             said: Said {
                 reason: request.reason,
                 key,

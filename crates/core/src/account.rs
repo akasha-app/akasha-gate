@@ -2,9 +2,9 @@
 
 use crate::names::{AccountId, Code, ReceiverName};
 use akasha_gate_connector::service::SignedInAs;
+pub use akasha_gate_connector::service::Tool;
 use jiff::Timestamp;
 use serde::Serialize;
-use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Account {
@@ -24,14 +24,6 @@ pub struct Account {
     /// and `service` say something then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended: Option<Timestamp>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Tool {
-    pub name: String,
-    pub reads_only: Option<bool>,
-    /// What the arguments have to be, as a JSON schema.
-    pub schema: Value,
 }
 
 /// How Gate stands now.

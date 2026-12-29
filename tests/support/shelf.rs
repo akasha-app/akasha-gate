@@ -6,7 +6,7 @@ use akasha_gate_connector::input;
 use akasha_gate_connector::polling::{self, Look, Source, Window};
 use akasha_gate_connector::service::{
     ActsAs, Caller, Change, Connector, Ear, Facts, Item, Keys, Memory, Plan, Reference, Sent,
-    Service, Side, SignedIn, Target, Task,
+    Service, Side, SignedIn, Target, Task, Tool,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -179,15 +179,12 @@ impl Source for Shelf {
 }
 
 impl Service for Shelf {
-    fn actions(&self) -> &'static [(&'static str, bool)] {
-        &[("note.put", false), ("proof.get", true)]
-    }
-
-    fn schema(&self, action: &str) -> Value {
-        match action {
-            "note.put" => input::schema(&["in", "text"], &["in", "text"]),
-            _ => input::schema(&["in"], &["in"]),
-        }
+    fn tools(&self) -> Vec<Tool> {
+        let put = input::schema(&["in", "text"], &["in", "text"]);
+        vec![
+            Tool::new("note.put", false, put),
+            Tool::new("proof.get", true, input::schema(&["in"], &["in"])),
+        ]
     }
 
     fn acts_as(&self) -> ActsAs {
@@ -208,16 +205,17 @@ impl Service for Shelf {
             let target = Self::room(input["in"].as_str().unwrap_or_default())?;
             let text = input["text"].as_str().unwrap_or_default();
             Ok(Plan {
+                knows_tool: true,
                 action: action.into(),
-                target,
+                target: Some(target),
                 reach: None,
                 facts: Facts {
-                    only_reads: action != "note.put",
+                    only_reads: Some(action != "note.put"),
                     reaches_others: Some(false),
                     can_be_undone: Some(true),
                 },
                 summary: "Put a note".into(),
-                notifies: Vec::new(),
+                notifies: Some(Vec::new()),
                 shows: text.into(),
                 payload: json!({ "text": text }),
                 text_at: None,
@@ -226,7 +224,7 @@ impl Service for Shelf {
     }
 
     fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
-        Box::pin(async move { Ok(json!({ "room": plan.target.name })) })
+        Box::pin(async move { Ok(json!({ "room": plan.target.as_ref().unwrap().name })) })
     }
 
     fn perform<'a>(

@@ -12,7 +12,7 @@ use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::input::{Fields, schema};
 use akasha_gate_connector::service::{
     ActsAs, Caller, Connector, Ear, Facts, Guide, Keys, Memory, Plan, Reach, Reference, Sent,
-    Service, SignedIn, Target, Task, Who,
+    Service, SignedIn, Target, Task, Tool, Who,
 };
 use client::{Client, Trouble};
 use jiff::Timestamp;
@@ -449,21 +449,22 @@ impl Workspace {
             ),
         };
         Ok(Plan {
+            knows_tool: true,
             action: "message.post".into(),
             reach,
             facts: Facts {
-                only_reads: false,
+                only_reads: Some(false),
                 reaches_others: Some(!private),
                 can_be_undone: Some(private),
             },
             summary,
-            notifies,
+            notifies: Some(notifies),
             shows: text.into(),
             // It has no `action`: posts of unknown outcome are known again by
             // just this.
             payload: json!({ "channel": target.id, "thread": thread, "text": text }),
             text_at: Some("/text".into()),
-            target: Target { thread, ..target },
+            target: Some(Target { thread, ..target }),
         })
     }
 
@@ -547,16 +548,17 @@ impl Workspace {
             (nowhere, json!({}))
         };
         Ok(Plan {
+            knows_tool: true,
             action: action.into(),
-            target,
+            target: Some(target),
             reach: None,
             facts: Facts {
-                only_reads: true,
+                only_reads: Some(true),
                 reaches_others: Some(false),
                 can_be_undone: Some(true),
             },
             summary: "Read".into(),
-            notifies: Vec::new(),
+            notifies: Some(Vec::new()),
             shows: String::new(),
             payload,
             text_at: None,
@@ -824,27 +826,18 @@ fn channel_target(channel: &Value) -> Result<Target> {
 }
 
 impl Service for Workspace {
-    fn actions(&self) -> &'static [(&'static str, bool)] {
-        &[
-            ("message.post", false),
-            ("message.update", false),
-            ("message.remove", false),
-            ("status.show", false),
-            ("messages.list", true),
-            ("channels.list", true),
-            ("people.list", true),
+    fn tools(&self) -> Vec<Tool> {
+        let does = |name, fields, needed| Tool::new(name, false, schema(fields, needed));
+        let reads = |name, fields, needed| Tool::new(name, true, schema(fields, needed));
+        vec![
+            does("message.post", POST, &["text"]),
+            does("message.update", doing::UPDATE, &["message", "text"]),
+            does("message.remove", doing::REMOVE, &["message"]),
+            does("status.show", doing::STATUS, &[]),
+            reads("messages.list", LIST, &["in"]),
+            reads("channels.list", &[], &[]),
+            reads("people.list", &[], &[]),
         ]
-    }
-
-    fn schema(&self, action: &str) -> Value {
-        match action {
-            "message.post" => schema(POST, &["text"]),
-            "message.update" => schema(doing::UPDATE, &["message", "text"]),
-            "message.remove" => schema(doing::REMOVE, &["message"]),
-            "status.show" => schema(doing::STATUS, &[]),
-            "messages.list" => schema(LIST, &["in"]),
-            _ => schema(&[], &[]),
-        }
     }
 
     fn acts_as(&self) -> ActsAs {

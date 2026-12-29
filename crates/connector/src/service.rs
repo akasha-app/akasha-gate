@@ -143,13 +143,42 @@ pub struct SignedInAs {
     pub person: Option<Who>,
 }
 
+/// Something that can be done in an account.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Tool {
+    pub name: String,
+    /// Unset where that depends on the arguments or is not known.
+    pub reads_only: Option<bool>,
+    /// What the arguments have to be, as a JSON schema.
+    pub schema: Value,
+    /// What the service says about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Tool {
+    /// One the connector has code of its own for.
+    pub fn new(name: impl Into<String>, reads: bool, schema: Value) -> Self {
+        Self {
+            name: name.into(),
+            reads_only: Some(reads),
+            schema,
+            description: None,
+        }
+    }
+}
+
 /// One connected account.
 pub trait Service: Send + Sync {
-    /// Every action Gate has code for, and whether it only reads.
-    fn actions(&self) -> &'static [(&'static str, bool)];
+    /// The tools there are now. It asks nobody, and another list can be there
+    /// the next time.
+    fn tools(&self) -> Vec<Tool>;
 
-    /// Which arguments an action takes, as a JSON schema.
-    fn schema(&self, action: &str) -> Value;
+    /// Whether the service tells which tools there are, so that nobody looked
+    /// at the list before.
+    fn tells_tools(&self) -> bool {
+        false
+    }
 
     /// In whose name what Gate does appears there.
     fn acts_as(&self) -> ActsAs;
@@ -165,11 +194,11 @@ pub trait Service: Send + Sync {
         caller: &'a Caller,
     ) -> Task<'a, Result<Plan>>;
 
-    /// Carries out a planned reading.
+    /// Carries out a plan that surely only reads.
     fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>>;
 
     /// Carries out exactly what was planned, leaving `mark` in it where the
-    /// service allows one.
+    /// service allows one. `target` is empty where the plan had none.
     fn perform<'a>(
         &'a self,
         target: &'a Target,
@@ -300,13 +329,18 @@ impl Reach {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub action: String,
-    pub target: Target,
+    /// False where the connector does not know what the tool does. Nothing else
+    /// it says of the call then counts, but for `shows` and `payload`.
+    pub knows_tool: bool,
+    /// Unset where it is not known.
+    pub target: Option<Target>,
     pub reach: Option<Reach>,
     pub facts: Facts,
     /// What is done, such as “Post a message”.
     pub summary: String,
-    /// Whom the content notifies besides those who read the target.
-    pub notifies: Vec<Who>,
+    /// Whom the content notifies besides those who read the target. Unset where
+    /// it is not known.
+    pub notifies: Option<Vec<Who>>,
     /// The content as it will be sent, for the person to read.
     pub shows: String,
     /// The same for the service. That of a reading is recorded for good, so
@@ -317,10 +351,29 @@ pub struct Plan {
     pub text_at: Option<String>,
 }
 
-/// `None` is a fact that could not be established.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+impl Plan {
+    /// What a tool does that the connector does not know.
+    pub fn unknown(action: impl Into<String>, shows: String, payload: Value) -> Self {
+        Self {
+            action: action.into(),
+            knows_tool: false,
+            target: None,
+            reach: None,
+            facts: Facts::default(),
+            summary: String::new(),
+            notifies: None,
+            shows,
+            payload,
+            text_at: None,
+        }
+    }
+}
+
+/// `None` is a fact that could not be established. What is not known to read is
+/// carried out as something that changes the world.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
-    pub only_reads: bool,
+    pub only_reads: Option<bool>,
     pub reaches_others: Option<bool>,
     pub can_be_undone: Option<bool>,
 }
@@ -335,6 +388,11 @@ pub struct Reference {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sent {
     Done(Reference),
+    /// It was carried out, and this is what the service gave back.
+    Answered {
+        reference: Option<Reference>,
+        answer: Value,
+    },
     /// The service refused it, or it certainly never left. Holds a bare code.
     Failed(String),
     Unknown,

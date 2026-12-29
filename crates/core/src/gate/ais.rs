@@ -433,9 +433,8 @@ impl Gate {
         Ok(())
     }
 
-    /// The tools whoever asks can call, account by account. It is the same until
-    /// an account is connected, replaced or removed, or the person shows an AI
-    /// something else.
+    /// The tools whoever asks can call now, account by account. A service can
+    /// come to have others at any time.
     pub fn offered(&self, asker: &Asker) -> Result<Vec<Offered>> {
         let mut offered = self.all_offered()?;
         if let Who::Ai(id) = &asker.0 {

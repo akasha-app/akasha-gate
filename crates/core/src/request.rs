@@ -5,7 +5,7 @@ use crate::call::{
 };
 use crate::event::{Event, EventKind};
 use crate::names::{CallId, Code};
-use akasha_gate_connector::service::Reference;
+use akasha_gate_connector::service::{Reference, Target};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -60,7 +60,8 @@ pub(crate) struct Kept {
     pub service: String,
     pub account: AccountRef,
     pub tool: String,
-    pub known: Known,
+    /// Unset where the connector does not know the tool.
+    pub known: Option<Known>,
     pub said: Said,
     pub stage: Stage,
     /// The hook that stopped it or kept its result back.
@@ -118,6 +119,16 @@ impl Kept {
         }
     }
 
+    pub fn target(&self) -> Option<&Target> {
+        self.known.as_ref()?.targets.as_ref()?.first()
+    }
+
+    /// Whether it surely only reads. Everything else changes the world.
+    pub fn only_reads(&self) -> bool {
+        let known = self.known.as_ref();
+        known.is_some_and(|known| known.reads_only == Some(true))
+    }
+
     /// Until when the open question can be answered.
     pub fn until(&self) -> Timestamp {
         let longest = self.asked + QUESTION_LASTS;
@@ -150,9 +161,9 @@ impl Kept {
             tool: self.tool.clone(),
             arguments: content.map_or(Value::Null, |content| content.arguments.clone()),
             said: self.said.clone(),
-            known: Some(Known {
+            known: self.known.clone().map(|known| Known {
                 shows: content.map(|content| content.shows.clone()),
-                ..self.known.clone()
+                ..known
             }),
             earlier: self.earlier.map(CallId::from),
         }
@@ -211,7 +222,7 @@ impl Kept {
             "subject": self.subject,
             "caller": self.caller,
             "tool": self.tool,
-            "target": self.known.target(),
+            "target": self.target(),
             "state": state.name(),
             "withheld": self.withheld,
             "hook": self.hook,

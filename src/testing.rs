@@ -13,7 +13,7 @@ use crate::{
 use akasha_gate_connector::input::{self, Fields};
 use akasha_gate_connector::service::{
     self, Arrival, Begun, Caller, Ear, Facts, Guide, Keys, Memory, Place, Plan, Sent, Service,
-    Setup, SignedIn, What, Whose,
+    Setup, SignedIn, Tool, What, Whose,
 };
 use akasha_gate_connector::twins::same_text;
 use jiff::Timestamp;
@@ -495,10 +495,11 @@ impl Opened {
             false => fields.need("text")?,
         };
         Ok(Plan {
+            knows_tool: true,
             action: action.into(),
             reach: reach_of(&target),
             facts: Facts {
-                only_reads: reads,
+                only_reads: Some(reads),
                 reaches_others: Some(!reads && !direct),
                 can_be_undone: Some(direct),
             },
@@ -506,7 +507,7 @@ impl Opened {
                 true => "Read the messages".into(),
                 false => "Post a message".into(),
             },
-            notifies: Vec::new(),
+            notifies: Some(Vec::new()),
             shows: text.into(),
             // Gate tells calls apart by this and by the id of the target.
             payload: match reads {
@@ -514,7 +515,7 @@ impl Opened {
                 false => json!({ "thread": target.thread, "text": text }),
             },
             text_at: (!reads).then(|| "/text".into()),
-            target,
+            target: Some(target),
         })
     }
 
@@ -561,10 +562,11 @@ impl Opened {
             payload["text"] = text.into();
         }
         Ok(Plan {
+            knows_tool: true,
             action: action.into(),
             reach: reach_of(&target),
             facts: Facts {
-                only_reads: false,
+                only_reads: Some(false),
                 reaches_others: Some(!direct),
                 can_be_undone: Some(updates && direct),
             },
@@ -572,14 +574,14 @@ impl Opened {
                 true => "Word a message anew".into(),
                 false => "Take a message away".into(),
             },
-            notifies: Vec::new(),
+            notifies: Some(Vec::new()),
             shows: text.map_or(there.text, Into::into),
             payload,
             text_at: text.map(|_| "/text".into()),
-            target: Target {
+            target: Some(Target {
                 thread: there.thread,
                 ..target
-            },
+            }),
         })
     }
 
@@ -608,10 +610,11 @@ impl Opened {
             return Err(GateError::UnknownTarget);
         }
         Ok(Plan {
+            knows_tool: true,
             action: "status.show".into(),
             reach: reach_of(&target),
             facts: Facts {
-                only_reads: false,
+                only_reads: Some(false),
                 reaches_others: Some(!direct),
                 can_be_undone: Some(true),
             },
@@ -619,15 +622,15 @@ impl Opened {
                 Some(_) => "Show that something is under way".into(),
                 None => "Take away what is shown as under way".into(),
             },
-            notifies: Vec::new(),
+            notifies: Some(Vec::new()),
             shows: text.clone().unwrap_or_default(),
             // Gate tells calls apart by this and by the id of the target.
             payload: json!({ "action": "status.show", "thread": thread, "text": text }),
             text_at: text.map(|_| "/text".into()),
-            target: Target {
+            target: Some(Target {
                 thread: Some(thread),
                 ..target
-            },
+            }),
         })
     }
 
@@ -666,24 +669,19 @@ impl Opened {
 }
 
 impl Service for Opened {
-    fn actions(&self) -> &'static [(&'static str, bool)] {
-        &[
-            ("message.post", false),
-            ("message.update", false),
-            ("message.remove", false),
-            ("status.show", false),
-            ("messages.list", true),
+    fn tools(&self) -> Vec<Tool> {
+        let post = input::schema(&["to", "text", "thread"], &["text"]);
+        let update = input::schema(UPDATE, &["message", "text"]);
+        let remove = input::schema(REMOVE, &["message"]);
+        let status = input::schema(STATUS, &[]);
+        let list = input::schema(&["in", "thread"], &["in"]);
+        vec![
+            Tool::new("message.post", false, post),
+            Tool::new("message.update", false, update),
+            Tool::new("message.remove", false, remove),
+            Tool::new("status.show", false, status),
+            Tool::new("messages.list", true, list),
         ]
-    }
-
-    fn schema(&self, action: &str) -> Value {
-        match action {
-            "message.post" => input::schema(&["to", "text", "thread"], &["text"]),
-            "message.update" => input::schema(UPDATE, &["message", "text"]),
-            "message.remove" => input::schema(REMOVE, &["message"]),
-            "status.show" => input::schema(STATUS, &[]),
-            _ => input::schema(&["in", "thread"], &["in"]),
-        }
     }
 
     fn acts_as(&self) -> ActsAs {
@@ -712,9 +710,10 @@ impl Service for Opened {
     fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
         Box::pin(async move {
             let state = self.board.state();
+            let target = plan.target.clone().unwrap_or_default();
             let there = state.messages.iter().filter(|one| {
-                let thread = plan.target.thread.as_ref();
-                one.place.1 == plan.target.id
+                let thread = target.thread.as_ref();
+                one.place.1 == target.id
                     && !one.is_gone
                     && thread.is_none_or(|thread| {
                         *thread == one.ts || one.thread.as_ref() == Some(thread)

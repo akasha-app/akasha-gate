@@ -247,10 +247,9 @@ impl Speaker {
         offered: Offered,
         mut arguments: JsonObject,
     ) -> Result<CallToolResult> {
-        let said = match is_harmless(&offered) {
-            true => None,
-            false => arguments.remove("gate"),
-        };
+        // No tool has a field of this name itself. One that seemed to change
+        // something a moment ago can be called with it still.
+        let said = arguments.remove("gate");
         let request = Request {
             account: offered.account,
             tool: offered.tool.name,
@@ -424,10 +423,13 @@ fn shown(offered: Offered) -> Tool {
             "additionalProperties": false,
         });
     }
-    let description = format!(
+    let mut description = format!(
         "`{}` in the account `{}` of {}.",
         offered.tool.name, offered.account, offered.service
     );
+    if let Some(theirs) = &offered.tool.description {
+        description += &format!("\n\n{theirs}");
+    }
     let mut hints = ToolAnnotations::new();
     hints.read_only_hint = offered.tool.reads_only;
     Tool::new(offered.name, description, schema).with_annotations(hints)

@@ -81,7 +81,7 @@ impl Gate {
                 if call.stage != Stage::Sending {
                     continue;
                 }
-                if call.known.only_reads() {
+                if call.only_reads() {
                     call.stage = Stage::Asking;
                     session.save_call(&call)?;
                 } else {
@@ -348,16 +348,33 @@ impl Gate {
     }
 
     /// What the call would do now.
-    async fn plan(&self, live: &Live, call: &Kept, content: &Content) -> Result<(Known, Plan)> {
+    async fn plan(
+        &self,
+        live: &Live,
+        call: &Kept,
+        content: &Content,
+    ) -> Result<(Option<Known>, Plan)> {
         let seen_as = self.seen_as_before(call)?;
         let plan = live
             .service
             .plan(&call.tool, &content.arguments, &seen_as)
             .await?;
         let mut known = Known::of(&plan, live.service.acts_as());
+        let reads = |known: &Option<Known>| {
+            let known = known.as_ref();
+            known.and_then(|known| known.reads_only)
+        };
+        if call.only_reads() && reads(&known) != Some(true) {
+            // It was counted, kept and recorded as a reading.
+            return Err(GateError::refused("no_longer_reads"));
+        }
         // Nothing turns an action into a reading, which would not be looked for
         // after a stop.
-        known.reads_only = call.known.reads_only;
+        if let Some(known) = &mut known
+            && known.reads_only == Some(true)
+        {
+            known.reads_only = reads(&call.known);
+        }
         Ok((known, plan))
     }
 
@@ -398,7 +415,7 @@ impl Gate {
             }
             note_rewrite(call, hook);
             session.save_call(call)?;
-            let entry = json!({ "hook": hook, "target": call.known.target() });
+            let entry = json!({ "hook": hook, "target": call.target() });
             session.record(now, "rewritten", Some(call.id), &entry)
         })
     }
@@ -419,7 +436,11 @@ impl Gate {
                 Err(error) => return self.fail(&call, error.code()),
             };
             let now = self.now();
-            let grown = known.differs_from(&call.known) || plan.shows != content.shows;
+            let differs = match (&known, &call.known) {
+                (Some(known), Some(before)) => known.differs_from(before),
+                (known, before) => known.is_some() != before.is_some(),
+            };
+            let grown = differs || plan.shows != content.shows;
             return self.settle(&call, |session, call| {
                 call.planned = now;
                 if !grown {
@@ -436,7 +457,7 @@ impl Gate {
                 self.begin_round(session, call, "changed", now)
             });
         }
-        match call.known.only_reads() {
+        match call.only_reads() {
             true => self.read(&live, call, content).await,
             false => self.perform(&live, &call, content).await,
         }
@@ -456,17 +477,19 @@ impl Gate {
             return Ok(());
         }
         call.stage = Stage::Sending;
+        let known = call.known.clone().unwrap_or_default();
         let plan = Plan {
             action: call.tool.clone(),
-            target: call.known.target(),
-            reach: call.known.reach.clone(),
+            knows_tool: true,
+            target: call.target().cloned(),
+            reach: known.reach,
             facts: Facts {
-                only_reads: true,
-                reaches_others: call.known.reaches_others,
-                can_be_undone: call.known.undo,
+                only_reads: Some(true),
+                reaches_others: known.reaches_others,
+                can_be_undone: known.undo,
             },
-            summary: call.known.summary.clone().unwrap_or_default(),
-            notifies: Vec::new(),
+            summary: known.summary.unwrap_or_default(),
+            notifies: known.notifies,
             shows: content.shows,
             payload: content.payload,
             text_at: None,
@@ -498,7 +521,7 @@ impl Gate {
         if !goes {
             return Ok(());
         }
-        let target = call.known.target();
+        let target = call.target().cloned().unwrap_or_default();
         let performing = live.service.perform(&target, &content.payload, &call.mark);
         let sent = performing.await;
         let now = self.now();
@@ -508,6 +531,10 @@ impl Gate {
                 Sent::Done(reference) => {
                     call.reference = Some(reference.clone());
                     self.finish(session, &mut call, json!(reference), now)
+                }
+                Sent::Answered { reference, answer } => {
+                    call.reference = reference;
+                    self.finish(session, &mut call, answer, now)
                 }
                 Sent::Failed(why) => {
                     call.code = Some(why);
@@ -586,7 +613,7 @@ impl Gate {
         let found = match (live, content) {
             (Some(live), Some(content)) => {
                 let begun = call.sent_at.unwrap_or(call.created);
-                let target = call.known.target();
+                let target = call.target().cloned().unwrap_or_default();
                 let finding =
                     live.service
                         .find(&target, &content.payload, &call.mark, &taken, begun);
@@ -615,7 +642,7 @@ impl Gate {
 /// Names a call by what it would do now. It is still found by what it was asked
 /// as.
 fn name_anew(call: &mut Kept, content: &Content) {
-    let named = digest(call.account.id.as_str(), &call.tool, &call.known, content);
+    let named = digest(call, content);
     let before = std::mem::replace(&mut call.digest, named);
     call.asked_as.get_or_insert(before);
 }
