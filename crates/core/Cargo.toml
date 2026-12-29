@@ -1,0 +1,25 @@
+[package]
+name = "akasha-gate-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+akasha-gate-connector.workspace = true
+akasha-gate-vault.workspace = true
+getrandom.workspace = true
+jiff.workspace = true
+libc.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

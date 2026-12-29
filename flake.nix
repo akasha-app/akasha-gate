@@ -68,6 +68,7 @@
                 ./Cargo.toml
                 ./Cargo.lock
                 ./src
+                ./crates
                 ./tests
                 ./skills
               ];

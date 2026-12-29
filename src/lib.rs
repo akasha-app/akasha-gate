@@ -2,31 +2,16 @@
 //! only way from their assistant to outside services.
 
 mod entrance;
-mod error;
-mod gate;
-pub mod github;
 mod harden;
-mod input;
-pub mod keys;
-mod operation;
-pub mod polling;
-mod request;
-mod rest;
 mod root;
-mod rules;
-pub mod service;
-pub mod slack;
-mod store;
-pub mod text;
-mod twins;
-mod vault;
-mod wording;
 
-pub use entrance::{Entrance, Role, SOCKET_VARIABLE, ask, socket};
-pub use error::*;
-pub use gate::{Clock, Gate, Settings};
+pub use akasha_gate_connector::error::*;
+pub use akasha_gate_connector::{polling, service, text};
+pub use akasha_gate_connector_github as github;
+pub use akasha_gate_connector_slack as slack;
+pub use akasha_gate_core::{Clock, Entrance, Gate, Role, Settings, Watch, parse, socket};
+pub use akasha_gate_vault::MasterKey;
+pub use akasha_gate_vault::keys;
+pub use entrance::{SOCKET_VARIABLE, ask};
 pub use harden::harden;
-pub use operation::parse;
 pub use root::directory;
-pub use store::Watch;
-pub use vault::MasterKey;
