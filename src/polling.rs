@@ -696,6 +696,9 @@ mod tests {
     struct Head(Mutex<BTreeMap<String, String>>);
 
     impl Memory for Head {
+        fn keep_key(&self, _name: &str, _key: &str) -> Result<()> {
+            Ok(())
+        }
         fn recall(&self, item: &str) -> Result<Option<String>> {
             Ok(self.0.lock().unwrap().get(item).cloned())
         }
@@ -811,6 +814,9 @@ mod tests {
         struct Stubborn(Head, AtomicBool);
 
         impl Memory for Stubborn {
+            fn keep_key(&self, name: &str, key: &str) -> Result<()> {
+                self.0.keep_key(name, key)
+            }
             fn recall(&self, item: &str) -> Result<Option<String>> {
                 self.0.recall(item)
             }

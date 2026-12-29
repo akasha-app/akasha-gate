@@ -1,13 +1,15 @@
 //! What is done on Slite, in the person's name.
 
+use super::blocks::{Edits, check_text, normal};
+use super::editing::TITLE;
 use super::{Hub, VOLATILE, check_note, id_of, or_unknown, state_of, string, time, version_at};
-use crate::error::Result;
+use crate::error::{GateError, Result};
 use crate::input::Fields;
 use crate::polling::{is_unchanged, state_without};
 use crate::rest::{Trouble, before_sending, check_unmoved};
 use crate::service::{Facts, Plan, Reference, Target};
 use crate::twins::{Twin, Twins, same_text};
-use crate::wording::{check_length, fingerprint};
+use crate::wording::fingerprint;
 use jiff::Timestamp;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -41,8 +43,8 @@ impl Hub {
         let target = self.find_target(fields.need("in")?).await?;
         let title = fields.need("title")?;
         let text = fields.get("text").unwrap_or_default();
-        check_length(text)?;
-        let send = json!({ "title": title, "markdown": text,
+        check_text(text)?;
+        let send = json!({ "title": title, "sliteml": text,
                            "parentNoteId": check_note(&target.id)? });
         Ok(plan(
             "note.create",
@@ -51,6 +53,35 @@ impl Hub {
             format!("{title}\n\n{text}").trim_end().into(),
             json!({ "action": "note.create", "send": send }),
         ))
+    }
+
+    pub(super) async fn plan_editing(&self, input: &Value) -> Result<Plan> {
+        let mut input = input.clone();
+        let edits = input.as_object_mut().and_then(|all| all.remove("edits"));
+        let fields = Fields::of(&input, &["note", "edits"])?;
+        let edits = edits.ok_or_else(|| GateError::malformed("input needs `edits`"))?;
+        let edits = match edits.as_str() {
+            Some(text) => serde_json::from_str(text).unwrap_or_default(),
+            None => edits,
+        };
+        let id = check_note(fields.need("note")?)?;
+        let asked = Edits::parse(&edits)?;
+        if self.editor.is_none() {
+            return Err(GateError::refused("editing_not_set_up"));
+        }
+        let note = self.note(id).await.map_err(or_unknown)?;
+        let target = self.target_of(&note).await?;
+        let content = string(&note["content"]);
+        let edited = asked.on(&content)?;
+        let title = string(&note["title"]).replace('\n', " ");
+        let shows = format!(
+            "In: {title}\n\n{}\nIn the history of the note, for everybody who can read it: {TITLE}",
+            edited.shows
+        );
+        let summary = format!("Edit {} in your name", string(&note["url"]));
+        let payload = json!({ "action": "note.edit", "edits": edits, "before": edited.touched,
+                              "proofs": edited.proofs });
+        Ok(plan("note.edit", target, summary, shows, payload))
     }
 
     pub(super) async fn plan_changing(&self, input: &Value) -> Result<Plan> {
@@ -92,9 +123,20 @@ impl Hub {
         let answer = before_sending(self.look_at(id).await)?;
         let (now, before) = (answer.now(), answer.body);
         check_unmoved(target, &before_sending(self.target_of(&before).await)?)?;
-        if payload["before"] != texts_of(&before) {
-            return Err(Trouble::Refused("changed_meanwhile"));
-        }
+        let content = string(&before["content"]);
+        let edited = match payload["action"] == "note.edit" {
+            true => {
+                let edited = Edits::parse(&payload["edits"])
+                    .and_then(|edits| edits.on(&content).map(|edited| (edits, edited)));
+                // The rest of the note may have changed.
+                let same = edited
+                    .ok()
+                    .filter(|(_, one)| payload["before"] == one.touched);
+                Some(same.ok_or(Trouble::Refused("changed_meanwhile"))?)
+            }
+            false if payload["before"] == texts_of(&before) => None,
+            false => return Err(Trouble::Refused("changed_meanwhile")),
+        };
         let updated = time(&before["lastEditedAt"]);
         let updated = match left {
             Some(left) => before_sending(self.opened.last_changed(
@@ -105,6 +147,52 @@ impl Hub {
             ))?,
             None => updated,
         };
+        if let Some((edits, edited)) = edited {
+            let editor = self.editor.as_ref().ok_or(Trouble::NeverLeft)?;
+            let desk = editor.open().await?;
+            // What others did since the first look stays out of it, so that it
+            // is not taken for Gate's.
+            let rest = state_with(&before, &edited.wanted);
+            let last = before_sending(self.note(id).await)?;
+            let edited = edits
+                .on(&string(&last["content"]))
+                .ok()
+                .filter(|one| payload["before"] == one.touched)
+                .filter(|_| last["parentNoteId"] == before["parentNoteId"])
+                .ok_or(Trouble::Refused("changed_meanwhile"))?;
+            let _acting = self
+                .opened
+                .is_about_to_act(&id_of(&before), updated, now, &rest)?;
+            let said = desk.edit(id, &edited.send).await;
+            let there = self.note(id).await;
+            let is_all = |there: &Value| state_with(there, &string(&there["content"])) == rest;
+            let is_made = |there: &Value| {
+                is_all(there) || edits.were_made(&string(&there["content"]), &edited.proofs)
+            };
+            let sent = match (said, &there) {
+                // What the server says is not documented, so the note has to
+                // show it as well.
+                (Ok(true), Ok(there)) if is_made(there) => Ok(()),
+                (Ok(false), Ok(there)) if state_of(there) == state_of(&last) => {
+                    Err(Trouble::Refused("edit_refused"))
+                }
+                (Ok(_), _) => Err(Trouble::Unclear),
+                (Err(trouble), _) => Err(trouble),
+            };
+            self.opened.came_to(&id_of(&before), sent)?;
+            let there = there.unwrap_or_default();
+            let updated = time(&there["lastEditedAt"]);
+            let is_all = self.settle(&before, None, &there, is_all);
+            if is_all {
+                self.opened.has_changed(&id_of(&before), updated);
+            }
+            let moved = there["lastEditedAt"] != before["lastEditedAt"];
+            return Ok(brought_to(
+                &there,
+                updated.filter(|_| is_all && moved),
+                mark,
+            ));
+        }
         let rest = apart_from_title(&before);
         let _acting = self
             .opened
@@ -133,19 +221,29 @@ impl Hub {
         did: Option<Timestamp>,
         is_all: impl Fn(&Value) -> bool,
     ) -> bool {
-        let item = id_of(note);
         let there = self.note(&string(&note["id"])).await.unwrap_or_default();
+        self.settle(note, did, &there, is_all)
+    }
+
+    fn settle(
+        &self,
+        note: &Value,
+        did: Option<Timestamp>,
+        there: &Value,
+        is_all: impl Fn(&Value) -> bool,
+    ) -> bool {
+        let item = id_of(note);
         let updated = time(&there["lastEditedAt"]);
         match did.or(updated) {
-            Some(did) if is_all(&there) => {
-                self.opened.has_left(&item, did, &state_of(&there));
+            Some(did) if is_all(there) => {
+                self.opened.has_left(&item, did, &state_of(there));
                 true
             }
             did => {
                 self.opened
                     .is_by_others(&item, updated.or(did).unwrap_or_else(Timestamp::now));
                 if let Some(updated) = updated {
-                    self.opened.has_left(&item, updated, &state_of(&there));
+                    self.opened.has_left(&item, updated, &state_of(there));
                 }
                 false
             }
@@ -193,13 +291,26 @@ impl Hub {
         // When it was asked for, the note stood another way. Now it stands as
         // wanted, and it hardly matters who saw to that.
         let note = self.note(check_note(&target.id)?).await?;
-        if !same_text(&payload["send"]["title"], &note["title"]) {
+        let content = string(&note["content"]);
+        let is_edit = payload["action"] == "note.edit";
+        let item = id_of(&note);
+        // Somebody else can have edited it since.
+        let is_all = self.opened.is_all_gate_did(
+            &item,
+            &match is_edit {
+                true => state_with(&note, &content),
+                false => apart_from_title(&note),
+            },
+        );
+        let is_done = match is_edit {
+            // That all is as Gate left it can be the work of another edit.
+            true => Edits::parse(&payload["edits"])?.were_made(&content, &payload["proofs"]),
+            false => same_text(&payload["send"]["title"], &note["title"]),
+        };
+        if !is_done {
             return Ok(None);
         }
-        let item = id_of(&note);
         let updated = time(&note["lastEditedAt"]);
-        // Somebody else can have edited it since.
-        let is_all = self.opened.is_all_gate_did(&item, &apart_from_title(&note));
         let updated = updated.filter(|_| is_all);
         if let Some(updated) = updated {
             self.opened.has_changed(&item, Some(updated));
@@ -217,6 +328,13 @@ fn brought_to(note: &Value, updated: Option<Timestamp>, mark: &str) -> Reference
         None => format!("{}:{mark}", id_of(note)),
     };
     reference(id, note)
+}
+
+/// The state of a note that holds this, however Slite sets it.
+fn state_with(note: &Value, content: &str) -> String {
+    let mut note = note.clone();
+    note["content"] = normal(content).into();
+    state_of(&note)
 }
 
 /// The state of all in a note that a new title does not change. Its address can

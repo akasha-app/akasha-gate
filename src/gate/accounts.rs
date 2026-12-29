@@ -57,6 +57,17 @@ impl Memory for Remembered {
             .store
             .write(|session| session.drop_left(&self.connection, item, what))
     }
+
+    fn keep_key(&self, name: &str, key: &str) -> Result<()> {
+        let gate = self.gate()?;
+        let accounts = gate.0.store.read(|session| session.accounts())?;
+        let account = accounts
+            .iter()
+            .find(|account| account.connection == self.connection)
+            .ok_or(GateError::UnknownAccount)?;
+        let name = key_name(account, name);
+        gate.0.vault.put(&name, key, gate.now())
+    }
 }
 
 /// A key belongs to one connection, so that those of a new one can be kept
@@ -187,7 +198,22 @@ impl Gate {
             };
             keys.0.insert((*key).into(), value);
         }
+        self.add_given_keys(account, connector, &mut keys)?;
         Ok(Some(keys))
+    }
+
+    fn add_given_keys(
+        &self,
+        account: &Account,
+        connector: &dyn Connector,
+        keys: &mut Keys,
+    ) -> Result<()> {
+        for key in connector.given_keys() {
+            if let Some(value) = self.0.vault.reveal(&key_name(account, key))? {
+                keys.0.insert((*key).into(), value);
+            }
+        }
+        Ok(())
     }
 
     fn go_live(&self, account: &Account, service: Arc<dyn Service>) {
@@ -412,7 +438,9 @@ impl Gate {
         }
         let service = {
             let memory = self.memory(&account.connection);
-            connector.open(name, &account.profile, keys.clone(), memory)?
+            let mut keys = keys.clone();
+            self.add_given_keys(&account, connector.as_ref(), &mut keys)?;
+            connector.open(name, &account.profile, keys, memory)?
         };
         let now = self.now();
         for (key, value) in &keys.0 {
@@ -438,6 +466,38 @@ impl Gate {
         // Those under an old name are when Gate starts again, if not now.
         let _ = self.drop_stray_keys();
         self.0.posts.notify_one();
+        Ok(json!({ "account": { "name": name, "signed_in": account.shows } }))
+    }
+
+    /// Gives an account more keys, if it is still the one they were asked for.
+    /// The caller holds `changing`.
+    pub(super) fn add_keys(
+        &self,
+        name: &str,
+        connection: &str,
+        connector: &dyn Connector,
+        more: &Keys,
+    ) -> Result<Value> {
+        let account = self.0.store.read(|session| session.account(name))?;
+        if account.connection != connection {
+            return Err(GateError::UnknownAccount);
+        }
+        let mut keys = self
+            .kept_keys(&account, connector)?
+            .ok_or(GateError::UnknownAccount)?;
+        keys.0.extend(more.0.clone());
+        let memory = self.memory(&account.connection);
+        let service = connector.open(name, &account.profile, keys, memory)?;
+        let now = self.now();
+        for (key, value) in &more.0 {
+            self.0.vault.put(&key_name(&account, key), value, now)?;
+        }
+        let names: Vec<&String> = more.0.keys().collect();
+        self.0.store.write(|session| {
+            let entry = json!({ "account": name, "keys": names });
+            session.record(now, "keys_added", None, &entry)
+        })?;
+        self.go_live(&account, service);
         Ok(json!({ "account": { "name": name, "signed_in": account.shows } }))
     }
 

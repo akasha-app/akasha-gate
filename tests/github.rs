@@ -663,6 +663,9 @@ async fn what_was_searched_for_is_not_in_the_record() {
 struct Nothing;
 
 impl Memory for Nothing {
+    fn keep_key(&self, _name: &str, _key: &str) -> akasha_gate::Result<()> {
+        Ok(())
+    }
     fn recall(&self, _item: &str) -> akasha_gate::Result<Option<String>> {
         Ok(None)
     }

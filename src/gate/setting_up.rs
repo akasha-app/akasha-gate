@@ -33,6 +33,8 @@ pub(super) struct Open {
     setup: Arc<dyn Setup>,
     /// Whether the account may take the place of one of its name.
     replace: bool,
+    /// The connection it adds to, where it does not make one.
+    adds_to: Option<String>,
 }
 
 fn digest(state: &str) -> [u8; 32] {
@@ -72,16 +74,33 @@ impl Gate {
                 .ok_or_else(no_guide)?,
         });
         let guide = connector.guide().ok_or_else(no_guide)?;
-        let keys = self.keys_for(guide.keys(), asked)?;
+        let mut keys = self.keys_for(guide.keys(), asked)?;
         guide.check(&keys)?;
         let back = check_back(asked.need("back")?)?;
         let replace = asked.flag("replace");
 
+        if replace && guide.adds() {
+            return Err(GateError::malformed(
+                "this adds to the account and does not replace it",
+            ));
+        }
+
         let _beginning = self.0.beginning.lock().await;
+        let mut adds_to = None;
         {
             // Whoever is just connecting may be about to take the place.
             let _changing = self.0.changing.lock().await;
-            self.check_vacant(name, connector.as_ref(), replace)?;
+            if guide.adds() {
+                let account = self.0.store.read(|session| session.account(name))?;
+                if account.kind != connector.kind() {
+                    return Err(GateError::malformed("the account is of another kind"));
+                }
+                let kept = self.kept_keys(&account, connector.as_ref())?;
+                keys = kept.ok_or(GateError::UnknownAccount)?;
+                adds_to = Some(account.connection);
+            } else {
+                self.check_vacant(name, connector.as_ref(), replace)?;
+            }
         }
         self.note("setup_begun", name, connector.as_ref(), &json!({}))?;
         let state = random() + &random();
@@ -101,6 +120,7 @@ impl Gate {
             connector,
             setup: begun.setup,
             replace,
+            adds_to,
         };
         if let Some(before) = setups.insert(name.into(), open) {
             self.end_setup(name, before, "replaced").await;
@@ -128,6 +148,10 @@ impl Gate {
             return Ok(json!({}));
         };
         let connected = async {
+            if let Some(connection) = &open.adds_to {
+                let (keys, _) = open.setup.finish(code).await?;
+                return self.add_keys(&name, connection, open.connector.as_ref(), &keys);
+            }
             self.check_vacant(&name, open.connector.as_ref(), open.replace)?;
             let (keys, person) = open.setup.finish(code).await?;
             self.join(&name, open.connector.as_ref(), keys, &person)

@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 /// How long a call waits by itself until the service takes it.
 const SHORT: Duration = Duration::from_secs(10);
 /// How long Gate leaves a service alone that does not say for how long.
@@ -239,7 +239,7 @@ fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 /// How long the service wants to be left alone, where that is why it did not
 /// take the call.
-fn asks_to_wait(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
+pub(crate) fn asks_to_wait(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
     let number = |name| text(headers, name).and_then(|value| value.parse::<u64>().ok());
     let after = number("retry-after").map(Duration::from_secs);
     let spent = number("x-ratelimit-remaining") == Some(0);
@@ -259,7 +259,7 @@ fn asks_to_wait(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
     })
 }
 
-fn trouble_of(status: StatusCode) -> Trouble {
+pub(crate) fn trouble_of(status: StatusCode) -> Trouble {
     Trouble::Refused(match status.as_u16() {
         300..400 => "moved",
         400 | 422 => "invalid",

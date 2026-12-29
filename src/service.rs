@@ -35,6 +35,12 @@ pub trait Connector: Send + Sync {
     /// The names of the keys an account of this kind needs.
     fn keys(&self) -> &'static [&'static str];
 
+    /// The names of keys an account can have besides, which only a guide that
+    /// adds to it gives.
+    fn given_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Whether more than one account of this kind can be connected.
     fn many(&self) -> bool {
         true
@@ -64,8 +70,8 @@ pub trait Connector: Send + Sync {
     }
 }
 
-/// What a service has to know again after Gate was stopped, by the item it is
-/// about. Neither ever holds a text.
+/// What a service has to know again after Gate was stopped. What is remembered
+/// goes by the item it is about, and neither ever holds a text.
 pub trait Memory: Send + Sync {
     fn recall(&self, item: &str) -> Result<Option<String>>;
 
@@ -73,12 +79,21 @@ pub trait Memory: Send + Sync {
 
     /// Forgets this, unless something else was remembered since.
     fn forget(&self, item: &str, what: &str) -> Result<()>;
+
+    /// Keeps a key the service gave in the place of the one of this name.
+    fn keep_key(&self, name: &str, key: &str) -> Result<()>;
 }
 
 /// Connects an account by the leave the person gives in their browser.
 pub trait Guide: Send + Sync {
     /// The names of the keys it takes to begin. They are never kept.
     fn keys(&self) -> &'static [&'static str];
+
+    /// Whether it adds to an account that is connected already. It begins with
+    /// the keys of that one then, and gives more of them.
+    fn adds(&self) -> bool {
+        false
+    }
 
     /// Refuses keys that cannot be right, before anything is made with them.
     fn check(&self, keys: &Keys) -> Result<()>;
@@ -103,7 +118,7 @@ pub struct Begun {
 /// What was made for an account that is not connected yet.
 pub trait Setup: Send + Sync {
     /// Trades the code the browser came back with for the account's keys, and
-    /// for who the person is there.
+    /// for who the person is there. Where it adds, only the new keys count.
     fn finish<'a>(&'a self, code: &'a str) -> Task<'a, Result<(Keys, String)>>;
 
     /// Removes what was made, and says whether it did. What one of the

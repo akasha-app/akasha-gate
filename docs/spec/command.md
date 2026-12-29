@@ -81,7 +81,7 @@ once for each field. A field the operation does not know is refused.
 
 `connect`, `set-up` and `rekey` ask for the keys on the terminal. With `-` they
 come in the object `keys`: for Slack `bot` and `app`, for GitHub,
-ClickUp and Slite `token`, and for `set-up` only `setup`. `kind` is `slack`, which
+ClickUp and Slite `token`, and for `set-up` of Slack only `setup`. `kind` is `slack`, which
 it is without one, `github`, `clickup` or `slite`.
 `person` is needed for Slack, and refused where the key says who the person is.
 
@@ -100,7 +100,13 @@ account uses. The configuration token, the app's secret and the code are never
 written down. The record says when a setup began and, unless it ended in an
 account, whether its app was removed.
 
-With `replace` true, `set-up` also takes the name of an account that is
+For Slite, `set-up` lets an account that is connected already edit notes. It
+asks for no key, answers with the `link` where the person allows it, and is
+finished in the same way. The account stays the same one, so that `replace` is
+refused. What Gate made known of itself to Slite for that cannot be taken back,
+and opens nothing without the person's leave.
+
+With `replace` true, `set-up` of Slack also takes the name of an account that is
 connected, to connect it again, as another member or in another workspace too.
 That account goes on working until `set-up-done` has signed in with the new
 keys, and a setup that comes to nothing leaves it as it was. Then the new

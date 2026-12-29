@@ -34,7 +34,8 @@ You:
                            --kind slite for Slite
   set-up ACCOUNT BACK      have the app made; asks for one token and answers with a link
                            to allow it. Slack sends the browser to the address BACK.
-                           [--replace true] in the place of the account of that name
+                           [--replace true] in the place of the account of that name.
+                           --kind slite lets a connected account edit; asks for no token
   set-up-done STATE        --code CODE or --refused WHY, as the browser came back with them
   rekey ACCOUNT            replace its keys
   disconnect ACCOUNT       remove it with its keys
@@ -232,11 +233,6 @@ fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
         .iter()
         .find(|connector| connector.kind() == kind)
         .ok_or_else(|| GateError::Malformed("Gate has no code for this kind of service".into()))?;
-    if !std::io::stdin().is_terminal() {
-        return Err(GateError::Malformed(
-            "keys are asked for on a terminal, or sent on stdin with `-`".into(),
-        ));
-    }
     let names = match op.as_str() {
         "set-up" => connector
             .guide()
@@ -244,6 +240,11 @@ fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
             .keys(),
         _ => connector.keys(),
     };
+    if !names.is_empty() && !std::io::stdin().is_terminal() {
+        return Err(GateError::Malformed(
+            "keys are asked for on a terminal, or sent on stdin with `-`".into(),
+        ));
+    }
     let mut keys = serde_json::Map::new();
     for name in names {
         let key = rpassword::prompt_password(format!("{kind} {name} token: "))?;

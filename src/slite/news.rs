@@ -1,5 +1,6 @@
 //! What is new on Slite: every note that was edited is looked at.
 
+use super::blocks::without_names;
 use super::{
     Hub, fits, id_of, items, state_of, string, target_below, time, version_at, version_of,
 };
@@ -173,7 +174,7 @@ impl Hub {
                     if target.unsure && is_fresh(&whole, now) {
                         return Ok(None);
                     }
-                    text = string(&whole["content"]);
+                    text = without_names(&string(&whole["content"]));
                 }
                 // It is gone meanwhile, or too large.
                 Err(Trouble::Refused(_)) => {}

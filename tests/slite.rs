@@ -164,7 +164,7 @@ async fn notes_are_listed_searched_and_read() {
     let one = read(&gate, "note.get", json!({ "note": above }))
         .await
         .unwrap();
-    assert_eq!(one["note"]["text"], "About Paper");
+    assert_eq!(one["note"]["text"], "About Paper {/* #b1 */}");
 }
 
 #[tokio::test]
@@ -727,4 +727,371 @@ async fn what_somebody_took_back_right_after_gate_saw_it_arrives() {
         one["what"] == "changed" && one.get("own").is_none()
     })
     .await;
+}
+
+const BACK: &str = "http://localhost:4174/slite";
+const TEXT: &str = "# Weight\n\
+    We use <comment id=\"t1\">90 g</comment>.\n\
+    - one\n\
+    - two\n\
+    <database id=\"db\" version=\"2\">\n\
+    <records></records>\n\
+    </database>\n\
+    The end";
+
+/// The person allows Gate to edit with the account that is connected.
+async fn allows_edits(shelves: &Shelves, gate: &Gate) -> akasha_gate::Result<Value> {
+    let asked = json!({ "op": "set-up", "account": "notes", "kind": "slite", "back": BACK });
+    let begun = akasha(gate, asked).await.unwrap();
+    let (state, code) = shelves.allow(begun["link"].as_str().unwrap());
+    let done = json!({ "op": "set-up-done", "state": state, "code": code });
+    akasha(gate, done).await
+}
+
+async fn editable() -> (Shelves, Desk, Gate, String) {
+    let (shelves, desk, gate) = shelves().await;
+    allows_edits(&shelves, &gate).await.unwrap();
+    listens(&gate).await;
+    let note = shelves.note("handbook", "Paper", ago(60));
+    let mut room = shelves.room.lock().unwrap();
+    room.notes.last_mut().unwrap().text = TEXT.into();
+    drop(room);
+    (shelves, desk, gate, note)
+}
+
+async fn asks_to_edit(gate: &Gate, note: &str, key: &str, edits: Value) -> Value {
+    let run = run_for_task(gate, "t1").await;
+    let mut asks = to_do("note.edit", json!({ "note": note, "edits": edits }));
+    asks["key"] = key.into();
+    asks["until"] = "+30m".into();
+    asked(gate, &run, asks).await
+}
+
+fn text_of(shelves: &Shelves, title: &str) -> String {
+    let text = shelves.find(title).remove(0).text;
+    let plain = |line: &str| line.split(" {/*").next().unwrap().to_owned();
+    text.lines().map(plain).collect::<Vec<_>>().join("\n")
+}
+
+#[tokio::test]
+async fn only_the_blocks_that_are_named_change() {
+    for streams in [false, true] {
+        let (shelves, _desk, gate, note) = editable().await;
+        shelves.room.lock().unwrap().streams = streams;
+        let read = read(&gate, "note.get", json!({ "note": note }))
+            .await
+            .unwrap();
+        let text = read["note"]["text"].as_str().unwrap();
+        assert!(text.contains("- one {/* #b3 */}"), "{text}");
+        let edits = json!([
+            { "change": ["b3", "b4"], "text": "- three" },
+            { "after": "b1", "text": "In grams" },
+            { "remove": ["b8"] },
+        ]);
+        let request = asks_to_edit(&gate, &note, "k", edits).await;
+        let found = shown(&gate, &request).await;
+        assert_eq!(
+            (&found["class"], &found["as"]),
+            (&"reaching".into(), &"person".into())
+        );
+        let whole = json!({ "op": "request", "request": request["id"] });
+        let whole = person(&gate, whole).await.unwrap();
+        let shows = whole["content"].as_str().unwrap();
+        for part in [
+            "- - one\n- - two\n+ - three",
+            "+ In grams",
+            "- The end",
+            "Edit through",
+        ] {
+            assert!(shows.contains(part), "{part}: {shows}");
+        }
+        assert!(!shows.contains("90 g"), "{shows}");
+        approve(&gate, &request).await;
+        until_state(&gate, &request["id"], "done").await;
+        let wanted = TEXT
+            .replace("- one\n- two", "- three")
+            .replace("# Weight", "# Weight\nIn grams")
+            .replace("\nThe end", "");
+        assert_eq!(text_of(&shelves, "Paper"), wanted);
+        let sent = shelves.room.lock().unwrap().edits.remove(0);
+        assert_eq!(sent["changeTitle"], "Edit through Akasha Gate");
+        assert_eq!(sent.get("sources"), None);
+        let own = arrival(&gate, |one| one["what"] == "changed").await;
+        assert_eq!(own["own"], request["id"]);
+    }
+}
+
+#[tokio::test]
+async fn a_block_somebody_changed_since_is_left_alone_and_other_blocks_do_not_matter() {
+    let (shelves, _desk, gate, note) = editable().await;
+    let edits = json!([{ "change": "b3", "text": "- three" }]);
+    let first = asks_to_edit(&gate, &note, "first", edits.clone()).await;
+    let change = |from: &str, to: &str| {
+        shelves.change(&note, |one| one.text = one.text.replace(from, to));
+    };
+    change("- one", "- 1");
+    approve(&gate, &first).await;
+    let failed = until_state(&gate, &first["id"], "failed").await;
+    assert_eq!(failed["request"]["why"], "changed_meanwhile");
+    assert!(shelves.room.lock().unwrap().edits.is_empty());
+
+    let second = asks_to_edit(&gate, &note, "second", edits).await;
+    change("- two", "- 2");
+    approve(&gate, &second).await;
+    until_state(&gate, &second["id"], "done").await;
+    assert_eq!(
+        text_of(&shelves, "Paper"),
+        TEXT.replace("- one\n- two", "- three\n- 2")
+    );
+}
+
+#[tokio::test]
+async fn an_edit_that_would_lose_something_is_refused_before_anybody_is_asked() {
+    let (shelves, _desk, gate, note) = editable().await;
+    let run = run_for_task(&gate, "t1").await;
+    for edits in [
+        json!([{ "change": "b2", "text": "We use 80 g." }]),
+        json!([{ "change": "db", "text": "A list" }]),
+        json!([{ "change": "gone", "text": "x" }]),
+        json!([]),
+        Value::Null,
+    ] {
+        let asks = to_do("note.edit", json!({ "note": note, "edits": edits }));
+        assert_eq!(
+            code(gate.call(&run, &asks).await),
+            "malformed_request",
+            "{edits}"
+        );
+    }
+    assert_eq!(text_of(&shelves, "Paper"), TEXT);
+}
+
+#[tokio::test]
+async fn without_the_leave_to_edit_all_but_that_works() {
+    let (shelves, desk, gate) = shelves().await;
+    let note = shelves.note("handbook", "Paper", ago(60));
+    let run = run_for_task(&gate, "t1").await;
+    let asks = to_do(
+        "note.edit",
+        json!({ "note": note, "edits": [{ "text": "More" }] }),
+    );
+    let refused = gate.call(&run, &asks).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("editing_not_set_up")
+    );
+    allows_edits(&shelves, &gate).await.unwrap();
+    let request = asks_to_edit(&gate, &note, "k", json!([{ "text": "More" }])).await;
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    // The leave outlives a new key and a restart, each of them with what
+    // Slite gave last.
+    let keys = json!({ "op": "rekey", "account": "notes", "keys": { "token": TOKEN } });
+    person(&gate, keys).await.unwrap();
+    let gate = again(&desk, gate).await;
+    listens(&gate).await;
+    let request = asks_to_edit(&gate, &note, "l", json!([{ "text": "Still more" }])).await;
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    assert_eq!(text_of(&shelves, "Paper"), "About Paper\nMore\nStill more");
+}
+
+#[tokio::test]
+async fn only_the_person_whose_key_it_is_can_allow_edits() {
+    let (shelves, _desk, gate) = shelves().await;
+    shelves.room.lock().unwrap().allows = Some("mika@example.com".into());
+    let refused = allows_edits(&shelves, &gate).await.unwrap_err();
+    assert!(refused.to_string().contains("another_person"));
+    let note = shelves.note("handbook", "Paper", ago(60));
+    let run = run_for_task(&gate, "t1").await;
+    let asks = to_do(
+        "note.edit",
+        json!({ "note": note, "edits": [{ "text": "More" }] }),
+    );
+    assert_eq!(code(gate.call(&run, &asks).await), "service_refused");
+}
+
+#[tokio::test]
+async fn where_slite_answers_otherwise_than_gate_knows_nothing_is_claimed() {
+    let unchanged = |shelves: &Shelves| assert_eq!(text_of(shelves, "Paper"), TEXT);
+    let edits = json!([{ "change": "b3", "text": "- three" }]);
+
+    let (shelves, _desk, gate, note) = editable().await;
+    shelves.room.lock().unwrap().speaks = Some("2031-01-01");
+    let request = asks_to_edit(&gate, &note, "version", edits.clone()).await;
+    approve(&gate, &request).await;
+    let failed = until_state(&gate, &request["id"], "failed").await;
+    assert_eq!(failed["request"]["why"], "unknown_version");
+    unchanged(&shelves);
+
+    shelves.room.lock().unwrap().speaks = None;
+    for (key, answer, state) in [
+        ("refused", json!({ "isError": true }), "failed"),
+        // It says that it did, and the note does not show it.
+        ("claimed", json!({ "content": [] }), "unknown"),
+        ("strange", json!("?"), "unknown"),
+    ] {
+        let request = asks_to_edit(&gate, &note, key, edits.clone()).await;
+        shelves.room.lock().unwrap().answers = Some(answer);
+        approve(&gate, &request).await;
+        until_state(&gate, &request["id"], state).await;
+        unchanged(&shelves);
+    }
+}
+
+#[tokio::test]
+async fn an_edit_whose_answer_was_lost_is_found_in_the_note() {
+    let (shelves, desk, gate, note) = editable().await;
+    let edits = json!([{ "change": "b3", "text": "- three" }, { "remove": "b8" }]);
+    let request = asks_to_edit(&gate, &note, "lost", edits).await;
+    shelves.room.lock().unwrap().fault = Some(Fault::LosesTheAnswer);
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    assert_eq!(shelves.room.lock().unwrap().edits.len(), 1);
+
+    let edits = json!([{ "text": "More" }]);
+    let request = asks_to_edit(&gate, &note, "broken", edits).await;
+    shelves.room.lock().unwrap().fault = Some(Fault::Breaks);
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "unknown").await;
+    let gate = again(&desk, gate).await;
+    a_while().await;
+    assert_eq!(shown(&gate, &request).await["state"], "unknown");
+    assert!(!text_of(&shelves, "Paper").contains("More"));
+}
+
+#[tokio::test]
+async fn what_somebody_else_writes_is_no_sign_that_an_edit_was_made() {
+    for (key, fault) in [("claimed", None), ("lost", Some(Fault::Breaks))] {
+        let (shelves, _desk, gate, note) = editable().await;
+        let edits = json!([{ "change": "b3", "text": "- three" }]);
+        let request = asks_to_edit(&gate, &note, key, edits).await;
+        let theirs = note.clone();
+        meanwhile(&shelves, "/mcp tools/call", 1, move |room| {
+            let found = room.notes.iter_mut().find(|one| one.id == theirs).unwrap();
+            found.text = found.text.replace("The end", "- three");
+            found.edited = now();
+        });
+        {
+            let mut room = shelves.room.lock().unwrap();
+            room.fault = fault;
+            room.answers = Some(json!({ "content": [] }));
+        }
+        approve(&gate, &request).await;
+        until_state(&gate, &request["id"], "unknown").await;
+        a_while().await;
+        assert_eq!(shown(&gate, &request).await["state"], "unknown", "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_replaced_while_gate_signs_in_anew_does_not_end_the_leave() {
+    let (shelves, _desk, gate, note) = editable().await;
+    let first = asks_to_edit(&gate, &note, "first", json!([{ "text": "More" }])).await;
+    let holds = std::sync::Arc::new(tokio::sync::Notify::new());
+    let before = {
+        let mut room = shelves.room.lock().unwrap();
+        room.holds = Some(holds.clone());
+        room.refresh.clone()
+    };
+    approve(&gate, &first).await;
+    while shelves.room.lock().unwrap().refresh == before {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let keys = json!({ "op": "rekey", "account": "notes", "keys": { "token": TOKEN } });
+    person(&gate, keys).await.unwrap();
+    holds.notify_one();
+    until_state(&gate, &first["id"], "done").await;
+    shelves.room.lock().unwrap().access = "ended".into();
+    let second = asks_to_edit(&gate, &note, "second", json!([{ "text": "Still more" }])).await;
+    approve(&gate, &second).await;
+    until_state(&gate, &second["id"], "done").await;
+}
+
+#[tokio::test]
+async fn a_leave_that_was_taken_back_sends_nothing() {
+    let (shelves, _desk, gate, note) = editable().await;
+    let edits = json!([{ "text": "More" }]);
+    let request = asks_to_edit(&gate, &note, "k", edits).await;
+    shelves.room.lock().unwrap().refresh = "none".into();
+    approve(&gate, &request).await;
+    let failed = until_state(&gate, &request["id"], "failed").await;
+    assert_eq!(failed["request"]["why"], "signed_out");
+    assert!(shelves.room.lock().unwrap().edits.is_empty());
+}
+
+#[tokio::test]
+async fn an_access_that_ended_early_is_renewed() {
+    let (shelves, _desk, gate, note) = editable().await;
+    for text in ["More", "Still more"] {
+        let request = asks_to_edit(&gate, &note, text, json!([{ "text": text }])).await;
+        approve(&gate, &request).await;
+        until_state(&gate, &request["id"], "done").await;
+        shelves.room.lock().unwrap().access = "ended".into();
+    }
+    assert!(text_of(&shelves, "Paper").ends_with("The end\nMore\nStill more"));
+}
+
+#[tokio::test]
+async fn what_somebody_writes_beside_an_edit_of_gate_is_not_taken_for_its_own() {
+    let (shelves, _desk, gate, note) = editable().await;
+    let edits = json!([{ "change": "b3", "text": "- three" }]);
+    let request = asks_to_edit(&gate, &note, "k", edits).await;
+    let theirs = note.clone();
+    meanwhile(&shelves, "/mcp tools/call", 1, move |room| {
+        let found = room.notes.iter_mut().find(|one| one.id == theirs).unwrap();
+        found.text = found.text.replace("- two", "- 2");
+    });
+    approve(&gate, &request).await;
+    until_state(&gate, &request["id"], "done").await;
+    let found = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(found.get("own"), None);
+}
+
+#[tokio::test]
+async fn the_blocks_are_looked_at_again_right_before_they_are_edited() {
+    for (from, to, state) in [("- one", "- 1", "failed"), ("- two", "- 2", "done")] {
+        let (shelves, _desk, gate, note) = editable().await;
+        let edits = json!([{ "change": "b3", "text": "- three" }]);
+        let request = asks_to_edit(&gate, &note, "k", edits).await;
+        let theirs = note.clone();
+        meanwhile(&shelves, "/mcp initialize", 1, move |room| {
+            let found = room.notes.iter_mut().find(|one| one.id == theirs).unwrap();
+            found.text = found.text.replace(from, to);
+            found.edited = now();
+        });
+        approve(&gate, &request).await;
+        let ended = until_state(&gate, &request["id"], state).await;
+        let theirs = arrival(&gate, |one| one["what"] == "changed").await;
+        assert_eq!(theirs.get("own"), None);
+        assert!(text_of(&shelves, "Paper").contains(to));
+        if state == "failed" {
+            assert_eq!(ended["request"]["why"], "changed_meanwhile");
+            assert!(shelves.room.lock().unwrap().edits.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_leave_to_edit_is_only_for_the_account_it_was_asked_for() {
+    let shelves = Shelves::open().await;
+    let desk = Desk::new(vec![shelves.connector()]);
+    let gate = desk.gate().await;
+    let asks = json!({ "op": "set-up", "account": "notes", "kind": "slite", "back": BACK });
+    assert_eq!(code(akasha(&gate, asks.clone()).await), "unknown_account");
+    connect(&gate, "notes", "slite", TOKEN).await.unwrap();
+    let mut with_a_key = asks.clone();
+    with_a_key["keys"] = json!({ "token": TOKEN });
+    assert_eq!(code(akasha(&gate, with_a_key).await), "malformed_request");
+
+    let begun = akasha(&gate, asks).await.unwrap();
+    let (state, given) = shelves.allow(begun["link"].as_str().unwrap());
+    person(&gate, json!({ "op": "disconnect", "account": "notes" }))
+        .await
+        .unwrap();
+    connect(&gate, "notes", "slite", TOKEN).await.unwrap();
+    let done = json!({ "op": "set-up-done", "state": state, "code": given });
+    assert_eq!(code(akasha(&gate, done).await), "unknown_account");
 }

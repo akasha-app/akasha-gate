@@ -167,15 +167,43 @@ a channel or a note, or its ID, such as `note:Xb2_kPq9`; `note` is always an ID.
 | --- | --- |
 | `notes.search` | `query`, `in`, `page` |
 | `notes.list` | `in`: the notes right below it, the latest edited first. `next` from the last answer goes on |
-| `note.get` | `note`. The text comes as Markdown |
+| `note.get` | `note`. The text comes in SliteML: Markdown, with tags for what that cannot say. Every block carries its ID, as in `Text {/* #b1 */}` or `<callout id="b2">` |
 
 | Act | Input |
 | --- | --- |
 | `note.create` | `in`, `title`, `text` |
 | `note.update` | `note`, `title` |
+| `note.edit` | `note`, `edits` |
 
-The text of a note cannot be changed: tell the user what you would change
-instead. Nothing can be deleted, archived or moved, and comments cannot be read.
+Read the note right before you edit it, and touch as few blocks as you can.
+`edits` is the one value that is a list, and all of it is done at once:
+
+```sh
+akasha-gate act - <<'EOF'
+{"account": "notes", "action": "note.edit", "key": "paper-weight-1",
+ "input": {"note": "note:Xb2_kPq9", "edits": [
+   {"change": ["b3", "b4"], "text": "- 90 g for the cover\n- 70 g within"},
+   {"after": "b7", "text": "Proofs start on Monday."},
+   {"remove": ["b9"]}]},
+ "reason": "You asked me to write down the new weights"}
+EOF
+```
+
+`change` names every block it replaces, one after the other. `before` works like
+`after`, and `text` alone adds at the end. Give all you add at one place in one
+edit. In a new text:
+
+- Keep every `<comment id="…">` around the words it stands around, and the tag
+  with its `id` of a table, a callout or the like. Without them the edit is
+  refused. Remove a block to be rid of it.
+- Leave out the IDs of new blocks, and write `&lt;`, `&gt;` and `&amp;` for `<`,
+  `>` and `&` that are no tag.
+- Link another note with `<note-link note-id="…">text</note-link>`.
+
+`malformed_request` for a block means that the note changed: read it again. If
+`note.edit` is refused with `editing_not_set_up`, the user has not allowed edits
+yet; tell them that `akasha-gate set-up` does it. Nothing can be deleted,
+archived or moved, and comments cannot be read.
 
 ## Keys
 

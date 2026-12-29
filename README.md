@@ -184,10 +184,21 @@ akasha-gate never works "*" --to "Studio/Payroll"
    akasha-gate connect notes --kind slite --text
    ```
 
-What Gate does there appears as done by you. It writes notes and gives them
-another title. It cannot change the text of a note, nor delete, archive or move
-any. What changes from then on in any note you can read is handed over, under the
-same condition as for GitHub.
+3. To let the assistant edit notes as well, allow that in the browser. Open the
+   `link` this prints, and take `state` and `code` from the address it ends at,
+   where no page has to be:
+
+   ```sh
+   akasha-gate set-up notes http://localhost:4174/slite --kind slite --text
+   akasha-gate set-up-done STATE --code CODE --text
+   ```
+
+   Without this step it reads, writes new notes and changes titles.
+
+What Gate does there appears as done by you. It edits single blocks of a note,
+which you see before and after, and never replaces a whole text. It cannot
+delete, archive or move a note. What changes from then on in any note you can
+read is handed over, under the same condition as for GitHub.
 
 To keep something from the assistant, name a channel by its title, or a note by
 the ID that `notes.search` and `notes.list` show, such as `note:Xb2_kPq9`:
@@ -321,13 +332,15 @@ and everything else works the same.
 One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
 
-GitHub, ClickUp and Slite were built from their documentation and tried only against
-stand-ins: not with a real account, a real token or their limits. ClickUp does
-not say whether a comment counts as a change of its task. Where it does not, you
-hear of it only with the next change. Slite does not say how soon its search
-knows an edited note. None of them says what it changes in an item by itself
-after Gate wrote there. Where that is more than the time of the update, your
-assistant hears of something it did itself as if it were news.
+GitHub, ClickUp and Slite were built from their documentation and tried only
+against stand-ins: not with a real account, a real token or their limits.
+ClickUp does not say whether a comment counts as a change of its task. Where it
+does not, you hear of it only with the next change. Slite does not say how soon
+its search knows an edited note, nor what its server answers an edit with, so
+that Gate looks into the note for whether it was made. None of them says what it
+changes in an item by itself after Gate wrote there. Where that is more than the
+time of the update, your assistant hears of something it did itself as if it
+were news.
 
 Nor were these tried: workspaces that are shared or have very many members,
 Slack's rate limits in practice, and a confined, signed-in assistant working

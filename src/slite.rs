@@ -1,5 +1,5 @@
-//! Slite, with an API key of the person's own: what Gate does there is done in
-//! their name.
+//! Slite, with an API key of the person's own and their leave to edit: what Gate
+//! does there is done in their name.
 //!
 //! Not tried against Slite. Its documentation leaves open whether a channel
 //! can be looked up as a note, how soon the search knows a note that was
@@ -7,21 +7,32 @@
 //! that is listed later. Where a note lies is only taken for certain when the
 //! search shows it, and nothing tells how soon it shows that a note further up
 //! was moved. Nor does it tell whether something but the times moves in a note
-//! that nobody edits. If so, some of what Gate did arrives without its mark. It
-//! never says who edited a note or who can read it.
+//! that nobody edits, the ids of its blocks included. If so, some of what Gate
+//! did arrives without its mark. It never says who edited a note or who can read
+//! it.
+//!
+//! Of the server that takes edits, only what goes in is documented. Whether it
+//! speaks a version of the protocol that Gate does, whether the sign-in tells the
+//! address of the person, and whether an edit is there once it was answered is
+//! open. Where one of them is not so, Gate edits nothing, or says that it does not
+//! know.
 
+mod blocks;
 mod doing;
+mod editing;
 mod news;
 mod reading;
+mod setup;
 
 use crate::error::{GateError, Result};
 use crate::polling::{self, Opened, state_without};
 use crate::rest::{Answer, Rest, Trouble};
 use crate::service::{
-    ActsAs, Caller, Connector, Ear, Item, Keys, May, Memory, Plan, Reach, Reference, Sent, Service,
-    SignedIn, Target, Task,
+    ActsAs, Caller, Connector, Ear, Guide, Item, Keys, May, Memory, Plan, Reach, Reference, Sent,
+    Service, SignedIn, Target, Task,
 };
 use crate::twins::Twins;
+use editing::{Addresses, Editor, Leaves};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -32,6 +43,8 @@ const HIGHEST: usize = 30;
 
 pub struct Slite {
     api: String,
+    addresses: Addresses,
+    leaves: Leaves,
     pace: Duration,
 }
 
@@ -39,6 +52,8 @@ impl Default for Slite {
     fn default() -> Self {
         Self {
             api: "https://api.slite.com/v1".into(),
+            addresses: Addresses::default(),
+            leaves: Leaves::default(),
             pace: Duration::from_secs(60),
         }
     }
@@ -48,8 +63,13 @@ impl Slite {
     /// A stand-in for Slite. Nothing in the command leads here: whoever could
     /// change the address would be given the key.
     #[doc(hidden)]
-    pub fn at(api: String, pace: Duration) -> Self {
-        Self { api, pace }
+    pub fn at(site: &str, pace: Duration) -> Self {
+        Self {
+            api: format!("{site}/v1"),
+            addresses: Addresses::below(site, &format!("{site}/mcp")),
+            leaves: Leaves::default(),
+            pace,
+        }
     }
 
     fn rest(&self, keys: &Keys) -> Result<Rest> {
@@ -66,8 +86,16 @@ impl Connector for Slite {
         &["token"]
     }
 
+    fn given_keys(&self) -> &'static [&'static str] {
+        &[editing::KEY]
+    }
+
     fn reading(&self) -> &'static str {
         "note.get"
+    }
+
+    fn guide(&self) -> Option<&dyn Guide> {
+        Some(self)
     }
 
     fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>> {
@@ -98,7 +126,17 @@ impl Connector for Slite {
         keys: Keys,
         memory: Arc<dyn Memory>,
     ) -> Result<Arc<dyn Service>> {
+        let editor = match keys.get(editing::KEY) {
+            "" => None,
+            key => Some(Editor::new(
+                self.addresses.clone(),
+                &self.leaves,
+                key,
+                Arc::clone(&memory),
+            )?),
+        };
         Ok(Arc::new(Hub {
+            editor,
             account: account.into(),
             rest: self.rest(&keys)?,
             pace: self.pace,
@@ -114,6 +152,8 @@ struct Hub {
     pace: Duration,
     opened: Opened,
     twins: Twins,
+    /// Nothing where the person did not give their leave to edit.
+    editor: Option<Editor>,
 }
 
 /// What Slite does not show is no target.
@@ -191,7 +231,8 @@ impl Hub {
     }
 
     async fn look_at(&self, id: &str) -> Result<Answer, Trouble> {
-        self.rest.get(&["notes", id], &[("format", "md")]).await
+        let query = [("format", "sliteml"), ("compact", "true")];
+        self.rest.get(&["notes", id], &query).await
     }
 
     /// Where a note lies, as `notes` shows it.
@@ -262,6 +303,7 @@ fn fits(note: &Value, hit: &Value) -> Option<Vec<Value>> {
 
 const ACTIONS: &[(&str, bool)] = &[
     ("note.create", false),
+    ("note.edit", false),
     ("note.update", false),
     ("notes.list", true),
     ("notes.search", true),
@@ -298,6 +340,7 @@ impl Service for Hub {
         Box::pin(async move {
             match action {
                 "note.create" => self.plan_making(input).await,
+                "note.edit" => self.plan_editing(input).await,
                 "note.update" => self.plan_changing(input).await,
                 _ => self.plan_reading(action, input).await,
             }
