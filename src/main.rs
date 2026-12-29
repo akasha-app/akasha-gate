@@ -29,8 +29,9 @@ Run it:
 You:
   connect ACCOUNT          sign in; asks for the keys. --person MEMBER for Slack,
                            --kind github for GitHub
-  set-up ACCOUNT BACK      have the app made; asks for one token and answers with a link
-                           to allow it. Slack sends the browser to the address BACK.
+  set-up ACCOUNT BACK      begin to sign in; asks for what the service wants to begin
+                           with and answers with a link to allow it. The service sends
+                           the browser to the address BACK. --kind github for GitHub
                            [--replace true] in the place of the account of that name
   set-up-done STATE        --code CODE or --refused WHY, as the browser came back with them
   rekey ACCOUNT            replace its keys
@@ -163,7 +164,7 @@ fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
     };
     let mut keys = serde_json::Map::new();
     for name in names {
-        let key = rpassword::prompt_password(format!("{kind} {name} token: "))?;
+        let key = rpassword::prompt_password(format!("{name} for {kind}, not shown: "))?;
         keys.insert((*name).into(), key.trim().into());
     }
     request["keys"] = keys.into();

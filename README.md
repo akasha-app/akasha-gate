@@ -124,6 +124,33 @@ new connection stands.
 
 ## Connect GitHub
 
+### With an app of yours
+
+1. On <https://github.com/settings/developers>, under *OAuth Apps*, register a new
+   one. Its *Authorization callback URL* is `http://localhost:4174/github`; name
+   and homepage are up to you. Switch off *Expire user access tokens*, since Gate
+   cannot renew one; an app registered from January 5, 2027 on cannot do so, and
+   needs [a token made by hand](#with-a-token-made-by-hand) instead. Generate a
+   *client secret*. A GitHub App does not work: GitHub shows it no notifications.
+2. Begin with the *Client ID* and the secret, which are asked for and not shown.
+   Gate keeps neither:
+
+   ```sh
+   akasha-gate set-up hub http://localhost:4174/github --kind github --text
+   ```
+
+3. Open the `link` of the answer and press *Authorize*. As with Slack, your browser
+   then goes to an address on your own computer that holds the `state` and `code`:
+
+   ```sh
+   akasha-gate set-up-done STATE --code CODE --text
+   ```
+
+Where an organization limits which apps may see it, one of its owners has to
+let yours in.
+
+### With a token made by hand
+
 1. On <https://github.com/settings/tokens>, generate a *personal access token
    (classic)* with the scope `repo`. The fine-grained kind does not work: GitHub
    shows it no notifications. Give it an end date. Where an organization uses
@@ -134,9 +161,19 @@ new connection stands.
    akasha-gate connect hub --kind github --text
    ```
 
-What Gate does there appears as done by you. It comments and works on issues, and
-it cannot merge, push, release or delete. What was there before is not handed
-over; what comes from then on is, by your GitHub notifications.
+### Either way
+
+What Gate does there appears as done by you. Your assistant gets the tools of
+GitHub's own MCP server, and with them **it can merge, push and delete files and
+whole repositories, wherever you can**. Only your hooks limit that, so connect no
+GitHub account that matters without one. What was there before is not handed over;
+what comes from then on is, by your GitHub notifications.
+
+It was not tried with the real GitHub yet. [Trying GitHub](docs/try-github.md)
+leads through the first time, in a repository made for it.
+
+To undo it, run `akasha-gate disconnect hub`, and revoke the app on
+<https://github.com/settings/applications> or delete the token.
 
 ## Decide what may happen
 
@@ -270,8 +307,10 @@ stand-in.
 One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
 
-GitHub was built from its documentation and tried only against a stand-in: not
-with a real account, a real token or its limits. It does not say what it changes
+GitHub was built from its documentation and the source of its MCP server, and tried
+only against a stand-in: not with a real account, a real token or its limits. That
+the server takes the token of an app of yours, and has the tools Gate knows, is
+among [what remains to be tried](docs/try-github.md). The documentation does not say what it changes
 in an item by itself after Gate wrote there. Where that is more than the time of
 the update, your assistant hears of something it did itself as if it were news.
 

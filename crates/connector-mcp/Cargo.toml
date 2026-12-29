@@ -1,0 +1,20 @@
+[package]
+name = "akasha-gate-connector-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+akasha-gate-connector.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+rmcp = { workspace = true, features = ["transport-streamable-http-client"] }
+serde_json.workspace = true
+sse-stream.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+tokio.workspace = true

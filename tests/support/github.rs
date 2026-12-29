@@ -1,18 +1,26 @@
-//! A stand-in for GitHub. It knows only what its documentation says, and none
-//! of it was compared with the real one.
+//! A stand-in for GitHub and its MCP server. It knows only what their
+//! documentation and the source of the server say, and none of it was compared
+//! with the real ones. Where the tools in `github-tools.json` are from stands
+//! there.
 
 use akasha_gate_connector_github::GitHub;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use jiff::{SignedDuration, Timestamp, Unit};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const TOKEN: &str = "ghp_test";
+/// The OAuth app the person registered.
+pub const CLIENT_ID: &str = "Ov23litest00000000";
+pub const CLIENT_SECRET: &str = "fictional0secret0of0the0app";
 /// The person's own account.
 pub const RIN: &str = "rin";
 pub const MIKA: &str = "mika";
@@ -25,6 +33,12 @@ pub enum Fault {
     Breaks,
     /// No more for an hour.
     Limited,
+    /// The token is not taken any more.
+    Unauthorized,
+    /// It points somewhere else.
+    Moved,
+    /// The tool says that GitHub refused it with this.
+    Refuses(u16),
 }
 
 pub struct Repo {
@@ -113,6 +127,20 @@ pub struct Room {
     /// The number of an issue it cannot show.
     pub broken: Option<u64>,
     pub scopes: Option<&'static str>,
+    /// Whether a token of the app ends after some hours.
+    pub tokens_end: bool,
+    /// The tools its MCP server lists.
+    pub tools: Vec<Value>,
+    /// What the MCP server answers instead of serving anybody.
+    pub closed: Option<u16>,
+    /// Every call of a tool that arrived, with its arguments.
+    pub called: Vec<(String, Value)>,
+    /// How often the tools were listed.
+    pub listed: usize,
+    /// The tokens it knows.
+    pub tokens: Vec<String>,
+    /// By the code: what the trade has to prove, and where the browser went.
+    codes: BTreeMap<String, (String, String)>,
     /// Every request, as `GET /path`.
     pub asked: Vec<String>,
     last: u64,
@@ -135,6 +163,13 @@ impl Room {
     fn clock(&self) -> Timestamp {
         (Timestamp::now() - self.behind)
             .round(Unit::Second)
+            .unwrap()
+    }
+
+    pub fn tool(&mut self, name: &str) -> &mut Value {
+        self.tools
+            .iter_mut()
+            .find(|one| one["name"] == name)
             .unwrap()
     }
 
@@ -195,6 +230,9 @@ impl Hub {
             let mut room = hub.room.lock().unwrap();
             room.last = 1000;
             room.scopes = Some("repo, read:org");
+            room.tokens = vec![TOKEN.into()];
+            let tools: Value = serde_json::from_str(include_str!("github-tools.json")).unwrap();
+            room.tools = tools["tools"].as_array().unwrap().clone();
             let repo = |id, name: &str, private, push, others: &[(&str, bool)]| Repo {
                 id,
                 full_name: name.into(),
@@ -224,6 +262,25 @@ impl Hub {
 
     pub fn connector(&self) -> Arc<GitHub> {
         Arc::new(GitHub::at(self.api.clone(), Duration::from_millis(30)))
+    }
+
+    /// The person allows what the link asks for. Returns the state and the code
+    /// their browser comes back with.
+    pub fn allow(&self, link: &str) -> (String, String) {
+        let url = reqwest::Url::parse(link).unwrap();
+        assert_eq!(url.path(), "/login/oauth/authorize");
+        let asked: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!(asked["client_id"], CLIENT_ID);
+        assert_eq!(asked["scope"], "repo");
+        assert_eq!(asked["code_challenge_method"], "S256");
+        let mut room = self.room.lock().unwrap();
+        let code = format!("code{}", room.next());
+        let proof = (
+            asked["code_challenge"].clone(),
+            asked["redirect_uri"].clone(),
+        );
+        room.codes.insert(code.clone(), proof);
+        (asked["state"].clone(), code)
     }
 
     /// Somebody opens an issue, and nobody is told yet.
@@ -351,8 +408,10 @@ impl Hub {
         shown
     }
 
-    fn comment_of(&self, comment: &Comment) -> Value {
+    fn comment_of(&self, room: &Room, comment: &Comment) -> Value {
+        let below = room.issues.iter().find(|one| one.id == comment.issue);
         json!({
+            "issue_url": below.map(|one| self.issue_of(one)["url"].clone()),
             "id": comment.id, "user": user(&comment.user), "body": comment.body,
             "created_at": comment.at, "updated_at": comment.at,
             "html_url": format!("https://github.example/comment/{}", comment.id),
@@ -496,7 +555,28 @@ impl Hub {
                         .collect(),
                 )
             }
-            ("POST", ["issues"]) => {
+            ("GET", ["issues" | "pulls", "comments", id]) => {
+                let found = room.comments.iter().find(|one| one.id.to_string() == *id);
+                found.map_or(missing, |one| (200, self.comment_of(&room, one)))
+            }
+            ("PATCH", ["issues", "comments", id]) => {
+                let text = sent["body"].as_str().unwrap();
+                match room
+                    .comments
+                    .iter_mut()
+                    .find(|one| one.id.to_string() == *id)
+                {
+                    Some(comment) => comment.body = text.into(),
+                    None => return missing,
+                }
+                let id = room
+                    .comments
+                    .iter()
+                    .find(|one| one.id.to_string() == *id)
+                    .unwrap();
+                (200, self.comment_of(&room, id))
+            }
+            ("POST", ["issues" | "pulls"]) => {
                 let (id, number) = (room.next(), room.next());
                 let push = room.repos[at].push;
                 let text = |field: &str| sent[field].as_str().unwrap_or_default().to_owned();
@@ -514,11 +594,14 @@ impl Hub {
                     created: now,
                     updated: now,
                     closed: None,
-                    pull: None,
+                    pull: (rest == ["pulls"]).then_some(false),
                     reviewers: Vec::new(),
                 };
                 room.issues.push(issue.clone());
-                (201, self.issue_of(&issue))
+                match issue.pull {
+                    Some(_) => (201, self.pull_of(&issue)),
+                    None => (201, self.issue_of(&issue)),
+                }
             }
             (_, ["issues" | "pulls", number, rest @ ..]) => {
                 let Ok(number) = number.parse() else {
@@ -555,19 +638,40 @@ impl Hub {
                             issue.state_reason = sent["state_reason"].as_str().map(Into::into);
                             issue.closed = (state == "closed").then(|| (now, RIN.into()));
                         }
-                        let same = (&before.title, &before.body, &before.state)
-                            == (&issue.title, &issue.body, &issue.state);
-                        if !same {
+                        for (field, place) in [
+                            ("labels", &mut issue.labels),
+                            ("assignees", &mut issue.assignees),
+                        ] {
+                            if sent[field].is_array() {
+                                *place = texts(field);
+                            }
+                        }
+                        let shown = |one: &Issue| {
+                            let mut one = self.issue_of(one);
+                            one["updated_at"] = Value::Null;
+                            one
+                        };
+                        if shown(&before) != shown(issue) {
                             issue.updated = now;
                         }
                         (200, self.issue_of(issue))
+                    }
+                    ("PUT", ["merge"]) if of_pull => {
+                        issue.state = "closed".into();
+                        issue.pull = Some(true);
+                        issue.updated = now;
+                        issue.closed = Some((now, RIN.into()));
+                        (
+                            200,
+                            json!({ "merged": true, "message": "merged", "sha": "f00" }),
+                        )
                     }
                     ("GET", ["comments"]) => {
                         let mut list = room.comments.clone();
                         list.retain(|one| {
                             one.issue == id && one.on_code == of_pull && later(one.at)
                         });
-                        found(list.iter().map(|one| self.comment_of(one)).collect())
+                        found(list.iter().map(|one| self.comment_of(&room, one)).collect())
                     }
                     ("GET", ["reviews"]) => {
                         let list = room.reviews.iter().filter(|one| one.issue == id);
@@ -594,34 +698,7 @@ impl Hub {
                             by_app: false,
                         };
                         room.comments.push(comment.clone());
-                        (201, self.comment_of(&comment))
-                    }
-                    ("POST", ["labels"]) => {
-                        for label in texts("labels") {
-                            if !issue.labels.contains(&label) {
-                                issue.labels.push(label);
-                            }
-                        }
-                        (200, json!([]))
-                    }
-                    ("DELETE", ["labels", name]) => {
-                        let before = issue.labels.len();
-                        issue.labels.retain(|label| label != name);
-                        match issue.labels.len() < before {
-                            true => (200, json!([])),
-                            false => missing,
-                        }
-                    }
-                    ("POST", ["assignees"]) => {
-                        issue.assignees.extend(texts("assignees"));
-                        issue.updated = now;
-                        (201, self.issue_of(issue))
-                    }
-                    ("DELETE", ["assignees"]) => {
-                        let gone = texts("assignees");
-                        issue.assignees.retain(|one| !gone.contains(one));
-                        issue.updated = now;
-                        (200, self.issue_of(issue))
+                        (201, self.comment_of(&room, &comment))
                     }
                     _ => missing,
                 }
@@ -650,6 +727,200 @@ impl Hub {
     }
 }
 
+fn plain(status: u16, body: &Value) -> Response {
+    let answer = Response::builder()
+        .status(status)
+        .header("content-type", "application/json");
+    answer.body(body.to_string().into()).unwrap()
+}
+
+/// The way through the network that a tool goes for the caller.
+type Way = (Method, String, Value);
+
+impl Hub {
+    /// Trades the code for a token. It says no with the status of a success.
+    fn trade(&self, body: &Bytes, accepts: Option<&str>) -> Response {
+        assert_eq!(accepts, Some("application/json"));
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        let url = reqwest::Url::parse(&format!("http://hub/?{body}")).unwrap();
+        let sent: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+        let mut room = self.room.lock().unwrap();
+        let fault = room.fault.take();
+        if fault == Some(Fault::Breaks) {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        if sent["client_id"] != CLIENT_ID || sent["client_secret"] != CLIENT_SECRET {
+            return plain(200, &json!({ "error": "incorrect_client_credentials" }));
+        }
+        let proof = URL_SAFE_NO_PAD.encode(Sha256::digest(&sent["code_verifier"]));
+        let asked = room.codes.remove(&sent["code"]);
+        if asked != Some((proof, sent["redirect_uri"].clone())) {
+            return plain(200, &json!({ "error": "bad_verification_code" }));
+        }
+        let token = format!("gho_test{}", room.next());
+        room.tokens.push(token.clone());
+        let mut given = json!({ "access_token": token, "scope": "repo", "token_type": "bearer" });
+        if room.tokens_end {
+            given["expires_in"] = 28800.into();
+            given["refresh_token"] = "ghr_test".into();
+            given["refresh_token_expires_in"] = 15_897_600.into();
+        }
+        plain(200, &given)
+    }
+
+    /// Takes back a token of the app.
+    fn revoke(&self, method: &Method, path: &str, key: &str, body: &Bytes) -> Response {
+        let app = STANDARD.encode(format!("{CLIENT_ID}:{CLIENT_SECRET}"));
+        assert_eq!(method, Method::DELETE);
+        assert_eq!(path, format!("/applications/{CLIENT_ID}/token"));
+        assert_eq!(key, format!("Basic {app}"));
+        let sent: Value = serde_json::from_slice(body).unwrap();
+        let mut room = self.room.lock().unwrap();
+        let before = room.tokens.len();
+        room.tokens.retain(|one| sent["access_token"] != **one);
+        match room.tokens.len() < before {
+            true => StatusCode::NO_CONTENT.into_response(),
+            false => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        }
+    }
+
+    /// The MCP server: it keeps no session, and answers each request in a
+    /// stream of its own.
+    fn speak_mcp(&self, method: &Method, headers: &HeaderMap, body: &Bytes) -> Response {
+        if method != Method::POST {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        let sent: Value = serde_json::from_slice(body).unwrap();
+        let give = |result: Value| {
+            let message = json!({ "jsonrpc": "2.0", "id": sent["id"], "result": result });
+            let answer = Response::builder().header("content-type", "text/event-stream");
+            let text = format!("event: message\ndata: {message}\n\n");
+            answer.body(text.into()).unwrap()
+        };
+        let mut room = self.room.lock().unwrap();
+        if let Some(status) = room.closed {
+            return StatusCode::from_u16(status).unwrap().into_response();
+        }
+        match room.down {
+            Some(Fault::Limited) => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+            Some(_) => return StatusCode::BAD_GATEWAY.into_response(),
+            None => {}
+        }
+        match sent["method"].as_str().unwrap() {
+            "server/discover" => give(json!({
+                "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                "capabilities": { "tools": {} }, "ttlMs": 0, "cacheScope": "private",
+            })),
+            "tools/list" => {
+                let from: usize = match sent["params"]["cursor"].as_str() {
+                    Some(cursor) => cursor.parse().unwrap(),
+                    None => 0,
+                };
+                room.listed += usize::from(from == 0);
+                let to = (from + 30).min(room.tools.len());
+                let mut page = json!({ "resultType": "complete", "ttlMs": 0,
+                                       "cacheScope": "private", "tools": room.tools[from..to] });
+                if to < room.tools.len() {
+                    page["nextCursor"] = to.to_string().into();
+                }
+                give(page)
+            }
+            "tools/call" => {
+                let params = &sent["params"];
+                let (name, given) = (params["name"].as_str().unwrap(), &params["arguments"]);
+                room.called.push((name.into(), given.clone()));
+                room.pass(&format!("call {name}"));
+                let Some(tool) = room.tools.iter().find(|one| one["name"] == name) else {
+                    let error = json!({ "code": -32602, "message": "unknown tool" });
+                    return plain(
+                        200,
+                        &json!({ "jsonrpc": "2.0", "id": sent["id"], "error": error }),
+                    );
+                };
+                // What stands in a header as well has to be the same there.
+                let fields = tool["inputSchema"]["properties"].as_object();
+                for (field, schema) in fields.into_iter().flatten() {
+                    let header = schema["x-mcp-header"].as_str();
+                    let header = header.map(|one| headers.get(format!("mcp-param-{one}")));
+                    let sent = header.map(|one| one.and_then(|one| one.to_str().ok()));
+                    if sent.is_some_and(|sent| sent != given[field].as_str()) {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    }
+                }
+                let fault = room.fault.take();
+                drop(room);
+                match fault {
+                    Some(Fault::Breaks) => return StatusCode::BAD_GATEWAY.into_response(),
+                    Some(Fault::Limited) => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+                    Some(Fault::Unauthorized) => return StatusCode::UNAUTHORIZED.into_response(),
+                    Some(Fault::Moved) => {
+                        let to = [("location", format!("{}/elsewhere", self.api))];
+                        return (StatusCode::TEMPORARY_REDIRECT, to).into_response();
+                    }
+                    _ => {}
+                }
+                let (status, text) = self.use_tool(name, given, fault);
+                if fault == Some(Fault::LosesTheAnswer) {
+                    return give(Value::Null).map(|_| "id: 1\ndata:\n\n".into());
+                }
+                give(json!({
+                    "resultType": "complete", "isError": status >= 300,
+                    "content": [{ "type": "text", "text": text }],
+                }))
+            }
+            other => panic!("nobody asks for {other}"),
+        }
+    }
+
+    /// Does what the tool does by the requests GitHub's server makes for it.
+    fn use_tool(&self, name: &str, given: &Value, fault: Option<Fault>) -> (u16, String) {
+        let text = |field: &str| given[field].as_str().unwrap_or_default().to_owned();
+        let at = format!("repos/{}/{}", text("owner"), text("repo"));
+        let number = |field: &str| given[field].as_f64().unwrap_or_default().to_string();
+        let issue = format!("{at}/issues/{}", number("issue_number"));
+        let pull = format!("{at}/pulls/{}", number("pullNumber"));
+        let get = |path: String| (Method::GET, path, Value::Null);
+        let (method, path, body): Way = match name {
+            "issue_read" if given["method"] == "get_comments" => get(format!("{issue}/comments")),
+            "issue_read" => get(issue),
+            "pull_request_read" => get(pull),
+            "issue_write" if given["method"] == "create" => {
+                (Method::POST, format!("{at}/issues"), given.clone())
+            }
+            "issue_write" => (Method::PATCH, issue, given.clone()),
+            "add_issue_comment" => (Method::POST, format!("{issue}/comments"), given.clone()),
+            "update_issue_comment" => (
+                Method::PATCH,
+                format!("{at}/issues/comments/{}", number("comment_id")),
+                given.clone(),
+            ),
+            "create_pull_request" => (Method::POST, format!("{at}/pulls"), given.clone()),
+            "merge_pull_request" => (Method::PUT, format!("{pull}/merge"), given.clone()),
+            "search_issues" => get("search/issues".into()),
+            _ => return (200, "It is done.".into()),
+        };
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut query = BTreeMap::new();
+        if name == "search_issues" {
+            query.insert("q".into(), format!("{} is:issue", text("query")));
+        }
+        let (status, found) = match fault {
+            Some(Fault::Refuses(status)) => (status, Value::Null),
+            _ => self.handle(&method, &parts, &query, &body),
+        };
+        if status >= 300 {
+            let why = StatusCode::from_u16(status).unwrap();
+            let at = format!("{}/{path}", self.api);
+            return (status, format!("failed to do it: {method} {at}: {why} []"));
+        }
+        let shown = match method == Method::GET || name == "merge_pull_request" {
+            true => found,
+            false => json!({ "id": found["id"].to_string(), "url": found["html_url"] }),
+        };
+        (status, shown.to_string())
+    }
+}
+
 async fn answer(
     State(hub): State<Hub>,
     method: Method,
@@ -658,16 +929,28 @@ async fn answer(
     body: Bytes,
 ) -> Response {
     let has = |name: &str| headers.contains_key(name);
-    if headers
-        .get("authorization")
-        .and_then(|one| one.to_str().ok())
-        != Some("Bearer ghp_test")
-    {
+    let given = |name: &str| headers.get(name).and_then(|one| one.to_str().ok());
+    if uri.path() == "/login/oauth/access_token" {
+        return hub.trade(&body, given("accept"));
+    }
+    let key = given("authorization").unwrap_or_default();
+    if uri.path().starts_with("/applications/") {
+        return hub.revoke(&method, uri.path(), key, &body);
+    }
+    let token = key.strip_prefix("Bearer ").unwrap_or_default();
+    let is_known = {
+        let room = hub.room.lock().unwrap();
+        room.tokens.iter().any(|one| one == token)
+    };
+    if !is_known {
         return (
             StatusCode::UNAUTHORIZED,
             "{\"message\":\"Bad credentials\"}",
         )
             .into_response();
+    }
+    if uri.path() == "/mcp/" {
+        return hub.speak_mcp(&method, &headers, &body);
     }
     if !has("user-agent") || !has("x-github-api-version") {
         return (StatusCode::FORBIDDEN, "{}").into_response();
@@ -696,7 +979,7 @@ async fn answer(
             ];
             return (StatusCode::FORBIDDEN, headers, "{}").into_response();
         }
-        Some(Fault::LosesTheAnswer) | None => {}
+        _ => {}
     }
     let sent = serde_json::from_slice(&body).unwrap_or_default();
     let (status, mut found) = hub.handle(&method, &path, &query, &sent);

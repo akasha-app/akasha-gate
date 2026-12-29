@@ -1,37 +1,50 @@
 //! GitHub, with a token of the person's own: what Gate does there is done in
 //! their name.
 //!
-//! Not tried against GitHub. Its documentation leaves open whether what the
-//! person does themselves comes up in their notifications, whether a label
-//! moves the time an issue was last updated, and whether one can be closed
-//! without its `updated_at` being its `closed_at`. Nothing here relies on
-//! either answer.
+//! It is done and read with the tools of GitHub's own MCP server. What is new,
+//! and what a call is about, is asked over REST.
+//!
+//! Not tried against GitHub. Nothing here relies on what its documentation
+//! leaves open: whether what the person does themselves comes up in their
+//! notifications, whether a label moves the time an issue was last updated, and
+//! whether one can be closed without its `updated_at` being its `closed_at`.
+//! It does rely on this, which was read in the documentation and the source of
+//! the server and seen nowhere: that the hosted server takes a token of an
+//! OAuth app, that such a token reads notifications, that the default set holds
+//! the tools of [`tools`] as they look there, that what a tool made is named by
+//! the id REST gives it, and that a refusal of GitHub's stands in the text of
+//! an error with its status. `docs/try-github.md` tries each of them.
 
-mod doing;
+mod calling;
 mod news;
-mod reading;
+mod setup;
+mod tools;
 
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::input::schema;
 use akasha_gate_connector::polling::{self, Opened};
 use akasha_gate_connector::rest::{Answer, Rest, Trouble};
 use akasha_gate_connector::service::{
-    ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, Memory, Plan, Reach, Reference, Sent,
-    Service, Side, SignedIn, Target, Task, Tool,
+    ActsAs, Assignee, Caller, Connector, Ear, Guide, Item, Keys, Memory, Plan, Reach, Reference,
+    Sent, Service, Side, SignedIn, Target, Task, Tool,
 };
 use akasha_gate_connector::twins::Twins;
+use akasha_gate_connector_mcp::{Line, Server};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How many a page holds at most.
 const PAGE: &str = "100";
+/// How many looks at the news there are to one at the tools.
+const LOOKS: u32 = 60;
 
 pub struct GitHub {
     api: String,
+    /// Where the person signs in.
+    web: String,
+    mcp: String,
     pace: Duration,
 }
 
@@ -39,6 +52,8 @@ impl Default for GitHub {
     fn default() -> Self {
         Self {
             api: "https://api.github.com".into(),
+            web: "https://github.com".into(),
+            mcp: "https://api.githubcopilot.com/mcp/".into(),
             pace: Duration::from_secs(60),
         }
     }
@@ -49,19 +64,31 @@ impl GitHub {
     /// change the address would be given the token.
     #[doc(hidden)]
     pub fn at(api: String, pace: Duration) -> Self {
-        Self { api, pace }
+        Self {
+            web: api.clone(),
+            mcp: format!("{api}/mcp/"),
+            api,
+            pace,
+        }
     }
 
     fn rest(&self, keys: &Keys) -> Result<Rest> {
-        Rest::new(
-            &self.api,
-            &[
-                ("authorization", &format!("Bearer {}", keys.get("token"))),
-                ("accept", "application/vnd.github+json"),
-                ("x-github-api-version", "2026-03-10"),
-            ],
-        )
+        let key = format!("Bearer {}", keys.get("token"));
+        Rest::new(&self.api, &headers(&key))
     }
+
+    fn server(&self, keys: &Keys) -> Result<Server> {
+        let key = format!("Bearer {}", keys.get("token"));
+        Server::new(&self.mcp, &[("authorization", &key)])
+    }
+}
+
+fn headers(authorization: &str) -> [(&'static str, &str); 3] {
+    [
+        ("authorization", authorization),
+        ("accept", "application/vnd.github+json"),
+        ("x-github-api-version", "2026-03-10"),
+    ]
 }
 
 /// What Gate knows about the account from signing in.
@@ -69,6 +96,9 @@ impl GitHub {
 struct Profile {
     user: u64,
     login: String,
+    /// The tools there were then.
+    #[serde(default)]
+    tools: Vec<Tool>,
 }
 
 impl Connector for GitHub {
@@ -81,7 +111,7 @@ impl Connector for GitHub {
     }
 
     fn reading(&self) -> &'static str {
-        "issue.get"
+        "issue_read"
     }
 
     fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>> {
@@ -92,9 +122,11 @@ impl Connector for GitHub {
                 ));
             }
             // GitHub shows notifications to no other kind of token.
-            if !keys.get("token").starts_with("ghp_") {
+            let token = keys.get("token");
+            if !["ghp_", "gho_"].iter().any(|kind| token.starts_with(kind)) {
                 return Err(GateError::malformed(
-                    "the token must be a personal access token (classic), which begins with ghp_",
+                    "the token must be a personal access token (classic), which begins with \
+                     ghp_, or one of an OAuth app, which begins with gho_",
                 ));
             }
             let rest = self.rest(keys)?;
@@ -108,6 +140,12 @@ impl Connector for GitHub {
             else {
                 return Err(GateError::refused("incomplete_answer"));
             };
+            let server = self.server(keys)?;
+            let listed = async { server.open().await?.tools().await };
+            let tools = listed.await.map_err(|trouble: Trouble| match trouble {
+                Trouble::Refused(why) => GateError::refused(&format!("mcp_{why}")),
+                trouble => trouble.into(),
+            })?;
             Ok(SignedIn {
                 identity: id.to_string(),
                 shows: json!({ "person": { "id": id.to_string(), "name": login } }),
@@ -115,6 +153,7 @@ impl Connector for GitHub {
                 profile: json!(Profile {
                     user: id,
                     login: login.into(),
+                    tools,
                 }),
             })
         })
@@ -127,21 +166,31 @@ impl Connector for GitHub {
         keys: Keys,
         memory: Arc<dyn Memory>,
     ) -> Result<Arc<dyn Service>> {
+        let mut profile: Profile = serde_json::from_value(profile.clone())
+            .map_err(|_| GateError::Storage("unreadable profile".into()))?;
         Ok(Arc::new(Hub {
             account: account.into(),
-            profile: serde_json::from_value(profile.clone())
-                .map_err(|_| GateError::Storage("unreadable profile".into()))?,
+            tools: Mutex::new(std::mem::take(&mut profile.tools)),
+            profile,
             rest: self.rest(&keys)?,
+            server: self.server(&keys)?,
             pace: self.pace,
             opened: Opened::with(memory),
             twins: Twins::default(),
         }))
+    }
+
+    fn guide(&self) -> Option<&dyn Guide> {
+        Some(self)
     }
 }
 
 struct Hub {
     account: String,
     profile: Profile,
+    /// Those the server listed last.
+    tools: Mutex<Vec<Tool>>,
+    server: Server,
     rest: Rest,
     pace: Duration,
     /// The notices opened already.
@@ -232,6 +281,32 @@ fn is_pull(issue: &Value) -> bool {
 }
 
 impl Hub {
+    fn known_tools(&self) -> Vec<Tool> {
+        let tools = self.tools.lock().unwrap_or_else(PoisonError::into_inner);
+        tools.clone()
+    }
+
+    /// Opens a line to the server, and takes the tools it has now for those
+    /// there are. A call has to be made on it: the protocol wants to know them.
+    /// They come with it, since another line can change what is kept meanwhile.
+    async fn open_line(&self) -> Result<(Line, Vec<Tool>), Trouble> {
+        let line = self.server.open().await?;
+        let tools = line.tools().await?;
+        *self.tools.lock().unwrap_or_else(PoisonError::into_inner) = tools.clone();
+        Ok((line, tools))
+    }
+
+    /// Asks from time to time which tools there are.
+    async fn follow_tools(&self) {
+        loop {
+            let wait = match self.open_line().await {
+                Ok(_) => self.pace * LOOKS,
+                Err(_) => self.pace,
+            };
+            tokio::time::sleep(wait).await;
+        }
+    }
+
     async fn repo(&self, name: &str) -> Result<Repo> {
         let [owner, name] = parts(name)?;
         let found = self.rest.get(&["repos", owner, name], &[]).await;
@@ -388,69 +463,17 @@ fn closing_of(issue: &Value) -> String {
     format!("{}:closed@{}", id_of(issue), string(&issue["closed_at"]))
 }
 
-const ACTIONS: &[(&str, bool)] = &[
-    ("issue.create", false),
-    ("issue.update", false),
-    ("issue.close", false),
-    ("issue.reopen", false),
-    ("comment.post", false),
-    ("labels.add", false),
-    ("labels.remove", false),
-    ("assignees.add", false),
-    ("assignees.remove", false),
-    ("notifications.list", true),
-    ("repositories.list", true),
-    ("issues.list", true),
-    ("issues.search", true),
-    ("issue.get", true),
-    ("pull.get", true),
-    ("comments.list", true),
-];
-
-/// What the input of an action can hold.
-fn fields(action: &str) -> &'static [&'static str] {
-    match action {
-        "issue.create" => &["in", "title", "text", "labels", "assignees"],
-        "issue.update" => &["in", "number", "title", "text"],
-        "issue.close" => &["in", "number", "reason"],
-        "comment.post" => &["in", "number", "text"],
-        "labels.add" => &["in", "number", "labels"],
-        "labels.remove" => &["in", "number", "label"],
-        "assignees.add" | "assignees.remove" => &["in", "number", "assignees"],
-        "notifications.list" => &["unread"],
-        "repositories.list" => &["page"],
-        "issues.list" => &["in", "state", "assignee", "labels", "page"],
-        "issues.search" => &["in", "query", "kind", "page"],
-        "comments.list" => &["in", "number", "since"],
-        _ => &["in", "number"],
-    }
-}
-
-fn schema_of(action: &str) -> Value {
-    let fields = fields(action);
-    let mut needed: Vec<&str> = ["in", "number"]
-        .into_iter()
-        .filter(|field| fields.contains(field))
-        .collect();
-    match action {
-        "issues.list" => needed.clear(),
-        "issues.search" => needed = vec!["query"],
-        "issue.create" => needed.push("title"),
-        "comment.post" => needed.push("text"),
-        "labels.add" => needed.push("labels"),
-        "labels.remove" => needed.push("label"),
-        "assignees.add" | "assignees.remove" => needed.push("assignees"),
-        _ => {}
-    }
-    schema(fields, &needed)
-}
-
 impl Service for Hub {
     fn tools(&self) -> Vec<Tool> {
-        ACTIONS
-            .iter()
-            .map(|(name, reads)| Tool::new(*name, *reads, schema_of(name)))
-            .collect()
+        let mut tools = self.known_tools();
+        for tool in &mut tools {
+            tool.reads_only = tools::reads_only(tool);
+        }
+        tools
+    }
+
+    fn tells_tools(&self) -> bool {
+        true
     }
 
     fn acts_as(&self) -> ActsAs {
@@ -467,13 +490,7 @@ impl Service for Hub {
         input: &'a Value,
         _caller: &'a Caller,
     ) -> Task<'a, Result<Plan>> {
-        Box::pin(async move {
-            match ACTIONS.iter().find(|(name, _)| *name == action) {
-                Some((_, true)) => self.plan_reading(action, input).await,
-                Some((_, false)) => self.plan_doing(action, input).await,
-                None => Err(GateError::UnknownAction),
-            }
-        })
+        Box::pin(self.plan_call(action, input))
     }
 
     fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
@@ -501,31 +518,11 @@ impl Service for Hub {
     }
 
     fn listen(self: Arc<Self>, ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
-        Some(Box::pin(polling::listen(self, ear)))
-    }
-}
-
-/// The targets of repositories that were looked up for one answer.
-#[derive(Default)]
-struct Known(BTreeMap<String, Option<Target>>);
-
-impl Known {
-    /// The target of the repository an item names by its address.
-    async fn readable(&mut self, hub: &Hub, address: &Value) -> Result<Option<Target>> {
-        let path = address.as_str().and_then(|one| hub.rest.path_of(one));
-        let Some([_, owner, name]) = path.as_deref() else {
-            return Ok(None);
-        };
-        let name = format!("{owner}/{name}");
-        if let Some(known) = self.0.get(&name) {
-            return Ok(known.clone());
-        }
-        let target = match hub.repo(&name).await {
-            Ok(repo) => Some(repo.target),
-            Err(GateError::ServiceUnreachable) => return Err(GateError::ServiceUnreachable),
-            Err(_) => None,
-        };
-        self.0.insert(name, target.clone());
-        Ok(target)
+        Some(Box::pin(async move {
+            tokio::select! {
+                () = polling::listen(self.clone(), ear) => {}
+                () = self.follow_tools() => {}
+            }
+        }))
     }
 }

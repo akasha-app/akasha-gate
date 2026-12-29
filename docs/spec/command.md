@@ -55,24 +55,26 @@ command takes the place of this one.
 
 `connect`, `set-up` and `rekey` ask for the keys on the terminal. With `-` they
 come in the object `keys`: for Slack `bot` and `app`, for GitHub `token`, and
-for `set-up` only `setup`. `kind` is `slack`, which it is without one, or
+for `set-up` `setup` for Slack, `client_id` and `client_secret` for GitHub. `kind` is `slack`, which it is without one, or
 `github`. `person` is needed for Slack, and refused where the key says who the
 person is.
 
-`set-up` connects an account without keys made by hand. For Slack, the `kind`
-without one, `setup` is an app configuration token. Gate makes an app of the
-person's own with it and answers with the `link` where they allow the app. Slack
-then sends their browser to `back`, an `https` address or an `http` one on
+`set-up` connects an account by the leave the person gives in their browser. For
+Slack, the `kind` without one, `setup` is an app configuration token, with which
+Gate makes an app of the person's own. For GitHub they have registered an
+[OAuth app](github.md#signing-in) themselves. The answer has the `link` where they
+allow the app. The service then sends their browser to `back`, an `https` address or an `http` one on
 `localhost`, with a `state` and either a `code` or an `error`. `set-up-done`
 hands these over, the `error` as `refused`. With a `code` it connects the
-account as the member who allowed it.
+account as the person who allowed it.
 
 A setup can be finished once, within 15 minutes and until Gate stops. A new one
-for the same account replaces it. Gate removes the app of a setup that did not
-end in an account, as far as Slack lets it, and never one that a connected
-account uses. The configuration token, the app's secret and the code are never
-written down. The ledger says when a setup began and, unless it ended in an
-account, whether its app was removed.
+for the same account replaces it. Of a setup that did not end in an account Gate
+removes what was made for it, the app at Slack and the token at GitHub, as far as
+the service lets it, and never what a connected account uses. The configuration
+token, the app's id and secret, and the code are never written down. The ledger
+says when a setup began and, unless it ended in an account, whether something was
+removed.
 
 With `replace` true, `set-up` also takes the name of an account that is
 connected, to connect it again, as another member or in another workspace too.
@@ -83,8 +85,8 @@ old connection that was not sent yet ends as `failed`. What arrived over it
 stays until it is confirmed. An account of another name is never replaced.
 
 `disconnect` removes an account with its keys and ends its calls the same way.
-Neither `disconnect` nor a replacement removes the app of the account at the
-service; the person does that there.
+Neither `disconnect` nor a replacement removes the app or the token of the account
+at the service; the person does that there.
 
 ## Answers
 

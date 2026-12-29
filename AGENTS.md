@@ -35,8 +35,10 @@ the person sets.
   centre with a made-up service.
 - **A crate depends on another only as listed here.** `core` on `connector`
   and `vault`; `vault` on `connector`; `connector-slack` and
-  `connector-github` on `connector`; `web` on `core` and `connector`; the package `akasha-gate` on all of them.
-  `core`, `vault`, `connector` and `web` know no service, and `core` reads neither
+  `connector-mcp` on `connector`; `connector-github` on `connector` and
+  `connector-mcp`; `web` on `core` and `connector`; the package `akasha-gate` on
+  all of them. `core`, `vault`, `connector`, `connector-mcp` and `web` know no
+  service, and `core` reads neither
   the environment nor a default directory. A program that runs Gate within
   itself depends on the package `akasha-gate` alone. What only tests exchange,
   such as the clock, stays in `core` and out of that package. What such a program
@@ -50,8 +52,9 @@ the person sets.
 - **What was not tried against a service says so.** For Slack it stays in
   `crates/connector-slack/src/mark.rs` and `may_be_a_program` in
   `crates/connector-slack/src/words.rs`. GitHub was built from its
-  documentation alone; the head of `crates/connector-github/src/lib.rs` names
-  what that leaves open.
+  documentation and the source of its MCP server alone; the head of
+  `crates/connector-github/src/lib.rs` names what that leaves open, and
+  `docs/try-github.md` is how a person tries it.
 
 ## Never in a test
 
@@ -80,9 +83,11 @@ or the keychain is tried there by hand.
 | `crates/vault/` | the vault, where its master key comes from, and Gate's folder on the disk |
 | `crates/connector/` | what the centre expects of a service, and what connectors share: errors, calling a service over HTTP, and asking it again and again what is new |
 | `crates/connector-slack/` | everything about Slack, with the app's definition |
-| `crates/connector-github/` | everything about GitHub |
+| `crates/connector-mcp/` | calling the tools of a service through its own MCP server |
+| `crates/connector-github/` | everything about GitHub, with what its tools mean |
 | `crates/web/` | Gate's paths in the site of the program that runs it: `/mcp`, letting AIs in, and the form for keys |
 | `src/` | the package `akasha-gate`: the library for a program that runs Gate within itself, the command, and finding Gate's folder |
+| `examples/` | the program a person tries GitHub with |
 | `tests/` | behaviour tests, with the stand-ins in `tests/support/` |
 | `scripts/` | the version stamp the release runs and `just ci` checks |
 | `.github/` | CI workflows |
@@ -116,11 +121,12 @@ Scoped Commits:
 | `adr` | `docs/adr/` |
 | `spec` | `docs/spec/` |
 | `docs` | README, concept and writing conventions |
-| `gate` | `src/`: the library and the command |
+| `gate` | `src/`: the library and the command; `examples/` |
 | `core` | `crates/core/` |
 | `vault` | `crates/vault/` |
 | `connector` | `crates/connector/` |
 | `slack` | `crates/connector-slack/` |
+| `mcp` | `crates/connector-mcp/` |
 | `github` | `crates/connector-github/` |
 | `web` | `crates/web/` |
 | `build` | every `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |

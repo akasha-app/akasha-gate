@@ -158,8 +158,6 @@ struct Done {
     at: Timestamp,
     /// When the item was last changed after it, if the service said so.
     left: Option<Timestamp>,
-    /// The state of all that Gate was not about to change.
-    rest: Option<String>,
     /// How Gate had left the item before.
     before: Option<Left>,
 }
@@ -257,7 +255,6 @@ impl Opened {
     /// Notes that Gate is about to do something at an item, which was last
     /// changed at `updated`. If no look came upon that change yet, the next one
     /// has to tell of it beside what Gate does.
-    /// `rest` is the state of all that Gate does not change.
     ///
     /// What is known of the item is kept before anything is sent: how Gate had
     /// left it does not hold any more, and what others did still does.
@@ -266,7 +263,6 @@ impl Opened {
         item: &str,
         updated: Option<Timestamp>,
         now: Timestamp,
-        rest: &str,
     ) -> Result<(), Trouble> {
         let kept = self.memory.recall(item).map_err(|_| Trouble::NeverLeft)?;
         let before = kept.and_then(|kept| serde_json::from_str(&kept).ok());
@@ -303,7 +299,6 @@ impl Opened {
             item: item.into(),
             at: now,
             left: None,
-            rest: Some(rest.into()),
             before,
         });
         let known = items.left(item, updated.unwrap_or(now), None);
@@ -318,7 +313,6 @@ impl Opened {
             item: item.into(),
             at,
             left: None,
-            rest: None,
             before: None,
         }));
     }
@@ -354,15 +348,6 @@ impl Opened {
         if let Some(last) = done.find(|one| one.item == item) {
             last.left = updated;
         }
-    }
-
-    /// Whether all is as it was but for what Gate was about to do, though no
-    /// answer said that it did. After a restart nothing tells.
-    pub fn is_all_gate_did(&self, item: &str, rest: &str) -> bool {
-        let items = self.items();
-        let mut done = items.done.iter().rev();
-        let last = done.find(|one| one.item == item && one.rest.is_some());
-        last.is_some_and(|one| one.left.is_none() && one.rest.as_deref() == Some(rest))
     }
 
     /// Notes that somebody else changed an item, at `updated` at the latest, so
@@ -630,7 +615,7 @@ mod tests {
     }
 
     fn acts(opened: &Opened, updated: Option<Timestamp>, now: Timestamp) {
-        assert!(opened.is_about_to_act(ITEM, updated, now, "rest").is_ok());
+        assert!(opened.is_about_to_act(ITEM, updated, now).is_ok());
     }
 
     const ITEM: &str = "note:1";
@@ -719,7 +704,7 @@ mod tests {
         }
 
         let opened = Opened::with(Arc::new(Stubborn::default()));
-        let acting = opened.is_about_to_act(ITEM, None, second(5), "rest");
+        let acting = opened.is_about_to_act(ITEM, None, second(5));
         assert!(matches!(acting, Err(Trouble::NeverLeft)));
         // Gate did nothing that somebody's change could be taken for.
         acts(&opened, Some(second(6)), second(40));

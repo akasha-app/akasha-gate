@@ -132,8 +132,8 @@ takes the program's word that the person agreed. So the program
 
 Gate tells which ways there are to connect each service: by signing in there or by
 keys the person has, which fields that takes, and whether the person has to say
-who they are. For a service where the person first makes an app, Gate has its
-definition.
+who they are. Where a service makes the person's app from a definition, Gate has
+that.
 
 The program asks Gate for a form, once the person agreed, and draws it on a page
 of its own. It gets the names of the fields and the path to post them to. **The
