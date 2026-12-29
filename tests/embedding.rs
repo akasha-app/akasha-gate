@@ -1,8 +1,12 @@
 //! What another program can do with Gate, by nothing but what it is given.
 
 use akasha_gate::{
-    Filter, Gate, GateError, KeySource, MasterKey, Request, Settings, connectors, erase,
+    Confirmed, Filter, Gate, GateError, KeySource, MasterKey, NewAccount, Request, Settings,
+    Subject, Web, connectors, erase,
 };
+use axum::Router;
+use axum::routing::get;
+use reqwest::StatusCode;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,6 +17,9 @@ fn settings(dir: &Path, key: &str) -> Settings {
         connectors: connectors(),
         hooks: Vec::new(),
         receivers: vec!["program".into()],
+        web: Web {
+            origin: "http://localhost:4173".into(),
+        },
     }
 }
 
@@ -104,5 +111,73 @@ fn erasing_where_gate_never_was_finds_nothing_and_leaves_nothing() {
     assert!(erase::find(dir.path(), "a word").unwrap().is_empty());
     let removed = erase::remove(dir.path(), &["call:1".into()]).unwrap();
     assert_eq!(removed.unknown, ["call:1"]);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_has_the_paths_of_gate_within_its_own_site() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://localhost:{port}");
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings(dir.path(), &MasterKey::generate());
+    settings.web.origin = origin.clone();
+    let gate = Gate::start(settings).await.unwrap();
+    let site = Router::new()
+        .route("/", get(async || "the program's own page"))
+        .merge(gate.router());
+    tokio::spawn(async move { axum::serve(listener, site).await });
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let own = http.get(&origin).send().await.unwrap();
+    assert_eq!(own.text().await.unwrap(), "the program's own page");
+
+    let (_, token) = gate.open_run(Subject::Task("12".into())).unwrap();
+    let line = |token: &str| {
+        http.post(format!("{origin}/mcp"))
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-11-25")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .send()
+    };
+    let tools = line(token.expose()).await.unwrap().text().await.unwrap();
+    assert!(tools.contains("gate__withdraw"), "{tools}");
+    let nobody = line("guessed").await.unwrap();
+    assert_eq!(nobody.status(), StatusCode::UNAUTHORIZED);
+
+    let new = NewAccount {
+        name: "studio".into(),
+        service: "slack".into(),
+        person: None,
+        replace: false,
+    };
+    let form = gate
+        .begin_sign_in(new, "/accounts", Confirmed::by_the_person())
+        .unwrap();
+    assert_eq!(form.fields, ["setup"]);
+    let posted = http
+        .post(format!("{origin}{}", form.post_to))
+        .header("origin", &origin)
+        .form(&[("setup", "not a token for this")])
+        .send()
+        .await
+        .unwrap();
+    let to = posted.headers()["location"].to_str().unwrap();
+    assert_eq!(to, format!("{origin}/accounts?failed=malformed_request"));
+    gate.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_others_can_listen_in_on_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings(dir.path(), &MasterKey::generate());
+    settings.web.origin = "http://akasha.example".into();
+    let refused = Gate::start(settings).await.err().unwrap();
+    assert_eq!(refused.code(), "invalid_configuration");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }

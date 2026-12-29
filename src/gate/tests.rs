@@ -57,13 +57,16 @@ fn settings(dir: &std::path::Path, key: &str, connectors: Vec<Connector>) -> Set
         connectors,
         hooks: Vec::new(),
         receivers: vec!["program".into()],
+        web: Web {
+            origin: "http://localhost:4173".into(),
+        },
     }
 }
 
 async fn connect(gate: &Gate, account: &str, kind: &str, keys: Value) {
     let asked = json!({ "op": "connect", "account": account, "kind": kind, "person": "rin",
                         "keys": keys });
-    gate.0.command(&asked).await.unwrap();
+    gate.centre.command(&asked).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

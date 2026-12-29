@@ -36,10 +36,10 @@ impl std::fmt::Debug for RunToken {
 
 /// Who asks something of Gate. Only Gate makes one, so that nobody can speak
 /// for somebody else.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Asker(pub(crate) Who);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Who {
     Akasha,
     Run(RunId),

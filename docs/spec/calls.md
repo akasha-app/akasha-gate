@@ -32,7 +32,9 @@ the work of runs can act and read within an hour is limited.
 
 Whoever calls waits for as long as they want to, or until a hook says that its
 answer will take long. The call goes on without them, and its end arrives as an
-[outcome](events.md#outcomes). A call that goes before a hook waits at most
+[outcome](events.md#outcomes). Only an assistant that
+gives up [on the program's site](site.md#calling) takes back what it asked for.
+A call that goes before a hook waits at most
 seven days, or less where whoever called said until when it is wanted.
 Withdrawing is possible as long as it waits for a hook, and not once it is
 being carried out or read.

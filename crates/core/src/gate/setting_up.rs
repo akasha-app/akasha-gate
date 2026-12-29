@@ -4,10 +4,11 @@
 //! What a setup needs is held in memory alone, and goes with it.
 
 use super::Gate;
-use super::accounts::check_name;
-use crate::command::Asked;
+use super::accounts::{check_name, exactly};
+use crate::connecting::NewAccount;
+use crate::store::Account;
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::{Connector, Keys, Setup};
+use akasha_gate_connector::service::{Connector, Guide, Keys, Setup};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Longer than the person needs, and too short to be found later.
-const LASTS: SignedDuration = SignedDuration::from_mins(15);
+pub(super) const LASTS: SignedDuration = SignedDuration::from_mins(15);
 
 /// How long Gate tries to take back what a setup made.
 const UNDOING: Duration = Duration::from_secs(10);
@@ -35,8 +36,14 @@ pub(super) struct Open {
     replace: bool,
 }
 
-fn digest(state: &str) -> [u8; 32] {
+pub(super) fn digest(state: &str) -> [u8; 32] {
     Sha256::digest(state.as_bytes()).into()
+}
+
+pub(crate) struct Allowing {
+    /// Where the person allows it.
+    pub link: String,
+    pub until: Timestamp,
 }
 
 /// Where the service sends the browser with the code. Anybody on the way could
@@ -59,23 +66,30 @@ fn check_back(back: &str) -> Result<String> {
 }
 
 impl Gate {
-    pub(crate) async fn set_up(&self, asked: &Asked) -> Result<Value> {
-        let name = asked.need("account")?;
+    /// The kind of service that is set up where none is named.
+    pub(crate) fn guided(&self) -> Result<&str> {
+        let mut connectors = self.0.connectors.iter();
+        let guided = connectors.find(|connector| connector.guide().is_some());
+        guided.map(|one| one.kind()).ok_or_else(no_guide)
+    }
+
+    pub(super) fn guide<'a>(&self, connector: &'a dyn Connector) -> Result<&'a dyn Guide> {
+        connector.guide().ok_or_else(no_guide)
+    }
+
+    pub(crate) async fn set_up(
+        &self,
+        new: &NewAccount,
+        given: &BTreeMap<String, String>,
+        back: &str,
+    ) -> Result<Allowing> {
+        let (name, replace) = (new.name.as_str(), new.replace);
         check_name(name)?;
-        let connector = Arc::clone(match asked.text("kind") {
-            Some(kind) => self.connector(kind)?,
-            None => self
-                .0
-                .connectors
-                .iter()
-                .find(|connector| connector.guide().is_some())
-                .ok_or_else(no_guide)?,
-        });
-        let guide = connector.guide().ok_or_else(no_guide)?;
-        let keys = self.keys_for(guide.keys(), asked)?;
+        let connector = Arc::clone(self.connector(&new.service)?);
+        let guide = self.guide(connector.as_ref())?;
+        let keys = exactly(guide.keys(), given)?;
         guide.check(&keys)?;
-        let back = check_back(asked.need("back")?)?;
-        let replace = asked.flag("replace");
+        let back = check_back(back)?;
 
         let _beginning = self.0.beginning.lock().await;
         {
@@ -98,23 +112,27 @@ impl Gate {
         let open = Open {
             state: digest(&state),
             until,
-            connector,
+            connector: Arc::clone(&connector),
             setup: begun.setup,
             replace,
         };
         if let Some(before) = setups.insert(name.into(), open) {
             self.end_setup(name, before, "replaced").await;
         }
-        Ok(json!({ "link": begun.link, "until": until }))
+        Ok(Allowing {
+            link: begun.link,
+            until,
+        })
     }
 
-    pub(crate) async fn finish_setup(&self, asked: &Asked) -> Result<Value> {
-        let state = digest(asked.need("state")?);
-        let code = match (asked.text("code"), asked.text("refused")) {
-            (Some(code), None) => Some(code),
-            (None, Some(_)) => None,
-            _ => return Err(GateError::malformed("give either code or refused")),
-        };
+    /// Connects the account with the code the browser came back with. Nothing
+    /// where it came back without one, because the person refused.
+    pub(crate) async fn finish_setup(
+        &self,
+        state: &str,
+        code: Option<&str>,
+    ) -> Result<Option<Account>> {
+        let state = digest(state);
         let mut setups = self.0.changing.lock().await;
         let now = self.now();
         let name = setups
@@ -125,7 +143,7 @@ impl Gate {
         let open = setups.remove(&name).ok_or(GateError::UnknownSetup)?;
         let Some(code) = code else {
             self.end_setup(&name, open, "refused").await;
-            return Ok(json!({}));
+            return Ok(None);
         };
         let connected = async {
             self.check_vacant(&name, open.connector.as_ref(), open.replace)?;
@@ -137,7 +155,7 @@ impl Gate {
         if let Err(error) = &connected {
             self.end_setup(&name, open, error.code()).await;
         }
-        connected
+        connected.map(Some)
     }
 
     pub(super) async fn end_lapsed_setups(&self) {

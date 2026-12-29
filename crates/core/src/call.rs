@@ -200,6 +200,16 @@ impl State {
     }
 }
 
+/// What whoever made a call is told of it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Told {
+    pub call: CallId,
+    #[serde(flatten)]
+    pub state: State,
+    /// What hooks said to them.
+    pub notes: Vec<Note>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CallView {
     #[serde(flatten)]

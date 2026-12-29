@@ -35,8 +35,8 @@ the person sets.
   centre with a made-up service.
 - **A crate depends on another only as listed here.** `core` on `connector`
   and `vault`; `vault` on `connector`; `connector-slack` and
-  `connector-github` on `connector`; the package `akasha-gate` on all of them.
-  `core`, `vault` and `connector` know no service, and `core` reads neither
+  `connector-github` on `connector`; `web` on `core` and `connector`; the package `akasha-gate` on all of them.
+  `core`, `vault`, `connector` and `web` know no service, and `core` reads neither
   the environment nor a default directory. A program that runs Gate within
   itself depends on the package `akasha-gate` alone. What only tests exchange,
   such as the clock, stays in `core` and out of that package.
@@ -80,6 +80,7 @@ or the keychain is tried there by hand.
 | `crates/connector/` | what the centre expects of a service, and what connectors share: errors, calling a service over HTTP, and asking it again and again what is new |
 | `crates/connector-slack/` | everything about Slack, with the app's definition |
 | `crates/connector-github/` | everything about GitHub |
+| `crates/web/` | Gate's paths in the site of the program that runs it: `/mcp` and the form for keys |
 | `src/` | the package `akasha-gate`: the library for a program that runs Gate within itself, the command, and finding Gate's folder |
 | `tests/` | behaviour tests, with the stand-ins in `tests/support/` |
 | `scripts/` | the version stamp the release runs and `just ci` checks |
@@ -120,6 +121,7 @@ Scoped Commits:
 | `connector` | `crates/connector/` |
 | `slack` | `crates/connector-slack/` |
 | `github` | `crates/connector-github/` |
+| `web` | `crates/web/` |
 | `build` | every `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |
 | `ci` | `.github/workflows/` |
 

@@ -2,7 +2,9 @@
 
 mod support;
 
-use akasha_gate_core::{About, Answer, Ended, EventMark, Filter, Gate, Said, Subject};
+use akasha_gate_core::{
+    About, Answer, Ended, EventMark, Filter, Gate, Said, Settings, State, Subject,
+};
 use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -857,4 +859,66 @@ async fn what_says_too_much_or_nothing_about_itself_is_refused() {
             "malformed_request"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn whoever_joins_a_call_keeps_it_from_being_taken_back() {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Mutex, OnceLock};
+    use std::thread::{ThreadId, current};
+
+    let judge = Judge::open("judge", &[About::Out]);
+    let board = Board::new();
+    let desk = Desk::new(vec![Arc::new(board.clone())]).with(&judge);
+    // Gate stands still after the one commit by which the second joins.
+    let joins: Arc<OnceLock<ThreadId>> = Arc::default();
+    let (joined, has_joined): (Sender<()>, _) = channel();
+    let (go_on, wait): (_, Receiver<()>) = channel();
+    let wait = Mutex::new(Some(wait));
+    let settings = Settings {
+        watch: Some(Arc::new({
+            let joins = joins.clone();
+            move || {
+                if joins.get() == Some(&current().id())
+                    && let Some(wait) = wait.lock().unwrap().take()
+                {
+                    joined.send(()).unwrap();
+                    let wait = || wait.recv_timeout(Duration::from_secs(20)).unwrap();
+                    tokio::task::block_in_place(wait);
+                }
+            }
+        })),
+        ..desk.settings()
+    };
+    let gate = Gate::start(settings).await.unwrap();
+    connect_board(&gate).await;
+    let calling = || {
+        let gate = gate.clone();
+        let mut asked = pin("a", "#proofs", "Dry.");
+        asked.said.key = None;
+        tokio::spawn(async move {
+            let patience = Duration::from_secs(60);
+            gate.call_on_a_line(&gate.akasha(), asked, patience).await
+        })
+    };
+
+    let first = calling();
+    let put = judge.next().await;
+    board.0.lock().unwrap().meanwhile = Some(Box::new(move || {
+        joins.set(current().id()).unwrap();
+    }));
+    let second = calling();
+    let leaving = move || {
+        has_joined.recv_timeout(Duration::from_secs(20)).unwrap();
+        first.abort();
+        // Whoever waits for the store can keep the timers of tokio waiting too.
+        std::thread::sleep(Duration::from_millis(400));
+        go_on.send(()).unwrap();
+    };
+    tokio::task::spawn_blocking(leaving).await.unwrap();
+    a_while().await;
+    put.pass();
+    let told = second.await.unwrap().unwrap();
+    assert!(matches!(told.state, State::Done { .. }), "{told:?}");
+    assert_eq!(board.pinned(), ["Dry."]);
 }

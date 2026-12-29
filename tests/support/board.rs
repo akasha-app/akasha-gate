@@ -10,6 +10,7 @@ use akasha_gate_connector::service::{
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mood {
@@ -23,7 +24,18 @@ pub enum Mood {
     Away,
     /// Takes an hour to pin a note or to read them.
     Slow,
+    /// Takes an hour to say what a call would do.
+    Pondering,
 }
+
+/// Something that waits in the middle.
+#[derive(Default)]
+pub struct Hold {
+    pub reached: Notify,
+    pub go_on: Notify,
+}
+
+pub const TOOLS: &[(&str, bool)] = &[("note.pin", false), ("messages.list", true)];
 
 #[derive(Default)]
 pub struct State {
@@ -32,6 +44,10 @@ pub struct State {
     pub mood: Mood,
     /// Names of places, which the person can change.
     pub names: Vec<(String, String)>,
+    /// What can be done here, and whether it only reads.
+    pub tools: &'static [(&'static str, bool)],
+    /// Pinning waits until it is told to go on.
+    pub hold: Option<Arc<Hold>>,
     /// Happens while the next action is being planned.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -45,6 +61,7 @@ impl Board {
         {
             let mut state = board.0.lock().unwrap();
             state.readers = vec!["mika".into(), "jun".into()];
+            state.tools = TOOLS;
             state.names = [("#proofs", "P1"), ("#payroll", "P2"), ("drawer", "D1")]
                 .map(|(name, id)| (name.into(), id.into()))
                 .into();
@@ -63,6 +80,12 @@ impl Board {
 
     pub fn set(&self, mood: Mood) {
         self.0.lock().unwrap().mood = mood;
+    }
+
+    pub fn hold(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::default());
+        self.0.lock().unwrap().hold = Some(hold.clone());
+        hold
     }
 
     fn find(&self, name: &str) -> Result<Target> {
@@ -137,7 +160,7 @@ impl Connector for Board {
 
 impl Service for Board {
     fn actions(&self) -> &'static [(&'static str, bool)] {
-        &[("note.pin", false), ("messages.list", true)]
+        self.0.lock().unwrap().tools
     }
 
     fn schema(&self, action: &str) -> Value {
@@ -165,6 +188,9 @@ impl Service for Board {
             let meanwhile = self.0.lock().unwrap().meanwhile.take();
             if let Some(meanwhile) = meanwhile {
                 meanwhile();
+            }
+            if self.0.lock().unwrap().mood == Mood::Pondering {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }
             let target = self.find(input["to"].as_str().unwrap_or("drawer"))?;
             let reads = action == "messages.list";
@@ -212,6 +238,11 @@ impl Service for Board {
         mark: &'a str,
     ) -> Task<'a, Sent> {
         Box::pin(async move {
+            let hold = self.0.lock().unwrap().hold.take();
+            if let Some(hold) = hold {
+                hold.reached.notify_one();
+                hold.go_on.notified().await;
+            }
             if self.0.lock().unwrap().mood == Mood::Slow {
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }
@@ -220,7 +251,7 @@ impl Service for Board {
                 Mood::Refuses => return Sent::Failed("board_full".into()),
                 Mood::Breaks => return Sent::Unknown,
                 Mood::Away => return Sent::Failed("not_sent".into()),
-                Mood::Fine | Mood::PinsAndBreaks | Mood::Slow => {}
+                Mood::Fine | Mood::PinsAndBreaks | Mood::Slow | Mood::Pondering => {}
             }
             let text = payload["text"].as_str().unwrap().to_owned();
             state.pinned.push((target.id.clone(), text, mark.into()));
