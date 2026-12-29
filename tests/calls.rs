@@ -744,6 +744,29 @@ async fn readings_can_be_left_out_before_the_calls_are_counted() {
 }
 
 #[tokio::test]
+async fn calls_of_some_tools_can_be_left_out_before_the_calls_are_counted() {
+    let (_board, _desk, gate) = studio().await;
+    let run = run_for_task(&gate, "12");
+    act(&gate, &run, pin("a", "#proofs", "dry")).await;
+    for key in ["b", "c"] {
+        let read = request("studio", "messages.list", key, json!({ "to": "#proofs" }));
+        act(&gate, &run, read).await;
+    }
+    let listed = |but_tools: &[&str]| {
+        let filter = Filter {
+            but_tools: but_tools.iter().map(|tool| (*tool).into()).collect(),
+            limit: Some(1),
+            ..Filter::default()
+        };
+        let calls = gate.calls(&gate.akasha(), filter).unwrap().into_iter();
+        calls.map(|one| one.call.tool).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&["messages"]), ["messages.list"]);
+    assert_eq!(listed(&["messages.list", "status.show"]), ["note.pin"]);
+    assert!(listed(&["messages.list", "note.pin"]).is_empty());
+}
+
+#[tokio::test]
 async fn the_places_calls_went_to_are_known_while_the_service_is_away() {
     let (board, desk, gate) = studio().await;
     let account = gate.accounts()[0].id.clone();

@@ -470,7 +470,31 @@ struct Opened {
 }
 
 impl Opened {
-    fn plan(action: &str, input: &Value, caller: &Caller) -> Result<Plan> {
+    /// The thread something is to go to, which has to be there.
+    fn thread(
+        &self,
+        target: &Target,
+        asked: Option<String>,
+        caller: &Caller,
+    ) -> Result<Option<String>> {
+        if asked.as_deref().is_some_and(|thread| !is_time(thread)) {
+            return Err(GateError::malformed(
+                "thread must be the time of a message, such as 1797671857.000001",
+            ));
+        }
+        if target.id == DIRECT.1 {
+            return own_thread(asked, caller);
+        }
+        let mut state = self.board.state();
+        match &asked {
+            Some(thread) if state.message(&target.id, thread).is_none() => {
+                Err(GateError::UnknownTarget)
+            }
+            _ => Ok(asked),
+        }
+    }
+
+    fn plan(&self, action: &str, input: &Value, caller: &Caller) -> Result<Plan> {
         let reads = action == "messages.list";
         let fields = match reads {
             true => Fields::of(input, &["in", "thread"])?,
@@ -483,9 +507,11 @@ impl Opened {
         let (mut target, home) = place(name, caller)?;
         let mut thread = fields.get("thread").map(str::to_owned).or(home);
         let direct = target.id == DIRECT.1;
-        if direct {
+        if !reads {
+            thread = self.thread(&target, thread, caller)?;
+        } else if direct {
             thread = own_thread(thread, caller)?;
-            if reads && thread.is_none() && matches!(caller, Caller::Run { .. }) {
+            if thread.is_none() && matches!(caller, Caller::Run { .. }) {
                 return Err(GateError::NotAllowed);
             }
         }
@@ -596,19 +622,9 @@ impl Opened {
         }
         let (target, home) = place(fields.get("in"), caller)?;
         let direct = target.id == DIRECT.1;
-        let mut thread = fields.get("thread").map(str::to_owned).or(home);
-        if thread.as_deref().is_some_and(|thread| !is_time(thread)) {
-            return Err(GateError::malformed(
-                "thread must be the time of a message, such as 1797671857.000001",
-            ));
-        }
-        if direct {
-            thread = own_thread(thread, caller)?;
-        }
+        let thread = fields.get("thread").map(str::to_owned).or(home);
+        let thread = self.thread(&target, thread, caller)?;
         let thread = thread.ok_or_else(|| GateError::malformed("input needs `thread`"))?;
-        if !direct && self.board.state().message(&target.id, &thread).is_none() {
-            return Err(GateError::UnknownTarget);
-        }
         Ok(Plan {
             knows_tool: true,
             action: "status.show".into(),
@@ -702,7 +718,7 @@ impl Service for Opened {
             match action {
                 "message.update" | "message.remove" => self.plan_change(action, input, caller),
                 "status.show" => self.plan_status(input, caller),
-                _ => Self::plan(action, input, caller),
+                _ => self.plan(action, input, caller),
             }
         })
     }

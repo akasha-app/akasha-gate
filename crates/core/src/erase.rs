@@ -133,7 +133,10 @@ fn find_in(store: &Store, text: &str) -> Result<Vec<Found>> {
     let sought = Sought::new(text);
     store.read(|session| {
         let mut found = Vec::new();
-        for call in session.list_calls(None, &[], None, false, usize::MAX)?.0 {
+        for call in session
+            .list_calls(None, &[], None, false, &[], usize::MAX)?
+            .0
+        {
             let content = session.content(call.id)?;
             let kept = json!([content, call.said.reason]);
             if sought.is_in(&kept) {

@@ -168,6 +168,7 @@ impl Gate {
                 stages,
                 filter.key.as_deref(),
                 filter.but_readings,
+                &filter.but_tools,
                 filter.limit.unwrap_or(LISTED),
             )?;
             let mut views = Vec::new();
@@ -457,7 +458,9 @@ impl Gate {
         let calls = self
             .0
             .store
-            .read(|session| session.list_calls(Some(subject), &[Stage::Done], None, false, 500))?
+            .read(|session| {
+                session.list_calls(Some(subject), &[Stage::Done], None, false, &[], 500)
+            })?
             .0;
         for call in calls {
             let posted_at = call
