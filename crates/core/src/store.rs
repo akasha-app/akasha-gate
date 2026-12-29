@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const FORMAT: i64 = 7;
+const FORMAT: i64 = 8;
 
 /// Called after each commit. Tests stop the process there, to see that Gate
 /// can be stopped between any two steps.
@@ -91,6 +91,7 @@ impl Store {
                     session.tx.execute_batch(SCHEMA)?;
                     session.tx.execute_batch(CALLS_AND_EVENTS)?;
                     session.tx.execute_batch(AIS)?;
+                    session.tx.execute_batch(ENDED_ACCOUNTS)?;
                 }
                 FORMAT => {}
                 older => convert::from(&session, older, home, now)?,
@@ -226,6 +227,20 @@ CREATE TABLE ais (
     id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, access TEXT UNIQUE, family TEXT UNIQUE,
     body TEXT NOT NULL);";
 
+/// What a Gate did not have that forgot what was disconnected.
+pub(crate) const ENDED_ACCOUNTS: &str = "
+CREATE TABLE ended_accounts (
+    n INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT NOT NULL UNIQUE, body TEXT NOT NULL);";
+
+/// What is still known of an account that was taken out.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct EndedAccount {
+    pub name: String,
+    pub kind: String,
+    pub connection: String,
+    pub ended: Timestamp,
+}
+
 /// What an AI can be found by.
 pub(crate) enum AiBy {
     Code,
@@ -344,7 +359,18 @@ impl Session<'_> {
         Ok(())
     }
 
-    pub fn remove_account(&self, account: &Account) -> Result<()> {
+    /// Takes it out, and keeps no more of it than whose name and id it was.
+    pub fn end_account(&self, account: &Account, now: Timestamp) -> Result<()> {
+        let ended = EndedAccount {
+            name: account.name.clone(),
+            kind: account.kind.clone(),
+            connection: account.connection.clone(),
+            ended: now,
+        };
+        self.tx.execute(
+            "INSERT INTO ended_accounts (connection, body) VALUES (?1, ?2)",
+            params![ended.connection, encode(&ended)?],
+        )?;
         self.tx
             .execute("DELETE FROM accounts WHERE name = ?1", [&account.name])?;
         self.tx.execute(
@@ -352,6 +378,15 @@ impl Session<'_> {
             [&account.connection],
         )?;
         Ok(())
+    }
+
+    /// In the order in which they ended.
+    pub fn ended_accounts(&self) -> Result<Vec<EndedAccount>> {
+        let mut statement = self
+            .tx
+            .prepare("SELECT body FROM ended_accounts ORDER BY n")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.map(|row| decode(&row?)).collect()
     }
 
     pub fn open_run(&self, run: &Run, token: &str) -> Result<()> {

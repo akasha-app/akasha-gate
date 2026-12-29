@@ -354,7 +354,7 @@ impl Gate {
         let (waiting, receivers) = kept.unwrap_or_default();
         Status {
             running: self.running().is_ok(),
-            accounts: self.accounts(),
+            accounts: self.connected(),
             hooks: self.0.hooks.iter().map(|hook| hook.name.clone()).collect(),
             receivers: receivers.into_iter().map(Into::into).collect(),
             waiting,

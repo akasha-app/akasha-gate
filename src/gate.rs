@@ -195,6 +195,9 @@ impl Gate {
         self.centre.close_run(id)
     }
 
+    /// Everything that is connected, by name, and behind it the accounts that
+    /// ended, in the order in which they did. An ended one says so, and stays
+    /// known by its id and name. [`Status::accounts`] holds only what is connected.
     pub fn accounts(&self) -> Vec<Account> {
         self.centre.accounts()
     }

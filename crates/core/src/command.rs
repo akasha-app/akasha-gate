@@ -169,7 +169,7 @@ impl Gate {
                 status["version"] = env!("CARGO_PKG_VERSION").into();
                 Ok(status)
             }
-            "accounts" => Ok(json!({ "accounts": self.accounts() })),
+            "accounts" => Ok(json!({ "accounts": self.connected() })),
             "connect" => {
                 let new = asked.new_account(asked.need("kind")?)?;
                 self.connect(&new, &asked.keys()).await.map(connected)

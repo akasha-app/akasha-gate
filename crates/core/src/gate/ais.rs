@@ -449,7 +449,7 @@ impl Gate {
     /// The accounts whoever asks may know of. An AI knows those it is shown a
     /// tool of.
     pub fn accounts_for(&self, asker: &Asker) -> Result<Vec<crate::Account>> {
-        let mut accounts = self.accounts();
+        let mut accounts = self.connected();
         if let Who::Ai(id) = &asker.0 {
             let now = self.now();
             let ai = self.0.store.read(|session| session.ai(id, now))?;
