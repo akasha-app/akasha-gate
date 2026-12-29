@@ -31,7 +31,7 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 toml = "1.2.3"
 toml_edit = "0.25"
@@ -57,7 +57,6 @@ akasha-gate-vault.workspace = true
 libc.workspace = true
 rpassword.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
@@ -65,6 +64,10 @@ axum.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
 toml_edit.workspace = true

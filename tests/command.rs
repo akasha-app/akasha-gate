@@ -2,7 +2,9 @@
 
 mod support;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_os = "macos"))]
+use serde_json::json;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use support::short_dir;
@@ -56,36 +58,25 @@ fn serve(dir: &Path, key: &str) -> Serving {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn the_command_finds_the_entrance_it_was_given() {
+fn the_command_reaches_the_gate_of_its_directory() {
     let at = short_dir();
     let key = command(at.path(), &["key"]).output().unwrap();
     let key = String::from_utf8(key.stdout).unwrap();
     let _serving = serve(at.path(), key.trim());
 
-    let opened = command(at.path(), &["--as", "akasha", "open-run", "--task", "12"])
+    let status = command(at.path(), &["status"]).output().unwrap();
+    assert_eq!(answer(&status)["running"], true);
+    let calls = command(at.path(), &["requests"]).output().unwrap();
+    assert_eq!(answer(&calls)["calls"], json!([]));
+    let refused = command(at.path(), &["open-run"]).output().unwrap();
+    assert!(!refused.status.success());
+    assert_eq!(answer(&refused)["error"]["code"], "malformed_request");
+
+    let readable = command(at.path(), &["requests", "--text"])
         .output()
         .unwrap();
-    let socket = answer(&opened)["run"]["socket"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let in_run = |args: &[&str]| {
-        command(at.path(), args)
-            .env("AKASHA_GATE_SOCKET", &socket)
-            .output()
-            .unwrap()
-    };
-    assert_eq!(answer(&in_run(&["self"]))["run"]["subject"], "task:12");
-    let refused = in_run(&["rules"]);
-    assert!(!refused.status.success());
-    assert_eq!(answer(&refused)["error"]["code"], "not_allowed");
-
-    let rules = command(at.path(), &["rules", "--text"]).output().unwrap();
-    assert!(
-        String::from_utf8(rules.stdout)
-            .unwrap()
-            .starts_with("no rules")
-    );
+    assert!(readable.status.success());
+    assert!(serde_json::from_slice::<Value>(&readable.stdout).is_err());
 
     // Without a terminal no key is asked for, and none is echoed back.
     let keys = command(at.path(), &["connect", "studio", "--person", "U1"])
@@ -106,10 +97,10 @@ fn without_gate_the_command_says_so() {
 #[test]
 fn gate_does_not_start_with_another_key_than_its_own() {
     let at = short_dir();
-    let key = akasha_gate::MasterKey::generate();
+    let key = akasha_gate_vault::MasterKey::generate();
     drop(serve(at.path(), &key));
     let other = command(at.path(), &["serve"])
-        .env("AKASHA_GATE_KEY", akasha_gate::MasterKey::generate())
+        .env("AKASHA_GATE_KEY", akasha_gate_vault::MasterKey::generate())
         .output()
         .unwrap();
     assert_eq!(answer(&other)["error"]["code"], "master_key");
@@ -128,27 +119,12 @@ fn a_directory_whose_sockets_could_not_be_opened_is_refused_at_once() {
     assert!(message.contains("AKASHA_DIR"), "{message}");
 }
 
-#[test]
-fn the_skill_is_installed_once_and_never_over_an_edited_one() {
-    let at = tempfile::tempdir().unwrap();
-    let dir = at.path().to_str().unwrap();
-    let install = || {
-        command(at.path(), &["install", "skills", dir])
-            .output()
-            .unwrap()
-    };
-    assert_eq!(answer(&install())["installed"], json!(["akasha-gate"]));
-    assert_eq!(answer(&install())["unchanged"], json!(["akasha-gate"]));
-    std::fs::write(at.path().join("akasha-gate/SKILL.md"), "mine").unwrap();
-    assert_eq!(answer(&install())["error"]["code"], "skill_conflict");
-}
-
 #[cfg(target_os = "macos")]
 #[test]
 fn a_key_in_the_environment_is_refused_where_other_programs_can_read_it() {
     let at = short_dir();
     let output = command(at.path(), &["serve"])
-        .env("AKASHA_GATE_KEY", akasha_gate::MasterKey::generate())
+        .env("AKASHA_GATE_KEY", akasha_gate_vault::MasterKey::generate())
         .output()
         .unwrap();
     assert_eq!(answer(&output)["error"]["code"], "master_key");

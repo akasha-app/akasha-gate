@@ -1,125 +1,54 @@
-//! What each entrance may ask, and how a request is written.
+//! What the person asks of a running Gate by its command, and how a request is
+//! written.
 
-use crate::entrance::{Entrance, Role};
+use crate::gate::Gate;
+use crate::{CallId, Filter, LedgerFilter};
 use akasha_gate_connector::error::{GateError, Result};
-use serde_json::{Map, Value};
-
-use Role::{Akasha, Person, Run};
+use serde_json::{Map, Value, json};
 
 struct Operation {
     name: &'static str,
-    entrances: &'static [Role],
     arguments: &'static [&'static str],
     options: &'static [&'static str],
 }
 
 const fn operation(
     name: &'static str,
-    entrances: &'static [Role],
     arguments: &'static [&'static str],
     options: &'static [&'static str],
 ) -> Operation {
     Operation {
         name,
-        entrances,
         arguments,
         options,
     }
 }
 
-const RULE: &[&str] = &["to", "until"];
-
 const OPERATIONS: &[Operation] = &[
-    operation("status", &[Person, Akasha, Run], &[], &[]),
-    operation("accounts", &[Person, Akasha, Run], &[], &[]),
-    operation(
-        "connect",
-        &[Person],
-        &["account"],
-        &["kind", "person", "keys"],
-    ),
-    operation(
-        "set-up",
-        &[Person, Akasha],
-        &["account", "back"],
-        &["kind", "keys", "replace"],
-    ),
-    operation(
-        "set-up-done",
-        &[Person, Akasha],
-        &["state"],
-        &["code", "refused"],
-    ),
-    operation("rekey", &[Person], &["account"], &["keys"]),
-    operation("disconnect", &[Person, Akasha], &["account"], &[]),
-    operation("policy", &[Person, Akasha], &[], &[]),
-    operation("rules", &[Person, Akasha], &[], &[]),
-    operation(
-        "allow",
-        &[Person, Akasha],
-        &["account", "action"],
-        &["to", "until", "per_day"],
-    ),
-    operation("ask", &[Person, Akasha], &["account", "action"], RULE),
-    operation("never", &[Person, Akasha], &["account", "action"], RULE),
-    operation("drop-rule", &[Person, Akasha], &["rule"], &[]),
-    operation("requests", &[Person, Akasha, Run], &[], &["state", "limit"]),
-    operation("request", &[Person, Akasha, Run], &["request"], &[]),
-    operation("pending", &[Person, Akasha], &[], &["seen", "wait"]),
-    operation("judge", &[Akasha], &["request", "verdict", "why"], &[]),
-    operation("approve", &[Person, Akasha], &["request"], &["text"]),
-    operation("refuse", &[Person, Akasha], &["request"], &[]),
-    operation("lift", &[Person, Akasha], &["request"], &[]),
-    operation(
-        "record",
-        &[Person, Akasha],
-        &[],
-        &["request", "before", "limit"],
-    ),
-    operation("erase", &[Person, Akasha], &[], &["find", "ids"]),
-    operation("runs", &[Person, Akasha], &[], &[]),
-    operation("close-run", &[Person, Akasha], &["run"], &[]),
-    operation("open-run", &[Akasha], &[], &["task", "conversation"]),
-    operation(
-        "notify",
-        &[Akasha],
-        &["notice"],
-        &[
-            "key",
-            "task",
-            "conversation",
-            "count",
-            "link",
-            "doing",
-            "words",
-            "language",
-        ],
-    ),
-    operation("arrivals", &[Akasha], &[], &["limit", "wait"]),
-    operation("confirm", &[Akasha], &["ids"], &[]),
-    operation("read", &[Akasha, Run], &["account", "action"], &["input"]),
-    operation("self", &[Run], &[], &[]),
-    operation(
-        "act",
-        &[Run],
-        &["account", "action"],
-        &["input", "key", "reason", "until", "goes_on"],
-    ),
-    operation("withdraw", &[Run], &["request"], &[]),
-    operation("pass-on", &[Run], &["task"], &[]),
+    operation("status", &[], &[]),
+    operation("accounts", &[], &[]),
+    operation("connect", &["account"], &["kind", "person", "keys"]),
+    operation("set-up", &["account", "back"], &["kind", "keys", "replace"]),
+    operation("set-up-done", &["state"], &["code", "refused"]),
+    operation("rekey", &["account"], &["keys"]),
+    operation("disconnect", &["account"], &[]),
+    operation("requests", &[], &["state", "limit"]),
+    operation("request", &["request"], &[]),
+    operation("record", &[], &["request", "before", "limit"]),
+    operation("erase", &[], &["find", "ids"]),
+    operation("runs", &[], &[]),
+    operation("close-run", &["run"], &[]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Text,
     Number,
-    /// A number for which zero has a meaning too.
-    Count,
     /// One or more texts.
     Texts,
-    /// Named values; on a command line `--input name=value`.
+    /// Named values. They are keys, so no command line takes them.
     Object,
-    /// `12` or `12@1`.
+    /// `12`, or `12@1` as a hook names it.
     Request,
     /// True or false.
     Flag,
@@ -127,12 +56,11 @@ enum Kind {
 
 fn kind(field: &str) -> Kind {
     match field {
-        "limit" | "before" | "per_day" | "rule" => Kind::Number,
-        "seen" | "wait" | "count" => Kind::Count,
-        "to" | "ids" => Kind::Texts,
-        "input" | "keys" => Kind::Object,
+        "limit" | "before" => Kind::Number,
+        "ids" => Kind::Texts,
+        "keys" => Kind::Object,
         "request" => Kind::Request,
-        "goes_on" | "replace" => Kind::Flag,
+        "replace" => Kind::Flag,
         _ => Kind::Text,
     }
 }
@@ -172,10 +100,12 @@ impl Asked {
     }
 
     pub fn number(&self, field: &str) -> Option<u64> {
-        match self.fields.get(field)? {
-            Value::String(text) => text.split('@').next()?.parse().ok(),
-            number => number.as_u64(),
-        }
+        self.fields.get(field)?.as_u64()
+    }
+
+    fn limit(&self) -> Option<usize> {
+        let limit = self.number("limit")?;
+        Some(usize::try_from(limit).unwrap_or(usize::MAX))
     }
 
     /// False when it is not given.
@@ -203,25 +133,75 @@ impl Asked {
             .unwrap_or_else(|| Map::new().into())
     }
 
-    /// The request named, and its version when given.
-    pub fn request(&self) -> Result<(i64, Option<u32>)> {
-        let wrong = || GateError::malformed("request must be a number such as 12, or 12@1");
-        let text = match self.fields.get("request") {
-            Some(Value::String(text)) => text.clone(),
-            Some(number) => number.to_string(),
-            None => return Err(GateError::malformed("request is missing")),
+    /// The call named.
+    fn call(&self) -> Option<Result<CallId>> {
+        let named = match self.fields.get("request")? {
+            Value::String(text) => text.split('@').next().unwrap_or_default().to_owned(),
+            number => number.to_string(),
         };
-        let (id, round) = match text.split_once('@') {
-            Some((id, round)) => (id, Some(round.parse().map_err(|_| wrong())?)),
-            None => (text.as_str(), None),
-        };
-        Ok((id.parse().map_err(|_| wrong())?, round))
+        let number = named.parse::<i64>().map(CallId::from);
+        Some(number.map_err(|_| GateError::malformed("request must be a number such as 12")))
     }
 }
 
-/// Refuses what the entrance does not allow, and then what does not belong to
-/// the operation.
-pub(crate) fn check(entrance: &Entrance, request: &Value) -> Result<Asked> {
+impl Gate {
+    /// Answers the person's command.
+    pub async fn command(&self, request: &Value) -> Result<Value> {
+        let asked = check(request)?;
+        self.running()?;
+        match asked.name {
+            "status" => {
+                let mut status = json!(self.status());
+                status["version"] = env!("CARGO_PKG_VERSION").into();
+                Ok(status)
+            }
+            "accounts" => Ok(json!({ "accounts": self.accounts() })),
+            "connect" => self.connect(&asked).await,
+            "set-up" => self.set_up(&asked).await,
+            "set-up-done" => self.finish_setup(&asked).await,
+            "rekey" => self.rekey(&asked).await,
+            "disconnect" => self.disconnect(&asked).await,
+            "requests" => {
+                let filter = Filter {
+                    state: asked.text("state").map(Into::into),
+                    key: None,
+                    limit: asked.limit(),
+                };
+                let (calls, more) = self.some_calls(&self.person(), filter)?;
+                Ok(json!({ "calls": calls, "more": more }))
+            }
+            "request" => {
+                let id = asked.call().ok_or(GateError::UnknownRequest)??;
+                let call = self.call_state(&self.person(), id.clone())?;
+                let (record, _) = self.ledger(LedgerFilter {
+                    call: Some(id),
+                    before: None,
+                    limit: Some(500),
+                })?;
+                Ok(json!({ "call": call, "record": record }))
+            }
+            "record" => {
+                let (record, more) = self.ledger(LedgerFilter {
+                    call: asked.call().transpose()?,
+                    before: asked.number("before"),
+                    limit: asked.limit(),
+                })?;
+                Ok(json!({ "record": record, "more": more }))
+            }
+            "erase" => self.erase(asked.text("find"), &asked.texts("ids")),
+            "runs" => self.list_runs(),
+            "close-run" => {
+                let run = asked.need("run")?;
+                let closed = self.close_run(&run.into())?;
+                Ok(json!({ "closed": run, "repeat": !closed }))
+            }
+            _ => Err(GateError::malformed("unknown operation; see --help")),
+        }
+    }
+}
+
+/// Refuses what does not belong to the operation.
+fn check(request: &Value) -> Result<Asked> {
     let wrong = || GateError::malformed("a request is an object that names its operation as `op`");
     let mut fields = request.as_object().ok_or_else(wrong)?.clone();
     let name = match fields.remove("op") {
@@ -229,9 +209,6 @@ pub(crate) fn check(entrance: &Entrance, request: &Value) -> Result<Asked> {
         _ => return Err(wrong()),
     };
     let operation = Operation::find(&name)?;
-    if !operation.entrances.contains(&entrance.role()) {
-        return Err(GateError::NotAllowed);
-    }
     for (name, value) in &fields {
         let field = operation.field(name).ok_or_else(|| {
             GateError::malformed("a field is not one this operation knows; see --help")
@@ -251,10 +228,9 @@ pub(crate) fn check(entrance: &Entrance, request: &Value) -> Result<Asked> {
                 value.as_u64().is_some_and(|number| number > 0),
                 "a number above zero",
             ),
-            Kind::Count => (value.is_u64(), "a whole number"),
             Kind::Texts => (value.as_array().is_some_and(of_texts), "a list of strings"),
             Kind::Object => (value.is_object(), "an object"),
-            Kind::Request => (value.is_u64() || value.is_string(), "a number or its ref"),
+            Kind::Request => (value.is_u64() || value.is_string(), "a number"),
             Kind::Flag => (value.is_boolean(), "true or false"),
         };
         if !fits {
@@ -344,18 +320,9 @@ fn put(request: &mut Map<String, Value>, field: &str, value: &str) -> Result<()>
             list.as_array_mut().ok_or_else(twice)?.push(value.into());
             return Ok(());
         }
-        Kind::Object => {
-            let (name, value) = value
-                .split_once('=')
-                .ok_or_else(|| GateError::malformed(format!("{field} is written as name=value")))?;
-            let object = request.entry(field).or_insert_with(|| Map::new().into());
-            let before = object
-                .as_object_mut()
-                .ok_or_else(twice)?
-                .insert(name.into(), value.into());
-            return before.map_or(Ok(()), |_| Err(twice()));
-        }
-        Kind::Number | Kind::Count => value
+        // Whoever reads the options refuses it before.
+        Kind::Object => return Err(GateError::malformed("unknown option; see --help")),
+        Kind::Number => value
             .parse::<u64>()
             .map_err(|_| GateError::malformed(format!("{field} must be a number")))?
             .into(),
@@ -379,7 +346,6 @@ fn put(request: &mut Map<String, Value>, field: &str, value: &str) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn parsed(args: &[&str]) -> Result<Value> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).into()).collect();
@@ -390,31 +356,26 @@ mod tests {
     fn a_command_line_and_an_object_make_the_same_request() {
         assert_eq!(
             parsed(&[
-                "act",
+                "set-up",
                 "studio",
-                "message.post",
-                "--key=k1",
-                "--input",
-                "to=#proofs",
-                "--input",
-                "text=a=b"
+                "http://localhost/back",
+                "--replace=true"
             ])
             .unwrap(),
-            json!({ "op": "act", "account": "studio", "action": "message.post", "key": "k1",
-                    "input": { "to": "#proofs", "text": "a=b" } })
+            json!({ "op": "set-up", "account": "studio", "back": "http://localhost/back",
+                    "replace": true })
         );
         assert_eq!(
-            parsed(&["act", "studio", "message.post", "--goes-on", "true"]).unwrap(),
-            json!({ "op": "act", "account": "studio", "action": "message.post",
-                    "goes_on": true })
+            parsed(&["requests", "--state", "waiting", "--limit", "5"]).unwrap(),
+            json!({ "op": "requests", "state": "waiting", "limit": 5 })
         );
         assert_eq!(
-            parsed(&["confirm", "a", "b"]).unwrap(),
-            json!({ "op": "confirm", "ids": ["a", "b"] })
+            parsed(&["erase", "--ids", "call:1", "--ids", "event:a"]).unwrap(),
+            json!({ "op": "erase", "ids": ["call:1", "event:a"] })
         );
         assert_eq!(
-            parsed(&["act", "-"]).unwrap(),
-            json!({ "op": "act", "from": "stdin" })
+            parsed(&["request", "-"]).unwrap(),
+            json!({ "op": "request", "from": "stdin" })
         );
     }
 
@@ -427,8 +388,7 @@ mod tests {
             &["record", "--limit", "many"],
             &["record", "--limit"],
             &["record", "--limit", "1", "--limit", "2"],
-            &["act", "studio", "message.post", "--goes-on", "yes"],
-            &["act", "studio", "message.post", "--input", "text"],
+            &["set-up", "studio", "https://localhost", "--replace", "yes"],
             // A key on a command line is open to every program.
             &["connect", "studio", "--keys", "bot=xoxb"],
             &["set-up", "studio", "--keys", "setup=xoxe"],

@@ -1,23 +1,23 @@
 # What changes in other services
 
 Some services Gate connects are not chats: things change in them, such as an
-issue or a pull request. What changes there arrives in the same queue as what
-is [said](conversation.md), as an arrival of the kind `change`.
+issue or a pull request. What changes there arrives beside what is said, as an
+[event](events.md) of the kind `change`.
 
 ## What it counts for
 
 Nothing in a change is the person's words, not even where their own account
-made it. No run is opened for one, and nothing said in one supports a request.
+made it: `who` it comes from is then `unknown`.
 
 Gate acts in such a service with the person's own key, so that what it does
-there is done in their name. What it did for a request is marked as its `own`, by what
-the item holds and not only by when it was changed.
+there is done in their name. What it did itself names the call it did it for, by
+what the item holds and not only by when it was changed.
 
 Where somebody else changed the item too, before Gate, after it or in the same
-moment, and the service shows both as one change, that change is not marked:
-better that Akasha looks at something Gate did than that it passes over what
+moment, and the service shows both as one change, that change names no call:
+better that somebody looks at something Gate did than that they pass over what
 others did. The same holds when Gate cannot tell, such as when it could not look
-at the item afterwards, or was restarted before it knew how a request ended.
+at the item afterwards, or was restarted before it knew how a call ended.
 
 GitHub can say later that an item was updated though nothing in it is new. Every
 such notice arrives, since it can tell of what the issue itself does not show.
@@ -38,37 +38,26 @@ takes at once, a `gap` tells for what time something is missing.
 Between two looks Gate sees what is new and how the item stands now, not every
 step in between. A comment that is edited or removed later is not reported.
 
-A [rule](rules.md) that says `never` to reading a place, or for something the place
-lies in, keeps what changes there from Akasha too, what already waits included.
-
 ## The fields
 
-It has `id`, `kind`, `account`, `arrived` and `at` as every arrival has, and the
-fields below. The `id` of the item is made of what the service numbers things
-with, and `id` of that and the name the account has in Gate. Neither ever holds
+Its `body` has the fields below. The `id` of the item is made of what the service
+numbers things with, and the `id` of the event of that and the name the account
+has in Gate. Neither ever holds
 a title, another text or the name of a person or place there, so both can be
 kept when the texts are erased.
 
-
 | Field | Value |
 | --- | --- |
-| `service` | The kind of the account, such as `github` |
 | `what` | `created`, `commented`, `reviewed`, `approved` or `changes_requested` for what a review came to, or `changed` for everything else |
 | `item` | What it happened to, below |
-| `place` | `id` and `name` of what the item lies in and a rule can name |
-| `user`, `user_name` | Who did it, or null where the service does not say |
+| `place` | `id` and `name` of what the item lies in, and the ids of what that lies `within` |
 | `by` | Whose account did it: `person`, `other`, or null when a program did or nobody can tell. A program can use the person's account too, so this gives nothing any weight |
 | `text` | What was written: the comment, or the description of a new item. Empty where nothing was |
 | `cut` | True when `text` is only the beginning of it |
 | `link` | Where to look at it, or null |
 | `for_person` | True when the service says that it is meant for the person, such as a mention, an assignment or a wish for their review |
 | `reason` | The service's own word for why it tells the person, or null |
-| `person`, `direct` | Always false |
-| `own` | There only when Gate did it: the number of the request |
-| `about` | The `request` and `subject`, when Gate made the item for a request |
-
-There is no `conversation`, and there are none of the fields that name a place
-in a chat.
+| `about` | The `call` and `subject`, when Gate made the item for a call |
 
 An `item` has:
 

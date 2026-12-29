@@ -12,11 +12,12 @@ mod news;
 mod reading;
 
 use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::input::schema;
 use akasha_gate_connector::polling::{self, Opened};
 use akasha_gate_connector::rest::{Answer, Rest, Trouble};
 use akasha_gate_connector::service::{
-    ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, May, Memory, Plan, Reach, Reference,
-    Reworded, Sent, Service, SignedIn, Target, Task, Who,
+    ActsAs, Assignee, Caller, Connector, Ear, Item, Keys, Memory, Plan, Reach, Reference, Sent,
+    Service, Side, SignedIn, Target, Task,
 };
 use akasha_gate_connector::twins::Twins;
 use jiff::Timestamp;
@@ -109,7 +110,8 @@ impl Connector for GitHub {
             };
             Ok(SignedIn {
                 identity: id.to_string(),
-                shows: json!({ "user": login }),
+                shows: json!({ "person": { "id": id.to_string(), "name": login } }),
+                position: None,
                 profile: json!(Profile {
                     user: id,
                     login: login.into(),
@@ -171,7 +173,7 @@ impl Repo {
                 id: format!("repo:{id}"),
                 name: name.into(),
                 within: vec![format!("owner:{owner}")],
-                unsure: false,
+                ..Target::default()
             },
             push: shown["permissions"]["push"] == true,
             kind: match shown["visibility"].as_str() {
@@ -323,11 +325,11 @@ impl Hub {
     }
 
     /// Whose account did something, unless it was a program.
-    fn who(&self, user: &Value, thing: &Value) -> Option<Who> {
+    fn who(&self, user: &Value, thing: &Value) -> Option<Side> {
         match user["type"].as_str() {
             Some("User") if thing["performed_via_github_app"].is_object() => None,
-            Some("User") if self.is_person(user) => Some(Who::Person),
-            Some("User") => Some(Who::Other),
+            Some("User") if self.is_person(user) => Some(Side::Person),
+            Some("User") => Some(Side::Other),
             _ => None,
         }
     }
@@ -405,9 +407,47 @@ const ACTIONS: &[(&str, bool)] = &[
     ("comments.list", true),
 ];
 
+/// What the input of an action can hold.
+fn fields(action: &str) -> &'static [&'static str] {
+    match action {
+        "issue.create" => &["in", "title", "text", "labels", "assignees"],
+        "issue.update" => &["in", "number", "title", "text"],
+        "issue.close" => &["in", "number", "reason"],
+        "comment.post" => &["in", "number", "text"],
+        "labels.add" => &["in", "number", "labels"],
+        "labels.remove" => &["in", "number", "label"],
+        "assignees.add" | "assignees.remove" => &["in", "number", "assignees"],
+        "notifications.list" => &["unread"],
+        "repositories.list" => &["page"],
+        "issues.list" => &["in", "state", "assignee", "labels", "page"],
+        "issues.search" => &["in", "query", "kind", "page"],
+        "comments.list" => &["in", "number", "since"],
+        _ => &["in", "number"],
+    }
+}
+
 impl Service for Hub {
     fn actions(&self) -> &'static [(&'static str, bool)] {
         ACTIONS
+    }
+
+    fn schema(&self, action: &str) -> Value {
+        let fields = fields(action);
+        let mut needed: Vec<&str> = ["in", "number"]
+            .into_iter()
+            .filter(|field| fields.contains(field))
+            .collect();
+        match action {
+            "issues.list" => needed.clear(),
+            "issues.search" => needed = vec!["query"],
+            "issue.create" => needed.push("title"),
+            "comment.post" => needed.push("text"),
+            "labels.add" => needed.push("labels"),
+            "labels.remove" => needed.push("label"),
+            "assignees.add" | "assignees.remove" => needed.push("assignees"),
+            _ => {}
+        }
+        schema(fields, &needed)
     }
 
     fn acts_as(&self) -> ActsAs {
@@ -433,28 +473,8 @@ impl Service for Hub {
         })
     }
 
-    fn reach<'a>(&'a self, target: &'a Target) -> Task<'a, Result<Option<Reach>>> {
-        Box::pin(async move {
-            let repo = self.repo(&target.name).await?;
-            // Another repository can get the name.
-            if repo.target.id != target.id {
-                return Err(GateError::UnknownTarget);
-            }
-            self.look_up_reach(&repo).await
-        })
-    }
-
-    fn read<'a>(&'a self, plan: &'a Plan, may: &'a May<'a>) -> Task<'a, Result<Value>> {
-        Box::pin(self.carry_out_reading(plan, may))
-    }
-
-    fn reword<'a>(
-        &'a self,
-        _target: &'a Target,
-        payload: &'a Value,
-        text: &'a str,
-    ) -> Task<'a, Result<Reworded>> {
-        Box::pin(async move { doing::reword(payload, text) })
+    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
+        Box::pin(self.carry_out_reading(plan))
     }
 
     fn perform<'a>(
@@ -487,14 +507,8 @@ impl Service for Hub {
 struct Known(BTreeMap<String, Option<Target>>);
 
 impl Known {
-    /// The target of the repository an item names by its address. Nothing
-    /// where it is not to be read.
-    async fn readable(
-        &mut self,
-        hub: &Hub,
-        address: &Value,
-        may: &May<'_>,
-    ) -> Result<Option<Target>> {
+    /// The target of the repository an item names by its address.
+    async fn readable(&mut self, hub: &Hub, address: &Value) -> Result<Option<Target>> {
         let path = address.as_str().and_then(|one| hub.rest.path_of(one));
         let Some([_, owner, name]) = path.as_deref() else {
             return Ok(None);
@@ -504,7 +518,7 @@ impl Known {
             return Ok(known.clone());
         }
         let target = match hub.repo(&name).await {
-            Ok(repo) => may(&repo.target)?.then_some(repo.target),
+            Ok(repo) => Some(repo.target),
             Err(GateError::ServiceUnreachable) => return Err(GateError::ServiceUnreachable),
             Err(_) => None,
         };

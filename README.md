@@ -5,16 +5,18 @@ limits you set.
 
 An assistant that can post in Slack can also post the wrong thing to the
 wrong people, and text it read somewhere can talk it into doing so. Gate
-keeps the keys where the assistant cannot reach them. The assistant asks,
-Gate decides. What only you see happens at once. What reaches others follows
-your rules first. Where no rule decides, a model may let pass what follows from
-your own words, and the rest waits for you. Everything is recorded, and nothing
-is sent twice.
+keeps the keys where the assistant cannot reach them. The assistant calls a
+tool, and Gate works out what that would do, whom it would reach and in whose
+name. Then it asks the hooks you gave it, does what they let pass, once, and
+records everything.
+
+**Gate judges nothing itself.** A hook is a program of yours, or a part of the
+program that runs Gate. Without one, whatever is asked for is done. Do not
+connect an account that matters before you have a hook that decides.
 
 Gate is a component of [Akasha](https://github.com/akasha-app/akasha), which
-starts the assistant, asks the model and shows you what waits. Gate itself talks
-to no model and works without Akasha too: whatever nobody judges waits for your
-command.
+runs it within itself, starts the assistant and brings the hook that asks a
+model and you.
 
 Gate is also the secretary's ear. What you write to it in Slack is kept
 before Slack is told that it arrived, and comes up again until somebody has
@@ -58,13 +60,6 @@ install -m 755 akasha-gate-*/akasha-gate "$HOME/.local/bin/akasha-gate"
 
 Put `$HOME/.local/bin` on the agent's `PATH`. The macOS release uses a
 self-signed certificate. See [signing and trust](docs/release.md#macos-signing).
-
-To teach an assistant how to use it, install its skill:
-
-```sh
-akasha-gate install skills "$HOME/.claude/skills"  # Claude Code
-akasha-gate install skills "$HOME/.agents/skills"  # Codex
-```
 
 ## Connect Slack
 
@@ -120,8 +115,7 @@ you do not finish.
 
 ### Either way
 
-The answer names the workspace, the app and you. The app greets you in a direct
-message. Invite it to the channels it should know about: `/invite @Akasha`.
+The answer names the workspace, the app and you. Invite the app to the channels it should know about: `/invite @Akasha`.
 
 To undo it, run `akasha-gate disconnect studio`. The app stays in Slack;
 delete it on <https://api.slack.com/apps>. To connect anew, also in another
@@ -142,15 +136,35 @@ new connection stands.
 
 What Gate does there appears as done by you. It comments and works on issues, and
 it cannot merge, push, release or delete. What was there before is not handed
-over; what comes from then on is, by your GitHub notifications. Connect it only
-with an Akasha that knows [changes](docs/spec/changes.md): an older one takes
-them for messages without a title or a place.
+over; what comes from then on is, by your GitHub notifications.
 
-To keep something from the assistant, name a repository or a whole owner:
+## Decide what may happen
+
+Name a program in `config.toml`, in `~/.local/share/akasha/gate` or, when
+`AKASHA_DIR` is set, in `$AKASHA_DIR/gate`:
+
+```toml
+[[hooks]]
+name = "mine"
+run = ["/usr/local/bin/may-it"]
+on = ["out"]
+```
+
+Gate starts it before every call, with what is to happen as JSON on its stdin,
+and does nothing unless it answers. This one lets the assistant read, and write
+to you, and nothing else:
 
 ```sh
-akasha-gate never hub "*" --to acme/payroll --to someone
+#!/bin/sh
+jq -c 'if .known.reads_only == true or .known.targets[0].name == "person"
+  then { answer: "pass" }
+  else { answer: "stop", code: "not_agreed" } end'
 ```
+
+A hook can also write the text anew, and be asked about what comes back and what
+arrives. [Hooks](docs/spec/hooks.md) has the whole format and every other
+setting. Gate reads the file when it starts; one it cannot use keeps it from
+starting.
 
 ## Live with it
 
@@ -158,63 +172,31 @@ akasha-gate never hub "*" --to acme/payroll --to someone
 akasha-gate status --text
 akasha-gate requests --state waiting --text
 akasha-gate request 12 --text          # the whole text and what happened
-akasha-gate approve 12@1
 akasha-gate record --text
 ```
 
-You decide in Akasha's Desk or with the command. Nothing you write in Slack
-approves a request; Gate only says there that something waits. To send your own
-text instead, add it: `approve 12@1 --text="..."`. To be asked less, or never:
-
-```sh
-akasha-gate allow studio message.post --to "#proofs" --per-day 5 --until 2027-03-31
-akasha-gate never studio "*" --to "#payroll"
-```
-
-The rules live in `rules.toml`, which you can also edit. What the model should go
-by, you write in sentences into `policy.md`. Both are in Gate's folder,
-`~/.local/share/akasha/gate`.
-
-Requests that wait for you expire 24 hours after they are made, or sooner if
-the assistant set an earlier deadline. Once a request is settled, Gate removes
-its text on a periodic check after 90 days have passed since the request was
-created. See [Configuration](#configuration) to change these defaults.
+The command shows and connects; it calls nothing and answers for no hook. A call
+that no hook answers ends after seven days, or sooner if the assistant said so.
+Texts of calls are removed 90 days after the call was made, unless you set
+another time.
 
 To remove a text that should not be kept, find what holds it and erase that:
 
 ```sh
 akasha-gate erase --find "some words of it"
-akasha-gate erase --ids request:12
+akasha-gate erase --ids call:12
 ```
 
-## Configuration
+## Run it within a program
 
-To change Gate's settings, create `config.toml` in
-`~/.local/share/akasha/gate`, or `$AKASHA_DIR/gate` when `AKASHA_DIR` is set.
-Gate reads it at startup; restart Gate after editing it. The file and every
-field are optional. Omitted fields use these defaults:
-
-| Setting | Default | Controls |
-| --- | --- | --- |
-| `question_hours` | `24` | Request lifetime in hours; an earlier deadline wins |
-| `questions` | `10` | Undecided requests across Gate, including those awaiting the model |
-| `content_days` | `90` | Retention in days for settled request text and retained copies of your words |
-| `arrivals` | `10000` | Arrivals from others waiting for Akasha |
-
-All values must be positive integers. Unknown fields or invalid values keep
-Gate from starting. Requests for the same subject share a limit of half
-`questions`, rounded up.
-
-Request text is removed only after settlement, using its creation time;
-retained copies of your words use the time they were kept. Removal happens on
-periodic checks. This does not erase request records or set a time limit on
-unconfirmed arrivals.
-
-Arrival overflow drops the oldest arrivals from others and reports a gap.
-Your own arrivals and gap notices do not count towards this limit and are not
-dropped by it.
-
-See [rules and settings](docs/spec/rules.md#settings) for the full format.
+The package `akasha-gate` is a library too. Start a `Gate` with a folder, a key,
+the connectors you want, your hooks and the names of whoever takes the events.
+Then call tools, open runs for an assistant, and fetch and confirm what arrived.
+[`tests/embedding.rs`](tests/embedding.rs) shows it at its smallest;
+[calls](docs/spec/calls.md), [hooks](docs/spec/hooks.md) and
+[events](docs/spec/events.md) say what it promises. Call `harden()` first: it
+keeps other programs from reading the keys out of yours, as far as the system
+allows.
 
 ## Keep the assistant out
 
@@ -222,10 +204,9 @@ Gate protects nothing from an assistant that runs as you without
 confinement: it could use your side of the command, or read the keychain.
 Whoever starts the assistant has to confine it so that it reaches
 
-- the directory of its own run's socket, and nothing else of Gate's folder,
-  `gate/` in `~/.local/share/akasha` or in the directory `AKASHA_DIR` names.
-  The other components keep their folders beside it, so never open that
-  directory as a whole
+- nothing of Gate's folder, `gate/` in `~/.local/share/akasha` or in the
+  directory `AKASHA_DIR` names. The other components keep their folders beside
+  it, so never open that directory as a whole
 - neither the keychain nor Gate's process
 - no network except what its model needs
 - none of the services you connected to the assistant's own account
@@ -249,18 +230,20 @@ the vault is lost, and you connect again with new tokens.
 
 ## What is untested
 
+Gate was rebuilt around hooks since it was last tried with a real service;
+what follows was seen with the version before. Since then everything was tried
+only against stand-ins.
+
 In one real workspace Gate connected, took in a message the person typed,
 answered in its thread, and posted once to a private channel after the person had
 agreed. Everything else was tried only against the stand-in, such as words in a
-channel that name the app and the message that says how much waits. The status
-that shows what the assistant does was seen in the direct message, and not yet
-tried in a channel. Two things in particular rest on Slack's documentation, which is
+channel that name the app. Two things in particular rest on Slack's documentation, which is
 silent or contradicts itself:
 
 - **How a message looks that a program posted in your name.** Until that is
   known, anything in the direct message that shows a sign of a program, or
-  lacks the sign of Slack's own apps, does not count as your words. The app
-  says so in the thread. If that happens to messages you typed, this is why.
+  lacks the sign of Slack's own apps, does not count as your words. If that
+  happens to messages you typed, this is why.
 - **Whether Slack lets an app leave a mark in its messages.** Gate uses it
   to find out whether a message arrived when the connection broke. Without
   it, Gate compares the text instead.
@@ -269,10 +252,6 @@ Connecting with one token was tried with a script that made the same calls to
 Slack, and not yet with Gate itself. Removing an app that was not connected, and
 asking Slack which app a connected account uses, were tried only against the
 stand-in.
-
-Slack does not say either whether an app may show its status in a channel
-without being an "agent" in its settings. Where it may not, you see no status
-and everything else works the same.
 
 One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
@@ -292,10 +271,8 @@ only that its log no longer named any.
 
 - [Concept](docs/concept.md): what Gate is, for whom and what it leaves to
   others
-- Specification: [requests and consent](docs/spec/requests.md),
-  [talking and listening](docs/spec/conversation.md),
-  [rules and settings](docs/spec/rules.md) and
-  [the command](docs/spec/command.md)
+- Specification: [calls](docs/spec/calls.md), [hooks](docs/spec/hooks.md),
+  [events](docs/spec/events.md) and [the command](docs/spec/command.md)
 - [Decisions](docs/adr/) behind them
 
 ## Develop

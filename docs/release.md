@@ -1,8 +1,8 @@
 # Release Gate
 
 From the root of a clean checkout, enter `nix develop` and run `just ci`.
-This builds a test archive in `dist/`, extracts it, and checks the version
-and the skill. The test archive uses the development toolchain. Never
+This builds a test archive in `dist/`, extracts it, starts the program in
+it and checks its version. The test archive uses the development toolchain. Never
 upload it.
 
 Keep the package version at `0.0.0`. Choose a new tag such as `v0.3.0` on a
@@ -20,7 +20,7 @@ failed job can leave a published release without assets. Rerun the workflow
 to replace the assets without changing the notes.
 
 Verify each checksum and compare `akasha-gate --version` with the tag
-without its leading `v`. Check that the archive holds the skill and no
+without its leading `v`. Check that the archive holds no
 keys, records or databases. The checksums detect corruption. They do not
 authenticate the publisher. No crates are published.
 

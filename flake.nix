@@ -70,7 +70,6 @@
                 ./src
                 ./crates
                 ./tests
-                ./skills
               ];
             };
             cargoExtraArgs = "--locked --bin akasha-gate";

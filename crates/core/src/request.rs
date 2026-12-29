@@ -1,221 +1,388 @@
-use akasha_gate_connector::service::{ActsAs, Facts, Reach, Reference, Target};
-use jiff::Timestamp;
+//! A call and an event as Gate keeps them.
+
+use crate::call::{
+    AccountRef, Author, Call, CallView, Caller, Known, Note, Provenance, Said, State,
+};
+use crate::event::{Event, EventKind};
+use crate::names::{CallId, Code};
+use akasha_gate_connector::service::Reference;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-/// How far an action goes, from the facts about it.
+/// How long a hook has for its answer.
+pub(crate) const QUESTION_LASTS: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+/// How a call stands for Gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Class {
-    Read,
-    /// Only the person sees it, and it can be undone.
-    Private,
-    /// Only the person sees it, and it cannot be undone.
-    Final,
-    /// Somebody else sees it or is told, which nothing takes back.
-    Reaching,
-}
-
-impl Class {
-    pub fn of(facts: Facts) -> Self {
-        match facts {
-            Facts {
-                only_reads: true, ..
-            } => Self::Read,
-            Facts {
-                reaches_others: Some(false),
-                can_be_undone: Some(true),
-                ..
-            } => Self::Private,
-            Facts {
-                reaches_others: Some(false),
-                ..
-            } => Self::Final,
-            _ => Self::Reaching,
-        }
-    }
-
-    pub fn asks(self) -> bool {
-        matches!(self, Self::Final | Self::Reaching)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    /// Waits for the model to compare it with what the person said.
-    Judging,
-    /// Waits for the person.
-    Waiting,
-    /// It may happen, and Gate looks once more before it acts.
-    Approved,
-    Refused,
+pub(crate) enum Stage {
+    /// Before the hooks.
+    Asking,
+    /// Recorded before the first byte leaves, of a reading as well.
+    Sending,
+    /// It was carried out, and its result is before the hooks.
+    Checking,
+    Done,
+    Stopped,
     Expired,
     Withdrawn,
-    /// Recorded before the first byte leaves.
-    Sending,
-    Done,
     /// The service refused, or it certainly never left.
     Failed,
     /// The connection broke or Gate stopped while sending.
     Unknown,
 }
 
-impl State {
+impl Stage {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Judging => "judging",
-            Self::Waiting => "waiting",
-            Self::Approved => "approved",
-            Self::Refused => "refused",
+            Self::Asking => "asking",
+            Self::Sending => "sending",
+            Self::Checking => "checking",
+            Self::Done => "done",
+            Self::Stopped => "stopped",
             Self::Expired => "expired",
             Self::Withdrawn => "withdrawn",
-            Self::Sending => "sending",
-            Self::Done => "done",
             Self::Failed => "failed",
             Self::Unknown => "unknown",
         }
     }
-
-    pub fn parse(name: &str) -> Option<Self> {
-        serde_json::from_value(name.into()).ok()
-    }
 }
 
-/// What settled whether the action may happen.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "by", rename_all = "snake_case")]
-pub enum Decision {
-    Class,
-    Rule {
-        rule: String,
-    },
-    /// The model found that it follows from the person's words or policy.
-    Model {
-        why: Option<String>,
-    },
-    Person {
-        answer: String,
-        via: String,
-        /// Whether they wrote the text anew.
-        #[serde(default)]
-        changed: bool,
-    },
-    /// The person refused the same action for the same work before.
-    EarlierAnswer {
-        request: i64,
-    },
-}
-
-/// What the model said about a request. Why is gone once it was erased.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Judged {
-    pub verdict: String,
-    pub why: Option<String>,
-}
-
-/// One request to act, in its present state.
+/// One call, in its present state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Request {
+pub(crate) struct Kept {
     #[serde(skip)]
     pub id: i64,
-    /// The task or conversation it belongs to.
+    /// The work it belongs to: a task, a conversation or an AI.
     pub subject: String,
-    /// The run or role it came from.
-    pub entrance: String,
-    pub account: String,
-    /// The connection of the account, which a new one under its name changes.
-    pub connection: String,
-    pub action: String,
-    /// Not known of a request from before Gate kept it.
-    #[serde(default, rename = "as")]
-    pub acts_as: Option<ActsAs>,
-    pub summary: String,
-    pub target: Target,
-    /// The thread of the target it replies in.
+    pub caller: Caller,
+    pub service: String,
+    pub account: AccountRef,
+    pub tool: String,
+    pub known: Known,
+    pub said: Said,
+    pub stage: Stage,
+    /// The hook that stopped it or kept its result back.
+    pub hook: Option<String>,
+    /// Why it stands where it stands.
+    pub code: Option<String>,
+    pub round: u32,
+    /// The hooks that let it pass in this round.
+    pub answered: Vec<String>,
+    /// When the open question was asked.
+    pub asked: Timestamp,
+    /// When Gate last looked what it would do.
+    pub planned: Timestamp,
+    /// Who wrote the arguments anew, until Gate has looked what they would do.
+    pub replan: Option<Rewritten>,
+    pub rewritten_by: Vec<String>,
+    pub withheld: bool,
+    /// A hook put something else in the place of the result. The reference
+    /// tells then what the hook did not hand out.
     #[serde(default)]
-    pub thread: Option<String>,
-    pub reach: Option<Reach>,
-    pub class: Class,
-    pub notifies: Vec<String>,
-    pub reason: Option<String>,
-    /// Whether the person can write its text anew.
-    pub editable: bool,
-    pub judged: Option<Judged>,
-    pub state: State,
-    /// Why it stands where it stands, as a bare code.
-    pub why: Option<String>,
-    pub decided: Option<Decision>,
-    pub decided_at: Option<Timestamp>,
-    pub outcome: Option<Reference>,
+    pub result_replaced: bool,
     /// What tells this action from every other one at the service.
     pub mark: String,
     /// Names the resolved action, to notice the same one asked again.
     pub digest: String,
+    /// The same as it was asked, where a hook wrote it anew.
+    pub asked_as: Option<String>,
+    pub reference: Option<Reference>,
     pub created: Timestamp,
     pub updated: Timestamp,
-    pub expires: Timestamp,
     pub sent_at: Option<Timestamp>,
-    /// Grows when what there is to decide on changes. A verdict and an answer
-    /// name the round they were given for.
-    pub round: u32,
-    /// No run waits for how it ends, so its end is an arrival.
+    /// Nobody waits for how it ends, so its end is an event.
     pub unattended: bool,
+    /// The hook that is asked now said that it takes long.
+    pub put_off: bool,
     /// Whether Gate looked for an action of unknown outcome.
     pub looked: bool,
-    /// The person took the refusal back.
-    pub lifted: bool,
-    /// The same action, asked before, that may have arrived after all.
     pub earlier: Option<i64>,
-    /// The run said that its work goes on with what becomes of it.
-    #[serde(default)]
-    pub goes_on: bool,
 }
 
-/// What a request carries, kept apart because it is removed sooner.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Content {
-    pub shows: String,
-    /// What it showed before the person wrote it anew.
-    #[serde(default)]
-    pub before: Option<String>,
-    pub payload: serde_json::Value,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Rewritten {
+    pub hook: String,
+    /// In a later round it is no answer any more.
+    pub round: u32,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_fact_nobody_could_establish_counts_as_the_stricter_one() {
-        let facts = |reaches_others, can_be_undone| Facts {
-            only_reads: false,
-            reaches_others,
-            can_be_undone,
-        };
-        assert_eq!(Class::of(facts(Some(false), Some(true))), Class::Private);
-        assert_eq!(Class::of(facts(Some(false), None)), Class::Final);
-        assert_eq!(Class::of(facts(Some(false), Some(false))), Class::Final);
-        assert_eq!(Class::of(facts(None, Some(true))), Class::Reaching);
-        assert_eq!(Class::of(facts(Some(true), Some(true))), Class::Reaching);
+impl Kept {
+    /// Whether Gate still has something to do for it.
+    pub fn is_open(&self) -> bool {
+        match self.stage {
+            Stage::Asking | Stage::Sending | Stage::Checking => true,
+            Stage::Unknown => !self.looked,
+            _ => false,
+        }
     }
 
-    #[test]
-    fn a_request_an_earlier_version_kept_can_still_be_read() {
-        let kept = r##"{
-            "subject": "task:t1", "entrance": "run:r", "account": "studio",
-            "connection": "c", "action": "message.post", "summary": "Post a message",
-            "target": { "id": "C1", "name": "#proofs" },
-            "reach": { "kind": "private channel", "people": 2, "outside": 0, "apps": 0,
-                       "members": ["U1", "U2"] },
-            "class": "reaching", "notifies": [], "reason": null, "editable": true,
-            "judged": null, "state": "waiting", "why": null, "decided": null,
-            "decided_at": null, "outcome": null, "mark": "m", "digest": "d",
-            "created": "2026-12-21T09:00:00Z", "updated": "2026-12-21T09:00:00Z",
-            "expires": "2026-12-22T09:00:00Z", "sent_at": null, "round": 1,
-            "unattended": false, "looked": false, "lifted": false, "earlier": null
-        }"##;
-        let request: Request = serde_json::from_str(kept).unwrap();
-        assert_eq!(request.acts_as, None);
-        assert!(!request.reach.unwrap().public);
+    /// Until when the open question can be answered.
+    pub fn until(&self) -> Timestamp {
+        let longest = self.asked + QUESTION_LASTS;
+        match (self.stage, self.said.until) {
+            // The result of what was done is wanted however late it is.
+            (Stage::Checking, _) | (_, None) => longest,
+            (_, Some(until)) => until.min(longest),
+        }
+    }
+
+    pub fn call(&self, content: Option<&Content>) -> Call {
+        let (who, name) = match &self.caller {
+            Caller::Run { .. } => (Author::Ai, Some("akasha".into())),
+            Caller::Ai { name, .. } => (Author::Ai, Some(name.clone())),
+            Caller::Akasha => (Author::Program, Some("akasha".into())),
+            Caller::Person => (Author::Person, None),
+        };
+        Call {
+            id: self.id.into(),
+            caller: self.caller.clone(),
+            provenance: Provenance {
+                who,
+                user: None,
+                name,
+                call: None,
+                rewritten_by: self.rewritten_by.clone(),
+            },
+            service: self.service.clone(),
+            account: self.account.clone(),
+            tool: self.tool.clone(),
+            arguments: content.map_or(Value::Null, |content| content.arguments.clone()),
+            said: self.said.clone(),
+            known: Some(Known {
+                shows: content.map(|content| content.shows.clone()),
+                ..self.known.clone()
+            }),
+            earlier: self.earlier.map(CallId::from),
+        }
+    }
+
+    pub fn state(&self, content: Option<&Content>) -> State {
+        let code = || Code::bare(self.code.as_deref().unwrap_or(self.stage.name()));
+        match self.stage {
+            Stage::Asking | Stage::Sending => State::Waiting,
+            Stage::Unknown if !self.looked => State::Waiting,
+            Stage::Unknown => State::Unknown,
+            Stage::Checking => State::Done {
+                result: Value::Null,
+                withheld: true,
+            },
+            Stage::Done => State::Done {
+                result: match self.withheld {
+                    true => Value::Null,
+                    false => self.result(content),
+                },
+                withheld: self.withheld,
+            },
+            Stage::Stopped => {
+                let hook = self.hook.clone().unwrap_or_default();
+                State::Stopped {
+                    say: content.and_then(|content| {
+                        let said = content.notes.iter().rev().find(|note| note.hook == hook);
+                        said.map(|note| note.say.clone())
+                    }),
+                    code: code(),
+                    hook,
+                }
+            }
+            Stage::Expired | Stage::Withdrawn | Stage::Failed => State::Failed { code: code() },
+        }
+    }
+
+    /// What came of it, as far as the hooks let it pass until now.
+    pub fn result(&self, content: Option<&Content>) -> Value {
+        content
+            .and_then(|content| content.result.clone())
+            .unwrap_or_else(|| json!(self.shown_reference()))
+    }
+
+    /// The reference, where the hooks left it as it was.
+    fn shown_reference(&self) -> Option<&Reference> {
+        let shown = !self.withheld && !self.result_replaced;
+        self.reference.as_ref().filter(|_| shown)
+    }
+
+    /// The event that tells how it ended.
+    pub fn outcome(&self, content: Option<&Content>, now: Timestamp) -> KeptEvent {
+        let state = self.state(content);
+        let mut body = json!({
+            "call": self.id.to_string(),
+            "subject": self.subject,
+            "caller": self.caller,
+            "tool": self.tool,
+            "target": self.known.target(),
+            "state": state.name(),
+            "withheld": self.withheld,
+            "hook": self.hook,
+            "code": match &state {
+                State::Failed { code } => Some(code.to_string()),
+                _ => self.code.clone(),
+            },
+            "reference": self.shown_reference(),
+            "changed": false,
+            "goes_on": self.said.goes_on,
+            "key": self.said.key,
+        });
+        if let Some(content) = content
+            && let Some(before) = &content.before
+        {
+            body["changed"] = true.into();
+            body["text_before"] = before.as_str().into();
+            body["text_sent"] = content.shows.as_str().into();
+        }
+        KeptEvent {
+            service: self.service.clone(),
+            call: Some(self.id),
+            ..KeptEvent::of_gate(
+                format!("call:{}:{}", self.id, state.name()),
+                self.account.clone(),
+                EventKind::Outcome,
+                now,
+                body,
+            )
+        }
+    }
+
+    pub fn view(&self, content: Option<&Content>, waits_for: Option<String>) -> CallView {
+        CallView {
+            call: self.call(content),
+            state: self.state(content),
+            round: self.round,
+            waits_for,
+            notes: content.map_or_else(Vec::new, |content| content.notes.clone()),
+            created: self.created,
+            updated: self.updated,
+        }
+    }
+}
+
+/// What a call carries, kept apart because it is removed sooner.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Content {
+    /// Null in what an earlier version kept.
+    #[serde(default)]
+    pub arguments: Value,
+    /// The arguments as the connector carries them out.
+    pub payload: Value,
+    pub shows: String,
+    /// What it showed before a hook wrote it anew.
+    #[serde(default)]
+    pub before: Option<String>,
+    #[serde(default)]
+    pub result: Option<Value>,
+    #[serde(default)]
+    pub notes: Vec<Note>,
+}
+
+/// Something that arrived.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct KeptEvent {
+    #[serde(skip)]
+    pub n: i64,
+    #[serde(skip)]
+    pub id: String,
+    #[serde(skip)]
+    pub arrived: Timestamp,
+    /// Whether the hooks let it pass.
+    #[serde(skip)]
+    pub ready: bool,
+    /// What it belongs to. Within it nothing overtakes something earlier.
+    #[serde(skip)]
+    pub place: Option<String>,
+    pub at: Timestamp,
+    pub service: String,
+    pub account: AccountRef,
+    pub kind: EventKind,
+    pub who: Author,
+    pub user: Option<String>,
+    pub name: Option<String>,
+    pub call: Option<i64>,
+    /// The reference it has at the service, where Gate surely made it.
+    pub own: Option<String>,
+    /// The same where that holds only if a call has it.
+    pub maybe_own: Option<String>,
+    /// The reference of what it answers.
+    pub below: Option<String>,
+    pub rewritten_by: Vec<String>,
+    pub round: u32,
+    pub answered: Vec<String>,
+    pub asked: Option<Timestamp>,
+    pub body: Value,
+}
+
+impl KeptEvent {
+    /// Something Gate itself has to say. No hook is asked about it.
+    pub fn of_gate(
+        id: String,
+        account: AccountRef,
+        kind: EventKind,
+        at: Timestamp,
+        body: Value,
+    ) -> Self {
+        Self {
+            n: 0,
+            id,
+            arrived: at,
+            ready: true,
+            place: None,
+            at,
+            service: String::new(),
+            account,
+            kind,
+            who: Author::Gate,
+            user: None,
+            name: None,
+            call: None,
+            own: None,
+            maybe_own: None,
+            below: None,
+            rewritten_by: Vec::new(),
+            round: 1,
+            answered: Vec::new(),
+            asked: None,
+            body,
+        }
+    }
+
+    pub fn shown(self) -> Event {
+        Event {
+            id: self.id.into(),
+            n: self.n.unsigned_abs(),
+            arrived: self.arrived,
+            at: self.at,
+            service: self.service,
+            account: self.account,
+            kind: self.kind,
+            provenance: Provenance {
+                who: self.who,
+                user: self.user,
+                name: self.name,
+                call: self.call.map(CallId::from),
+                rewritten_by: self.rewritten_by,
+            },
+            body: self.body,
+        }
+    }
+}
+
+/// Whose doing a message is. `by` is whose account typed it, where somebody
+/// did.
+pub(crate) fn whose(
+    kind: EventKind,
+    person: bool,
+    doubtful: bool,
+    own: bool,
+    by: &Value,
+) -> Author {
+    match by.as_str() {
+        _ if person => Author::Person,
+        // Who removed it is told by no service.
+        _ if doubtful || kind == EventKind::Delete => Author::Unknown,
+        _ if own => Author::Gate,
+        Some("other") => Author::Other,
+        // Their account, and still not certainly their words.
+        Some(_) => Author::Unknown,
+        None => Author::Program,
     }
 }

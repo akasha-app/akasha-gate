@@ -2,7 +2,7 @@
 //! tells it. The centre decides, records and keeps; the service names facts
 //! and carries out.
 
-use crate::error::{GateError, Result};
+use crate::error::Result;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,8 +40,7 @@ pub trait Connector: Send + Sync {
         true
     }
 
-    /// The reading that shows what arrives as well. A rule that forbids it for
-    /// a place keeps back what arrives from there.
+    /// The action that reads what is said where things arrive from.
     fn reading(&self) -> &'static str {
         "messages.list"
     }
@@ -117,8 +116,20 @@ pub struct SignedIn {
     pub identity: String,
     /// What the service needs to know again later. It holds no key.
     pub profile: Value,
-    /// What the person checks: whom and what Gate signed in as.
+    /// What the person checks: whom and what Gate signed in as. It is read as
+    /// a [`SignedInAs`].
     pub shows: Value,
+    /// Where taking the direct conversation begins, where there is one.
+    pub position: Option<String>,
+}
+
+/// Whom and what Gate signed in as, as far as the service tells.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SignedInAs {
+    pub workspace: Option<String>,
+    pub app: Option<String>,
+    pub person: Option<Who>,
 }
 
 /// One connected account.
@@ -126,10 +137,13 @@ pub trait Service: Send + Sync {
     /// Every action Gate has code for, and whether it only reads.
     fn actions(&self) -> &'static [(&'static str, bool)];
 
+    /// Which arguments an action takes, as a JSON schema.
+    fn schema(&self, action: &str) -> Value;
+
     /// In whose name what Gate does appears there.
     fn acts_as(&self) -> ActsAs;
 
-    /// Looks up what a name in a rule stands for.
+    /// Looks up what a name stands for.
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>>;
 
     /// Resolves and renders an action and establishes the facts about it.
@@ -140,23 +154,8 @@ pub trait Service: Send + Sync {
         caller: &'a Caller,
     ) -> Task<'a, Result<Plan>>;
 
-    /// Looks up again who a target reaches.
-    fn reach<'a>(&'a self, target: &'a Target) -> Task<'a, Result<Option<Reach>>>;
-
-    /// Carries out a planned reading. Where it spans more than the target of
-    /// the plan, only what `may` be read is in the answer.
-    fn read<'a>(&'a self, plan: &'a Plan, may: &'a May<'a>) -> Task<'a, Result<Value>>;
-
-    /// Renders a planned action anew with a text the person wrote. Only plans
-    /// that are `editable` get here.
-    fn reword<'a>(
-        &'a self,
-        _target: &'a Target,
-        _payload: &'a Value,
-        _text: &'a str,
-    ) -> Task<'a, Result<Reworded>> {
-        Box::pin(async { Err(GateError::malformed("the text of this action is fixed")) })
-    }
+    /// Carries out a planned reading.
+    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>>;
 
     /// Carries out exactly what was planned, leaving `mark` in it where the
     /// service allows one.
@@ -178,14 +177,9 @@ pub trait Service: Send + Sync {
         since: Timestamp,
     ) -> Task<'a, Result<Option<Reference>>>;
 
-    /// Shows at a thread what the assistant does, or nothing any more. Where
-    /// the service cannot show such a thing, nothing happens.
-    fn status<'a>(&'a self, _at: &'a Place, _text: Option<&'a str>) -> Task<'a, Result<()>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    /// The direct conversation with the person, where the service has one.
-    fn person(&self) -> Option<&dyn Person> {
+    /// The channel of the direct conversation with the person, where the
+    /// service has one.
+    fn direct(&self) -> Option<&str> {
         None
     }
 
@@ -194,66 +188,6 @@ pub trait Service: Send + Sync {
     fn listen(self: Arc<Self>, _ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
         None
     }
-}
-
-/// Whether the rules let Gate read this.
-pub type May<'a> = dyn Fn(&Target) -> Result<bool> + Send + Sync + 'a;
-
-/// The direct conversation with the person.
-pub trait Person: Send + Sync {
-    /// The channel of the conversation.
-    fn channel(&self) -> &str;
-
-    /// Says something in Gate's name and returns where it stands.
-    fn tell<'a>(
-        &'a self,
-        note: &'a Note,
-        thread: Option<&'a str>,
-        mark: &'a str,
-    ) -> Task<'a, Result<String>> {
-        self.tell_in(self.channel(), note, thread, mark)
-    }
-
-    /// The same in another conversation the app takes part in.
-    fn tell_in<'a>(
-        &'a self,
-        channel: &'a str,
-        note: &'a Note,
-        thread: Option<&'a str>,
-        mark: &'a str,
-    ) -> Task<'a, Result<String>>;
-
-    /// Writes something Gate said anew, in its place.
-    fn restate<'a>(&'a self, at: &'a str, note: &'a Note, mark: &'a str) -> Task<'a, Result<()>> {
-        self.restate_in(self.channel(), at, note, mark)
-    }
-
-    fn restate_in<'a>(
-        &'a self,
-        channel: &'a str,
-        at: &'a str,
-        note: &'a Note,
-        mark: &'a str,
-    ) -> Task<'a, Result<()>>;
-
-    /// Takes away something Gate said.
-    fn take_back<'a>(&'a self, at: &'a str) -> Task<'a, Result<()>>;
-
-    /// Finds a message of Gate's own by its mark.
-    fn told<'a>(
-        &'a self,
-        thread: Option<&'a str>,
-        mark: &'a str,
-    ) -> Task<'a, Result<Option<String>>> {
-        self.told_in(self.channel(), thread, mark)
-    }
-
-    fn told_in<'a>(
-        &'a self,
-        channel: &'a str,
-        thread: Option<&'a str>,
-        mark: &'a str,
-    ) -> Task<'a, Result<Option<String>>>;
 }
 
 /// What arrives is given to this. When a call returns without an error, it
@@ -300,6 +234,16 @@ pub struct Target {
     /// Whether it may lie in more than that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsure: bool,
+    /// The thread of it that is replied in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+}
+
+/// Somebody or a group at a service.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Who {
+    pub id: String,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,53 +290,23 @@ impl Reach {
 pub struct Plan {
     pub action: String,
     pub target: Target,
-    /// The thread of the target it replies in.
-    pub thread: Option<String>,
     pub reach: Option<Reach>,
     pub facts: Facts,
     /// What is done, such as “Post a message”.
     pub summary: String,
     /// Whom the content notifies besides those who read the target.
-    pub notifies: Vec<String>,
+    pub notifies: Vec<Who>,
     /// The content as it will be sent, for the person to read.
     pub shows: String,
     /// The same for the service. That of a reading is recorded for good, so
     /// that a text in it, such as what is searched for, belongs in `shows`.
     pub payload: Value,
-    /// Whether `shows` is a text that can be exchanged for another.
-    pub editable: bool,
+    /// Where in the input the text stands that a person may write anew, as a
+    /// JSON pointer.
+    pub text_at: Option<String>,
 }
 
-/// What exchanging the text of an action changed about it.
-#[derive(Debug, Clone)]
-pub struct Reworded {
-    pub notifies: Vec<String>,
-    pub shows: String,
-    pub payload: Value,
-}
-
-/// Something Gate says itself.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Note {
-    pub text: String,
-    /// An address to open, which the caller has checked.
-    pub link: Option<String>,
-    /// A word that takes the place of Gate's name above it. Only a fixed one,
-    /// so that nobody can make a message pass for Gate's.
-    pub heading: Option<&'static str>,
-}
-
-impl From<&str> for Note {
-    fn from(text: &str) -> Self {
-        Self {
-            text: text.into(),
-            ..Self::default()
-        }
-    }
-}
-
-/// `None` is a fact that could not be established, and counts as the
-/// stricter answer.
+/// `None` is a fact that could not be established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     pub only_reads: bool,
@@ -475,13 +389,9 @@ pub struct Arrival {
     pub whose: Whose,
     /// Whether it came in the direct conversation with the person.
     pub direct: bool,
-    /// Whether it named the secretary, or was said where only it reads.
-    pub named: bool,
     pub conversation: Place,
     /// The message its thread began with, as a [`Reference`] names it.
     pub below: Option<String>,
-    /// The channel or similar it arrived in, for the rules.
-    pub target: Target,
     /// Orders arrivals in the direct conversation, for catching up.
     pub position: Option<String>,
     /// What the reader is given. `text` holds the words and nothing else when
@@ -516,12 +426,12 @@ pub struct Change {
     /// `changed`.
     pub what: String,
     pub item: Item,
-    /// What the item lies in, for the rules.
+    /// What the item lies in.
     pub target: Target,
     pub user: Option<String>,
     pub user_name: Option<String>,
     /// Whose account did it, where the service says so.
-    pub by: Option<Who>,
+    pub by: Option<Side>,
     pub text: String,
     pub link: Option<String>,
     /// Whether the service says that it is meant for the person.
@@ -531,9 +441,10 @@ pub struct Change {
     pub own: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Whose account something was done with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Who {
+pub enum Side {
     Person,
     Other,
 }

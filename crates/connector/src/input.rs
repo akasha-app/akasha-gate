@@ -1,7 +1,18 @@
 //! What a caller hands to an action.
 
 use crate::error::{GateError, Result};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
+
+/// The schema of an input that holds texts of these names.
+pub fn schema(fields: &[&str], needed: &[&str]) -> Value {
+    let text = |name: &&str| ((*name).into(), json!({ "type": "string", "minLength": 1 }));
+    json!({
+        "type": "object",
+        "properties": fields.iter().map(text).collect::<Map<_, _>>(),
+        "required": needed,
+        "additionalProperties": false,
+    })
+}
 
 /// The named texts of an input, and nothing Gate would have to overlook.
 pub struct Fields<'a>(&'a Value);

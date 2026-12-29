@@ -71,10 +71,6 @@ pub struct Room {
     pub faults: HashMap<String, VecDeque<Fault>>,
     pub calls: Vec<String>,
     pub no_metadata: bool,
-    /// What the app was asked to show at which thread, in order.
-    pub statuses: Vec<(String, String, String)>,
-    /// What stands at a thread now.
-    pub status: BTreeMap<(String, String), String>,
     /// What Slack says the app may do, where it says so.
     pub granted: Option<&'static str>,
     pub apps: BTreeMap<String, App>,
@@ -150,8 +146,8 @@ impl Workspace {
         format!("http://{}/api", self.address)
     }
 
-    pub fn connector(&self) -> Arc<dyn akasha_gate::service::Connector> {
-        Arc::new(akasha_gate::slack::Slack::at(
+    pub fn connector(&self) -> Arc<dyn akasha_gate_connector::service::Connector> {
+        Arc::new(akasha_gate_connector_slack::Slack::at(
             self.api(),
             Duration::from_millis(400),
             Duration::from_millis(50),
@@ -270,18 +266,6 @@ impl Workspace {
         let now = room.next_time();
         json!({ "type": "message", "subtype": "message_deleted", "channel": channel,
                 "ts": now, "event_ts": now, "deleted_ts": time, "previous_message": before })
-    }
-
-    /// What the app shows at a thread now.
-    pub fn status(&self, channel: &str, thread: &str) -> Option<String> {
-        let at = (channel.into(), thread.into());
-        self.room.lock().unwrap().status.get(&at).cloned()
-    }
-
-    /// Every status the app ever set, the empty ones included.
-    pub fn statuses(&self) -> Vec<String> {
-        let room = self.room.lock().unwrap();
-        room.statuses.iter().map(|one| one.2.clone()).collect()
     }
 
     pub fn send_event(&self, event: Value) {
@@ -541,10 +525,8 @@ impl Room {
                     }
                     message["metadata"] = serde_json::from_str(metadata).unwrap();
                 }
-                self.dress(&mut message, form)?;
                 if let Some(thread) = field("thread_ts") {
                     message["thread_ts"] = thread.into();
-                    self.status.remove(&(channel.clone(), thread.into()));
                 }
                 let time = self.next_time();
                 message["ts"] = time.clone().into();
@@ -555,88 +537,8 @@ impl Room {
                 self.event(message);
                 Ok(json!({ "ts": time, "channel": channel }))
             }
-            "chat.update" => {
-                let mut new = json!({});
-                self.dress(&mut new, form)?;
-                let channel = channel()?;
-                let time = need("ts")?;
-                let text = need("text")?;
-                let message = self
-                    .messages
-                    .get_mut(&channel)
-                    .and_then(|all| all.iter_mut().find(|one| one["ts"] == time))
-                    .ok_or("message_not_found")?;
-                message["text"] = text.into();
-                message["blocks"] = new["blocks"].clone();
-                Ok(json!({ "ts": time }))
-            }
-            "chat.delete" => {
-                let time = need("ts")?;
-                let all = self.messages.get_mut(&channel()?);
-                let all = all.ok_or("channel_not_found")?;
-                let before = all.len();
-                all.retain(|one| one["ts"] != time);
-                match all.len() < before {
-                    true => Ok(json!({ "ts": time })),
-                    false => Err("message_not_found".into()),
-                }
-            }
-            "assistant.threads.setStatus" => {
-                let channel = need("channel_id")?.to_owned();
-                let thread = need("thread_ts")?.to_owned();
-                let status = need("status")?;
-                // What people see is the loading message, not the status.
-                let text = match form.get("loading_messages") {
-                    Some(list) => {
-                        let list: Vec<String> =
-                            serde_json::from_str(list).map_err(|_| "invalid_arguments")?;
-                        let fits = |one: &String| (1..=50).contains(&one.chars().count());
-                        if list.is_empty() || list.len() > 10 || !list.iter().all(fits) {
-                            return Err("invalid_arguments".into());
-                        }
-                        list[0].clone()
-                    }
-                    None if status.is_empty() => String::new(),
-                    None => "is working…".into(),
-                };
-                if self.find(&channel, &thread).is_none() {
-                    return Err("invalid_thread_ts".into());
-                }
-                let at = (channel.clone(), thread.clone());
-                self.statuses.push((channel, thread, text.clone()));
-                match text.is_empty() {
-                    true => self.status.remove(&at),
-                    false => self.status.insert(at, text),
-                };
-                Ok(json!({}))
-            }
             _ => Err("unknown_method".into()),
         }
-    }
-
-    /// Takes the blocks, within the limits Slack documents.
-    fn dress(&self, message: &mut Value, form: &HashMap<String, String>) -> Result<(), String> {
-        let Some(blocks) = form.get("blocks") else {
-            return Ok(());
-        };
-        let blocks: Value = serde_json::from_str(blocks).map_err(|_| "invalid_blocks_format")?;
-        let list = blocks.as_array().ok_or("invalid_blocks")?;
-        let fine = list.len() <= 50
-            && list.iter().all(|block| {
-                let length = |text: &Value| text.as_str().unwrap_or_default().chars().count();
-                length(&block["block_id"]) <= 255
-                    && match block["type"].as_str() {
-                        Some("header") => (1..=150).contains(&length(&block["text"]["text"])),
-                        Some("section") => (1..=3000).contains(&length(&block["text"]["text"])),
-                        Some("rich_text") => true,
-                        _ => false,
-                    }
-            });
-        if !fine {
-            return Err("invalid_blocks".into());
-        }
-        message["blocks"] = blocks;
-        Ok(())
     }
 
     fn without_metadata(

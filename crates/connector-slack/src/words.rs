@@ -1,7 +1,7 @@
 //! What a message event is, and whose words it holds.
 
-use super::{Profile, show};
-use akasha_gate_connector::service::{Arrival, Place, Target, What, Whose};
+use super::{Profile, mention};
+use akasha_gate_connector::service::{Arrival, Place, What, Whose};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -50,9 +50,8 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
     let time = message["ts"].as_str()?;
     let user = message["user"].as_str();
     let own = user == Some(&profile.bot_user) || message["bot_id"] == profile.bot.as_str();
-    if own && (direct || show::is_note(message)) {
-        // Gate's record has these already, and what Gate says itself is no
-        // news to anybody.
+    if own && direct {
+        // Gate's record has these already.
         return None;
     }
     let name = format!("{channel}:{time}");
@@ -74,7 +73,7 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
     let text = message["text"].as_str().unwrap_or_default();
     let written = split(text).0;
     // Named in a quotation, the secretary is spoken about and not to.
-    let mentions = show::mentions(&written).contains(&('@', profile.bot_user.clone()));
+    let mentions = mention::mentions(&written).contains(&('@', profile.bot_user.clone()));
     let named = direct || mentions;
     let by_person = user == Some(&profile.person)
         && (what != What::Edit || message["edited"]["user"] == profile.person.as_str());
@@ -97,6 +96,7 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
         "user": user,
         "by": typed_by(message, own, &profile.person),
         "mentions": mentions,
+        "named": named,
         "text": if whose == Whose::Person { written.as_str() } else { text },
         "material": material(message),
     });
@@ -112,17 +112,12 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
         message: name,
         whose,
         direct,
-        named,
         conversation: Place {
             account: account.into(),
             channel: channel.into(),
             thread: thread.into(),
         },
         below: (thread != time).then(|| format!("{channel}/{thread}")),
-        target: Target {
-            id: channel.into(),
-            ..Target::default()
-        },
         position: direct.then(|| at.max(time).into()),
         body,
     })
@@ -203,7 +198,8 @@ mod tests {
     }
 
     fn named(event: &Value) -> Option<(Whose, bool)> {
-        arrival("studio", &profile(), event).map(|arrival| (arrival.whose, arrival.named))
+        arrival("studio", &profile(), event)
+            .map(|arrival| (arrival.whose, arrival.body["named"] == true))
     }
 
     #[test]
@@ -301,31 +297,14 @@ mod tests {
     }
 
     #[test]
-    fn what_gate_says_itself_in_a_channel_is_no_arrival() {
-        let note = json!({ "type": "message", "channel": "C1", "user": "UBOT", "bot_id": "B1",
-                           "ts": "1797671857.000100", "thread_ts": "1797671800.000100",
-                           "text": "The answer was sent.",
-                           "blocks": [{ "type": "header", "block_id": "m",
-                                        "text": { "type": "plain_text", "text": "Sent" } }] });
-        assert!(arrival("studio", &profile(), &note).is_none());
-        let mut inner = note.clone();
-        inner.as_object_mut().unwrap().remove("channel");
-        for changed in [
-            json!({ "type": "message", "subtype": "message_changed", "channel": "C1",
-                    "message": inner, "ts": "1797671900.000100" }),
-            json!({ "type": "message", "subtype": "message_deleted", "channel": "C1",
-                    "previous_message": inner, "ts": "1797671900.000100" }),
-        ] {
-            assert!(
-                arrival("studio", &profile(), &changed).is_none(),
-                "{changed}"
-            );
-        }
-        // What the secretary posted through Gate arrives, as the app's.
-        let mut answer = note;
-        answer.as_object_mut().unwrap().remove("blocks");
-        let arrived = arrival("studio", &profile(), &answer).unwrap();
+    fn what_was_posted_through_gate_arrives_from_a_channel_and_not_from_the_direct_conversation() {
+        let mut posted = json!({ "type": "message", "channel": "C1", "user": "UBOT",
+                                 "bot_id": "B1", "ts": "1797671857.000100",
+                                 "text": "The answer was sent." });
+        let arrived = arrival("studio", &profile(), &posted).unwrap();
         assert_eq!(arrived.body["own"], "C1/1797671857.000100");
+        posted["channel"] = "D1".into();
+        assert!(arrival("studio", &profile(), &posted).is_none());
     }
 
     #[test]

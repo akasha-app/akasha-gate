@@ -10,7 +10,7 @@ pub const KEY_VARIABLE: &str = "AKASHA_GATE_KEY";
 /// A place that keeps the master key. Tests use one of their own: the
 /// person's keychain is not theirs to write to.
 pub trait KeyStore: Send + Sync {
-    fn load(&self) -> Result<Option<String>>;
+    fn load(&self) -> Result<Option<MasterKey>>;
     fn save(&self, key: &str) -> Result<()>;
 }
 
@@ -18,7 +18,7 @@ pub trait KeyStore: Send + Sync {
 /// whose key is gone is never given a new one, which would hide the loss.
 pub fn master_key(store: &dyn KeyStore, vault: &Path) -> Result<MasterKey> {
     if let Some(key) = store.load()? {
-        return MasterKey::parse(&key);
+        return Ok(key);
     }
     if Vault::exists(vault) {
         return Err(GateError::MasterKey(
@@ -44,34 +44,36 @@ pub fn system(dir: &Path) -> Result<Box<dyn KeyStore>> {
         let key = key
             .into_string()
             .map_err(|_| GateError::MasterKey("AKASHA_GATE_KEY is not an age key"))?;
-        return Ok(Box::new(Given(key)));
+        return Ok(Box::new(Given(MasterKey::parse(&key)?)));
     }
-    keychain(&crate::root::vault(dir))
+    keychain(dir)
 }
 
-struct Given(String);
+/// A master key whoever starts Gate holds already.
+pub struct Given(pub MasterKey);
 
 impl KeyStore for Given {
-    fn load(&self) -> Result<Option<String>> {
+    fn load(&self) -> Result<Option<MasterKey>> {
         Ok(Some(self.0.clone()))
     }
 
     fn save(&self, _key: &str) -> Result<()> {
-        Err(GateError::MasterKey("AKASHA_GATE_KEY holds no key"))
+        Err(GateError::MasterKey("the key given cannot be exchanged"))
     }
 }
 
+/// The system's keychain, where it has one.
 #[cfg(target_os = "macos")]
-fn keychain(vault: &Path) -> Result<Box<dyn KeyStore>> {
+pub fn keychain(dir: &Path) -> Result<Box<dyn KeyStore>> {
     // Two directories are two Gates, so a trial never takes the key of the
     // real one or leaves its own in that place.
     Ok(Box::new(Keychain {
-        account: vault.to_string_lossy().into_owned(),
+        account: crate::root::vault(dir).to_string_lossy().into_owned(),
     }))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn keychain(_vault: &Path) -> Result<Box<dyn KeyStore>> {
+pub fn keychain(_dir: &Path) -> Result<Box<dyn KeyStore>> {
     Err(GateError::MasterKey(
         "set AKASHA_GATE_KEY; `akasha-gate key` prints a new one",
     ))
@@ -87,13 +89,13 @@ const KEYCHAIN_SERVICE: &str = "akasha-gate";
 
 #[cfg(target_os = "macos")]
 impl KeyStore for Keychain {
-    fn load(&self) -> Result<Option<String>> {
+    fn load(&self) -> Result<Option<MasterKey>> {
         use security_framework::passwords::get_generic_password;
         const NOT_FOUND: i32 = -25300;
         match get_generic_password(KEYCHAIN_SERVICE, &self.account) {
             Ok(key) => String::from_utf8(key)
-                .map(Some)
-                .map_err(|_| GateError::MasterKey("the keychain item is damaged")),
+                .map_err(|_| GateError::MasterKey("the keychain item is damaged"))
+                .and_then(|key| MasterKey::parse(&key).map(Some)),
             Err(error) if error.code() == NOT_FOUND => Ok(None),
             Err(_) => Err(GateError::MasterKey(
                 "the keychain did not give it out; is it locked?",
@@ -117,8 +119,9 @@ mod tests {
     struct Pocket(Mutex<Option<String>>);
 
     impl KeyStore for Pocket {
-        fn load(&self) -> Result<Option<String>> {
-            Ok(self.0.lock().unwrap().clone())
+        fn load(&self) -> Result<Option<MasterKey>> {
+            let kept = self.0.lock().unwrap();
+            kept.as_deref().map(MasterKey::parse).transpose()
         }
         fn save(&self, key: &str) -> Result<()> {
             *self.0.lock().unwrap() = Some(key.into());
@@ -146,6 +149,6 @@ mod tests {
             master_key(&emptied, dir.path()),
             Err(GateError::MasterKey(_))
         ));
-        assert_eq!(emptied.load().unwrap(), None);
+        assert!(emptied.load().unwrap().is_none());
     }
 }

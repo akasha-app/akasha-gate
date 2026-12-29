@@ -1,17 +1,57 @@
-//! Holds the accounts of a person, applies the limits they set and is the
-//! only way from their assistant to outside services.
+//! Gate for a program that runs it within itself: it holds the accounts of a
+//! person, and asks the hooks of that program before anything goes out and
+//! before anything comes in.
+//!
+//! No key can be read here. The master key goes in and never out, and the keys
+//! of the accounts have no name in this crate:
+//!
+//! ```
+//! let key = akasha_gate::MasterKey::parse(&akasha_gate::MasterKey::generate())?;
+//! assert!(!format!("{key:?}").contains("AGE-SECRET-KEY"));
+//! # Ok::<(), akasha_gate::GateError>(())
+//! ```
+//!
+//! ```compile_fail,E0616
+//! let key = akasha_gate::MasterKey::parse(&akasha_gate::MasterKey::generate()).unwrap();
+//! let _ = key.0;
+//! ```
+//!
+//! ```compile_fail,E0277
+//! let key = akasha_gate::MasterKey::parse(&akasha_gate::MasterKey::generate()).unwrap();
+//! let _ = format!("{key}");
+//! ```
+//!
+//! ```compile_fail,E0277
+//! fn stored(_: impl serde::Serialize) {}
+//! stored(akasha_gate::MasterKey::parse(&akasha_gate::MasterKey::generate()).unwrap());
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use akasha_gate::Keys;
+//! ```
+//!
+//! Nobody but Gate says who asks for something:
+//!
+//! ```compile_fail,E0423
+//! let _ = akasha_gate::Asker(());
+//! ```
 
-mod entrance;
+mod gate;
 mod harden;
-mod root;
+mod services;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 
-pub use akasha_gate_connector::error::*;
-pub use akasha_gate_connector::{polling, service, text};
-pub use akasha_gate_connector_github as github;
-pub use akasha_gate_connector_slack as slack;
-pub use akasha_gate_core::{Clock, Entrance, Gate, Role, Settings, Watch, parse, socket};
+pub use akasha_gate_connector::error::{GateError, Result};
+pub use akasha_gate_connector::service::{ActsAs, Reach, Reference, SignedInAs, Target, Task, Who};
+pub use akasha_gate_core::erase;
+pub use akasha_gate_core::{
+    About, Account, AccountId, AccountRef, AiId, Answer, Asked, Asker, Author, Call, CallId,
+    CallView, Caller, CaughtUp, Code, Ended, Entry, Event, EventId, EventKind, EventMark, Filter,
+    HeldEvent, Hook, Known, LedgerFilter, Note, Outcome, Provenance, Question, ReceiverName,
+    Request, RunId, RunToken, Said, State, Status, Subject, Tool, Waiting,
+};
 pub use akasha_gate_vault::MasterKey;
-pub use akasha_gate_vault::keys;
-pub use entrance::{SOCKET_VARIABLE, ask};
+pub use gate::*;
 pub use harden::harden;
-pub use root::directory;

@@ -44,62 +44,31 @@ fn hidden(one: char) -> bool {
 /// An answer in lines instead of JSON.
 pub fn render(answer: &Value) -> String {
     let mut out = String::new();
-    if let Some(requests) = answer["requests"].as_array() {
-        for request in requests {
-            summary(&mut out, request);
+    if let Some(calls) = answer["calls"].as_array() {
+        for call in calls {
+            summary(&mut out, call);
         }
-        if requests.is_empty() {
-            out += "no requests\n";
+        if calls.is_empty() {
+            out += "no calls\n";
         }
-    } else if answer["judge"].is_array() {
-        for (list, title) in [("judge", "for the model"), ("waiting", "for you")] {
-            let _ = writeln!(out, "{title}:");
-            for request in answer[list].as_array().into_iter().flatten() {
-                summary(&mut out, request);
-            }
+    } else if answer["call"].is_object() {
+        let call = &answer["call"];
+        summary(&mut out, call);
+        details(&mut out, call);
+        match call["known"]["shows"].as_str() {
+            Some(shows) => framed(&mut out, "what is sent, whole", shows),
+            None => out += "  its text was removed\n",
         }
-    } else if let Some(policy) = answer["policy"].as_str() {
-        for line in policy.lines() {
-            let _ = writeln!(out, "{}", visible(line));
+        if let Some(reason) = call["said"]["reason"].as_str() {
+            framed(&mut out, "why, in the words of whoever called", reason);
         }
-    } else if answer["request"].is_object() {
-        let request = &answer["request"];
-        summary(&mut out, request);
-        details(&mut out, request);
-        match answer["content"].as_str() {
-            Some(content) => framed(&mut out, "what is sent, whole", content),
-            None if !answer["content"].is_null() || answer["record"].is_array() => {
-                out += "  its text was removed\n";
-            }
-            None => {}
-        }
-        if let Some(reason) = request["reason"].as_str() {
-            framed(&mut out, "why, in the words of the secretary", reason);
-        }
-        for words in answer["words"].as_array().into_iter().flatten() {
-            let text = words["text"].as_str().unwrap_or_default();
-            framed(&mut out, &format!("you said {}", time(&words["at"])), text);
-        }
-        if let Some(why) = request["judged"]["why"].as_str() {
-            let title = format!("the model says {}", word(&request["judged"]["verdict"]));
-            framed(&mut out, &title, why);
+        for note in call["notes"].as_array().into_iter().flatten() {
+            let title = format!("the hook {} says", word(&note["hook"]));
+            framed(&mut out, &title, note["say"].as_str().unwrap_or_default());
         }
         entries(&mut out, &answer["record"]);
     } else if answer["record"].is_array() {
         entries(&mut out, &answer["record"]);
-    } else if let Some(rules) = answer["rules"].as_array() {
-        for rule in rules {
-            let _ = writeln!(
-                out,
-                "{}  {}",
-                rule["number"],
-                visible(rule["rule"].as_str().unwrap_or_default())
-            );
-        }
-        if rules.is_empty() {
-            out += "no rules\n";
-        }
-        let _ = writeln!(out, "in {}", answer["file"].as_str().unwrap_or_default());
     } else {
         tree(&mut out, answer, 0);
     }
@@ -113,28 +82,39 @@ fn word(value: &Value) -> String {
     visible(value.as_str().unwrap_or_default()).replace('\n', " ")
 }
 
-fn summary(out: &mut String, request: &Value) {
-    let _ = writeln!(
+fn summary(out: &mut String, call: &Value) {
+    let _ = write!(
         out,
         "{}  [{}] {} to {} on {}",
-        word(&request["ref"]),
-        word(&request["state"]),
-        word(&request["summary"]),
-        word(&request["target"]["name"]),
-        word(&request["account"])
+        word(&call["id"]),
+        word(&call["state"]),
+        word(&call["known"]["summary"]),
+        word(&call["known"]["targets"][0]["name"]),
+        word(&call["account"]["name"])
     );
+    for (title, value) in [("hook", &call["hook"]), ("code", &call["code"])] {
+        if !value.is_null() {
+            let _ = write!(out, "  {title}={}", word(value));
+        }
+    }
+    if !call["waits_for"].is_null() {
+        let _ = write!(out, "  waits for {}", word(&call["waits_for"]));
+    }
+    out.push('\n');
 }
 
-fn details(out: &mut String, request: &Value) {
-    let whose = match request["as"].as_str() {
+fn details(out: &mut String, call: &Value) {
+    let known = &call["known"];
+    let whose = match known["acts_as"].as_str() {
         Some("person") => "done by you",
         Some("app") => "done by the assistant",
         _ => "not known",
     };
     let _ = writeln!(out, "  appears as: {whose}");
-    if request["reach"]["public"] == true {
-        let _ = writeln!(out, "  reaches: {}", word(&request["reach"]["kind"]));
-    } else if let Some(reach) = request["reach"].as_object() {
+    let reach = &known["reach"];
+    if reach["public"] == true {
+        let _ = writeln!(out, "  reaches: {}", word(&reach["kind"]));
+    } else if reach.is_object() {
         let _ = writeln!(
             out,
             "  reaches: {}, {} people, {} from outside, {} apps",
@@ -143,27 +123,37 @@ fn details(out: &mut String, request: &Value) {
             reach["outside"],
             reach["apps"]
         );
-    }
-    if request["reach"].is_null() && request["class"] == "reaching" {
+    } else if known["reaches_others"] != false {
         *out += "  reaches: Gate could not find out who can see it\n";
     }
-    if let Some(earlier) = request["earlier"].as_i64() {
+    if let Some(earlier) = call["earlier"].as_str() {
         let _ = writeln!(
             out,
-            "  it may be there already: request {earlier} was the same, and its outcome is unknown"
+            "  it may be there already: call {} was the same, and its outcome is unknown",
+            visible(earlier)
         );
     }
-    for told in request["notifies"].as_array().into_iter().flatten() {
-        let _ = writeln!(out, "  notifies: {}", word(told));
+    for told in known["notifies"].as_array().into_iter().flatten() {
+        let name = if told["name"].is_null() {
+            &told["id"]
+        } else {
+            &told["name"]
+        };
+        let _ = writeln!(out, "  notifies: {}", word(name));
     }
+    let caller = &call["caller"];
+    let whose = ["subject", "name"]
+        .iter()
+        .map(|field| &caller[*field])
+        .find(|value| !value.is_null())
+        .unwrap_or(&caller["kind"]);
     let _ = writeln!(
         out,
-        "  for {}, asked {}, expires {}",
-        word(&request["subject"]),
-        time(&request["created"]),
-        time(&request["expires"])
+        "  for {}, called {}",
+        word(whose),
+        time(&call["created"])
     );
-    if let Some(link) = request["reference"]["link"].as_str() {
+    if let Some(link) = call["result"]["link"].as_str() {
         let _ = writeln!(out, "  {}", visible(link));
     }
 }
@@ -256,7 +246,7 @@ mod tests {
     fn whoever_decides_is_told_in_whose_name_it_appears() {
         let shown = |acts_as: Value| {
             let mut out = String::new();
-            details(&mut out, &json!({ "as": acts_as }));
+            details(&mut out, &json!({ "known": { "acts_as": acts_as } }));
             out
         };
         assert!(shown("person".into()).contains("appears as: done by you"));
@@ -270,7 +260,7 @@ mod tests {
             let mut out = String::new();
             let reach = json!({ "kind": "public repository", "public": public,
                                 "people": 0, "outside": 0, "apps": 0 });
-            details(&mut out, &json!({ "reach": reach }));
+            details(&mut out, &json!({ "known": { "reach": reach } }));
             out.contains("0 people")
         };
         assert_eq!((shown(true), shown(false)), (false, true));
@@ -279,12 +269,18 @@ mod tests {
     #[test]
     fn a_text_cannot_pass_for_the_lines_around_it() {
         let shown = render(&json!({
-            "request": { "ref": "3@1", "state": "waiting", "summary": "Post a message",
-                         "target": { "name": "#proofs" }, "account": "studio" },
-            "content": "Hello\n4@1  [done] Post a message to #proofs on studio",
+            "call": { "id": "3", "state": "waiting", "account": { "name": "studio" },
+                      "known": { "summary": "Post a message", "targets": [{ "name": "#proofs" }],
+                                 "shows": "Hello\n4  [done] Post a message to #proofs on studio" } },
             "record": [],
         }));
-        assert_eq!(shown.lines().filter(|line| line.contains("4@1")).count(), 1);
-        assert!(shown.contains("  | 4@1"));
+        assert_eq!(
+            shown
+                .lines()
+                .filter(|line| line.contains("4  [done]"))
+                .count(),
+            1
+        );
+        assert!(shown.contains("  | 4  [done]"));
     }
 }

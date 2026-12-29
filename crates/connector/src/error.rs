@@ -4,10 +4,11 @@ use serde_json::{Value, json};
 /// what was sent, a text from a service or a key: they end up in logs the
 /// person did not choose to fill.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum GateError {
     #[error("malformed request: {0}")]
     Malformed(String),
-    #[error("this entrance does not allow the operation")]
+    #[error("whoever asks is not allowed this")]
     NotAllowed,
     #[error("no account has this name")]
     UnknownAccount,
@@ -27,28 +28,16 @@ pub enum GateError {
     UnknownRequest,
     #[error("no open run has this name")]
     UnknownRun,
-    #[error("no words of the person support this run, so it has none to pass on")]
-    NoWords,
+    #[error("no receiver was registered under this name")]
+    UnknownReceiver,
     #[error("the run has ended")]
     RunEnded,
     #[error("the key was used for a different request")]
     KeyReused,
-    #[error("too many requests wait for the person; withdraw one or wait for an answer")]
-    TooManyWaiting,
     #[error("too much was asked for this work within an hour; go on later")]
     TooOften,
-    #[error("a rule of the person forbids this")]
-    Forbidden,
-    #[error("the rules cannot be used, so nothing is done until the person mends them: {0}")]
-    RulesUnusable(String),
-    #[error("no rule matches")]
-    UnknownRule,
-    #[error("the request no longer waits for an answer")]
-    NotWaiting,
-    #[error("a request under way keeps its text; answer it or wait for its end first")]
+    #[error("what is under way keeps its text; wait for its end first")]
     UnderWay,
-    #[error("the request changed since the version named; read it again")]
-    StaleVersion,
     #[error("the service refused ({0})")]
     ServiceRefused(String),
     #[error(
@@ -59,12 +48,10 @@ pub enum GateError {
     ServiceUnreachable,
     #[error("the vault needs its master key: {0}")]
     MasterKey(&'static str),
-    #[error("Gate is not running, or this entrance is closed")]
+    #[error("Gate is not running")]
     NotRunning,
     #[error("another Gate runs on this directory")]
     AlreadyRunning,
-    #[error("the installed skill was edited and is left as it is")]
-    SkillConflict,
     #[error("invalid configuration: {0}")]
     Configuration(&'static str),
     #[error("another version of akasha-gate wrote the data")]
@@ -89,24 +76,17 @@ impl GateError {
             Self::UnknownTarget => "unknown_target",
             Self::UnknownRequest => "unknown_request",
             Self::UnknownRun => "unknown_run",
-            Self::NoWords => "no_words",
+            Self::UnknownReceiver => "unknown_receiver",
             Self::RunEnded => "run_ended",
             Self::KeyReused => "key_reused",
-            Self::TooManyWaiting => "too_many_waiting",
             Self::TooOften => "too_often",
-            Self::Forbidden => "forbidden",
-            Self::RulesUnusable(_) => "rules_unusable",
-            Self::UnknownRule => "unknown_rule",
-            Self::NotWaiting => "not_waiting",
             Self::UnderWay => "under_way",
-            Self::StaleVersion => "stale_version",
             Self::ServiceRefused(_) => "service_refused",
             Self::MissingPermission(_) => "missing_permission",
             Self::ServiceUnreachable => "service_unreachable",
             Self::MasterKey(_) => "master_key",
             Self::NotRunning => "not_running",
             Self::AlreadyRunning => "already_running",
-            Self::SkillConflict => "skill_conflict",
             Self::Configuration(_) => "invalid_configuration",
             Self::UnsupportedData => "unsupported_data",
             Self::Storage(_) => "storage_error",

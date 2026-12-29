@@ -1,9 +1,9 @@
 //! What is read from GitHub.
 
-use super::{Hub, Known, PAGE, Repo, is_pull, parts, string, time};
+use super::{Hub, Known, PAGE, Repo, fields, is_pull, parts, string, time};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::input::Fields;
-use akasha_gate_connector::service::{Facts, May, Plan, Target};
+use akasha_gate_connector::service::{Facts, Plan, Target};
 use serde_json::{Value, json};
 
 /// How many pages of what was said below an issue are read at once.
@@ -11,14 +11,7 @@ const PAGES: usize = 5;
 
 impl Hub {
     pub(super) async fn plan_reading(&self, action: &str, input: &Value) -> Result<Plan> {
-        let known: &[&str] = match action {
-            "notifications.list" => &["unread"],
-            "repositories.list" => &["page"],
-            "issues.list" => &["in", "state", "assignee", "labels", "page"],
-            "issues.search" => &["in", "query", "kind", "page"],
-            "comments.list" => &["in", "number", "since"],
-            _ => &["in", "number"],
-        };
+        let known = fields(action);
         let fields = Fields::of(input, known)?;
         let mut payload = json!({ "page": fields.number("page", 1)?.to_string() });
         let mut words = "";
@@ -73,7 +66,6 @@ impl Hub {
         Ok(Plan {
             action: action.into(),
             target,
-            thread: None,
             reach: None,
             facts: Facts {
                 only_reads: true,
@@ -84,18 +76,18 @@ impl Hub {
             notifies: Vec::new(),
             shows: words.into(),
             payload,
-            editable: false,
+            text_at: None,
         })
     }
 
-    pub(super) async fn carry_out_reading(&self, plan: &Plan, may: &May<'_>) -> Result<Value> {
+    pub(super) async fn carry_out_reading(&self, plan: &Plan) -> Result<Value> {
         let repo = plan.target.name.as_str();
         let number = plan.payload["number"].as_str().unwrap_or_default();
         match plan.action.as_str() {
-            "notifications.list" => self.notifications(&plan.payload, may).await,
-            "repositories.list" => self.repositories(&plan.payload, may).await,
-            "issues.list" => self.issues(&plan.target, &plan.payload, may).await,
-            "issues.search" => self.search(plan, may).await,
+            "notifications.list" => self.notifications(&plan.payload).await,
+            "repositories.list" => self.repositories(&plan.payload).await,
+            "issues.list" => self.issues(&plan.target, &plan.payload).await,
+            "issues.search" => self.search(plan).await,
             "issue.get" => {
                 let issue = self.issue(repo, number).await?;
                 Ok(json!({ "issue": self.whole(repo, &issue) }))
@@ -106,7 +98,7 @@ impl Hub {
         }
     }
 
-    async fn notifications(&self, payload: &Value, may: &May<'_>) -> Result<Value> {
+    async fn notifications(&self, payload: &Value) -> Result<Value> {
         let all = match payload["unread"] == "true" {
             true => "false",
             false => "true",
@@ -116,9 +108,6 @@ impl Hub {
         let mut found = Vec::new();
         for thread in threads {
             let target = Repo::of(&thread["repository"])?.target;
-            if !may(&target)? {
-                continue;
-            }
             let subject = &thread["subject"];
             // The last part of an address is the number only for these.
             let numbered = ["Issue", "PullRequest"].contains(&string(&subject["type"]).as_str());
@@ -133,25 +122,23 @@ impl Hub {
         Ok(json!({ "notifications": found, "more": more }))
     }
 
-    async fn repositories(&self, payload: &Value, may: &May<'_>) -> Result<Value> {
+    async fn repositories(&self, payload: &Value) -> Result<Value> {
         let page = payload["page"].as_str().unwrap_or("1");
         let query = [("sort", "pushed"), ("per_page", PAGE), ("page", page)];
         let (repos, more) = self.list(&["user", "repos"], &query, 1).await?;
         let mut found = Vec::new();
         for shown in repos {
             let repo = Repo::of(&shown)?;
-            if may(&repo.target)? {
-                found.push(json!({
-                    "name": repo.target.name, "private": repo.private,
-                    "archived": shown["archived"], "description": shown["description"],
-                    "may_write": repo.push, "link": shown["html_url"],
-                }));
-            }
+            found.push(json!({
+                "name": repo.target.name, "private": repo.private,
+                "archived": shown["archived"], "description": shown["description"],
+                "may_write": repo.push, "link": shown["html_url"],
+            }));
         }
         Ok(json!({ "repositories": found, "more": more }))
     }
 
-    async fn issues(&self, target: &Target, payload: &Value, may: &May<'_>) -> Result<Value> {
+    async fn issues(&self, target: &Target, payload: &Value) -> Result<Value> {
         let text = |field: &str| payload[field].as_str().filter(|text| !text.is_empty());
         let mut query = vec![
             ("sort", "updated"),
@@ -178,14 +165,12 @@ impl Hub {
                 true => Repo::of(&issue["repository"])?.target,
                 false => target.clone(),
             };
-            if may(&target)? {
-                found.push(self.brief(&target.name, &issue));
-            }
+            found.push(self.brief(&target.name, &issue));
         }
         Ok(json!({ "issues": found, "more": more }))
     }
 
-    async fn search(&self, plan: &Plan, may: &May<'_>) -> Result<Value> {
+    async fn search(&self, plan: &Plan) -> Result<Value> {
         let Plan {
             target,
             payload,
@@ -209,8 +194,7 @@ impl Hub {
         let mut known = Known::default();
         let mut items = Vec::new();
         for issue in found.body["items"].as_array().into_iter().flatten() {
-            // How many were found in all could tell of what is kept back.
-            if let Some(target) = known.readable(self, &issue["repository_url"], may).await? {
+            if let Some(target) = known.readable(self, &issue["repository_url"]).await? {
                 items.push(self.brief(&target.name, issue));
             }
         }
