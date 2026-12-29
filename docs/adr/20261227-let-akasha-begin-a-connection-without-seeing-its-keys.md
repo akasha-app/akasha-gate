@@ -1,7 +1,8 @@
 # Let Akasha begin a connection without seeing its keys
 
 Status: Proposed. Amended by
-20261227-let-akasha-remove-and-replace-an-account-the-person-asks-it-to.md.
+20261227-let-akasha-remove-and-replace-an-account-the-person-asks-it-to.md and
+20261229-manage-gate-on-a-web-page.md.
 
 ## Context
 

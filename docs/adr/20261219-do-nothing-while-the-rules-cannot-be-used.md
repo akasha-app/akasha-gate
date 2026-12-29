@@ -1,6 +1,7 @@
 # Do nothing while the rules cannot be used
 
-Status: Proposed
+Status: Superseded by
+20261229-leave-every-judgement-to-hooks.md.
 
 ## Context
 

@@ -1,6 +1,7 @@
 # Keep arrivals until Akasha confirms them
 
-Status: Proposed
+Status: Superseded by
+20261229-keep-what-arrives-until-each-receiver-confirms-it.md.
 
 ## Context
 

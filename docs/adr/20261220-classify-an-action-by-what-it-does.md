@@ -1,6 +1,7 @@
 # Classify an action by what it does
 
-Status: Proposed
+Status: Superseded by
+20261229-tell-the-hooks-what-a-tool-does-and-what-is-unknown-about-it.md.
 
 ## Context
 
