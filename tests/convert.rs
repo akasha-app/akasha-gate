@@ -259,7 +259,7 @@ async fn what_was_being_sent_is_looked_for_and_not_sent_again() {
 }
 
 #[tokio::test]
-async fn what_may_have_been_done_before_is_not_done_again_under_another_key() {
+async fn what_may_have_been_done_before_is_named_by_the_same_call_made_anew() {
     let old = Old::left().await;
     old.request(1, "unknown", "never-posted");
     let payload = json!({ "channel": DIRECT, "thread": null, "text": "The proofs are dry." });
@@ -274,13 +274,13 @@ async fn what_may_have_been_done_before_is_not_done_again_under_another_key() {
     let sql = "UPDATE requests SET body = json_set(body, '$.digest', ?1)";
     old.db().execute(sql, [&digest]).unwrap();
     let gate = old.desk.gate().await;
+    until_state(&gate, &json!({ "id": "1" }), "unknown").await;
     let run = run_for_task(&gate, "12");
     let again = act(&gate, &run, say("another", "The proofs are dry.")).await;
     assert_eq!(
-        (&again["id"], &again["state"]),
-        (&json!("1"), &json!("unknown"))
+        (&again["earlier"], &again["state"]),
+        (&json!("1"), &json!("done"))
     );
-    assert_eq!(old.workspace.texts(DIRECT), ["The proofs are dry."]);
 }
 
 #[tokio::test]

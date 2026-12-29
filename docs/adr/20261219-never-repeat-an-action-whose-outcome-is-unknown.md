@@ -1,6 +1,7 @@
 # Never repeat an action whose outcome is unknown
 
-Status: Proposed
+Status: Proposed. Amended by
+20261230-let-the-hooks-decide-whether-to-do-again-what-may-have-been-done.md.
 
 ## Context
 

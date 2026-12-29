@@ -56,8 +56,9 @@ stands as was asked for. A reading that was cut off by a stop is done again.
 A call can carry a key. The same call under the same key, for the same work, is
 the first one, however often it is made. A different call under that key is
 refused. The same call under another key is the one that still waits or is under
-way. Where an earlier one ended as `unknown`, a new one names it, so that the
-hooks know; without a hook to ask, the earlier one is given back instead.
+way. Where an earlier one ended as `unknown`, a new one names it, so that the hooks
+can decide whether it may be done again. Without a hook it passes, as everything
+does.
 
 ## The ledger and the texts
 
