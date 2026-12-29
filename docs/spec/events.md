@@ -96,17 +96,30 @@ there are also `text_before` and `text_sent`.
 | Tool | Arguments |
 | --- | --- |
 | `message.post` | `text`; `to`; `thread` |
+| `message.update` | `message`, `text`; `in` |
+| `message.remove` | `message`; `in` |
+| `status.show` | `text`; `in`, `thread` |
 | `messages.list` | `in`; `thread`, `before`, `limit` |
 | `channels.list` | |
 | `people.list` | |
 
 Without `to`, a run for a thread in a channel posts there, and everybody else
-posts to the person. `to` and `in` take `person`, a channel's name such as
-`#proofs`, or its ID. `thread` and `before` take the `ts` of a message.
+posts to the person. The same holds for `in` where something is changed or
+shown. `to` and `in` take `person`, a channel's name such as `#proofs`, or its
+ID. `thread` and `before` take the `ts` of a message, and `message` takes that or
+the whole `id` of the `reference` to one.
+
+Only messages that the app posted itself can be changed or removed; any other is
+refused before a hook is asked. A new text can be at most 4000 characters long.
+
+`status.show` shows in a thread that something is under way, in at most 50
+characters. Called without `text` it takes that away, and Slack does so by
+itself after a while or once the app answers there. Nobody is notified. Where it
+is `unknown` whether a status was shown, it stays so.
 
 A run for a conversation answers in its thread. In the direct conversation a run
-reads and writes only in the threads of its own work: the one it was opened for,
-and those its own messages began.
+reads, writes, changes messages and shows a status only in the threads of its own
+work: the one it was opened for, and those its own messages began.
 
 Gate does not join channels. The person invites the app. Gate says nothing of
 its own in Slack.

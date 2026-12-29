@@ -811,3 +811,574 @@ async fn a_secure_connection_can_be_made() {
                           "person": PERSON, "keys": { "bot": BOT, "app": APP } });
     assert_eq!(code(person(&gate, request).await), "service_unreachable");
 }
+
+fn tool(tool: &str, key: &str, input: Value) -> akasha_gate_core::Request {
+    request("studio", tool, key, input)
+}
+
+fn metadata(message: &Value) -> &Value {
+    &message["metadata"]["event_payload"]["mark"]
+}
+
+/// What is shown as under way in a thread, or nothing.
+fn status(workspace: &Workspace, channel: &str, thread: &str) -> Value {
+    let room = workspace.room.lock().unwrap();
+    let place = (channel.to_owned(), thread.to_owned());
+    room.statuses.get(&place).cloned().unwrap_or_default()
+}
+
+fn calls_of(workspace: &Workspace, method: &str) -> usize {
+    let room = workspace.room.lock().unwrap();
+    room.calls.iter().filter(|call| *call == method).count()
+}
+
+#[tokio::test]
+async fn an_own_message_is_worded_anew_and_taken_away_by_its_time_or_its_reference() {
+    let (workspace, _desk, gate) = office().await;
+    let posted = act(&gate, &gate.akasha(), say_in("a", "#proofs", "Friday")).await;
+    let (time, reference) = (thread_of(&posted), &posted["result"]["id"]);
+    let mark = metadata(&workspace.messages("C1")[0]).clone();
+    let input = json!({ "in": "#proofs", "message": time, "text": "Monday" });
+    let done = act(&gate, &gate.akasha(), tool("message.update", "b", input)).await;
+    assert_eq!(
+        (&done["state"], &done["result"]["link"]),
+        (&json!("done"), &posted["result"]["link"])
+    );
+    let updated = &done["result"]["id"];
+    assert_eq!(workspace.texts("C1"), ["Monday"]);
+    // By it a post whose answer was lost is still found.
+    assert!(mark.is_string());
+    assert_eq!(metadata(&workspace.messages("C1")[0]), &mark);
+
+    for (key, message) in [("again", updated), ("once more", reference)] {
+        let input = json!({ "in": "C1", "message": message, "text": key });
+        let done = act(&gate, &gate.akasha(), tool("message.update", key, input)).await;
+        assert_eq!(done["state"], "done", "{key}");
+    }
+    let input = json!({ "in": "C1", "message": reference });
+    let done = act(&gate, &gate.akasha(), tool("message.remove", "c", input)).await;
+    assert_eq!(done["state"], "done");
+    assert!(workspace.texts("C1").is_empty());
+    for (key, input, code) in [
+        (
+            "d",
+            json!({ "in": "C1", "message": time }),
+            "unknown_target",
+        ),
+        (
+            "e",
+            json!({ "in": "#payroll", "message": reference }),
+            "malformed_request",
+        ),
+        (
+            "f",
+            json!({ "in": "C1", "message": "last" }),
+            "malformed_request",
+        ),
+    ] {
+        let request = tool("message.remove", key, input);
+        assert_eq!(refused(&gate, &gate.akasha(), request).await, code, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_of_somebody_else_is_refused_before_a_hook_is_asked() {
+    let (judge, workspace, _desk, gate) = judged_office().await;
+    let theirs = workspace.says("C1", "UMIKA", "Lunch?");
+    let mut message = typed("UHELPER", "Backup done");
+    message["bot_id"] = "B2".into();
+    let programs = workspace.put("C1", message);
+    let joined = workspace.put(
+        "C1",
+        json!({ "user": "UBOT", "subtype": "channel_join", "text": "joined" }),
+    );
+    let persons = workspace.says(DIRECT, PERSON, "Hello");
+    for (place, time) in [
+        ("C1", theirs),
+        ("C1", programs),
+        ("C1", joined),
+        ("person", persons),
+    ] {
+        let mut input = json!({ "in": place, "message": time });
+        let remove = tool("message.remove", "a", input.clone());
+        assert_eq!(refused(&gate, &gate.akasha(), remove).await, "not_allowed");
+        input["text"] = "Mine now".into();
+        let update = tool("message.update", "b", input);
+        assert_eq!(refused(&gate, &gate.akasha(), update).await, "not_allowed");
+    }
+    assert!(judge.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_text_too_long_to_replace_another_is_refused_before_a_hook_is_asked() {
+    let (_workspace, _desk, gate) = office().await;
+    let posted = act(&gate, &gate.akasha(), say("a", "short")).await;
+    let mut input = json!({ "message": thread_of(&posted), "text": "é".repeat(4001) });
+    let long = tool("message.update", "b", input.clone());
+    assert_eq!(
+        refused(&gate, &gate.akasha(), long).await,
+        "malformed_request"
+    );
+    input["text"] = "é".repeat(4000).into();
+    let done = act(&gate, &gate.akasha(), tool("message.update", "c", input)).await;
+    assert_eq!(done["state"], "done");
+}
+
+#[tokio::test]
+async fn an_old_reply_far_up_in_a_long_thread_is_found_and_changed() {
+    let (workspace, _desk, gate) = office().await;
+    let begun = workspace.says("C1", "UMIKA", "Which paper?");
+    let mut reply = say_in("a", "C1", "Laid");
+    reply.arguments["thread"] = begun.clone().into();
+    let posted = act(&gate, &gate.akasha(), reply).await;
+    for n in 0..450 {
+        let mut message = typed("UMIKA", &format!("later {n}"));
+        message["thread_ts"] = begun.clone().into();
+        workspace.put("C1", message);
+    }
+    let input = json!({ "in": "C1", "message": thread_of(&posted), "text": "Wove" });
+    let done = act(&gate, &gate.akasha(), tool("message.update", "b", input)).await;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["known"]["targets"][0]["thread"], begun);
+    assert_eq!(workspace.texts("C1")[1], "Wove");
+}
+
+#[tokio::test]
+async fn a_run_changes_with_the_person_only_what_stands_in_the_threads_of_its_work() {
+    let (workspace, _desk, gate) = office().await;
+    let first = workspace.says(DIRECT, PERSON, "First matter");
+    let second = workspace.says(DIRECT, PERSON, "Second matter");
+    let one = run_for(&gate, &arrival_of(&gate, "First matter").await);
+    let other = run_for(&gate, &arrival_of(&gate, "Second matter").await);
+    let mine = act(&gate, &one, say("a", "about the first")).await;
+    let theirs = act(&gate, &other, say("a", "about the second")).await;
+    let foreign = json!({ "message": thread_of(&theirs) });
+    let remove = tool("message.remove", "b", foreign);
+    assert_eq!(refused(&gate, &one, remove).await, "not_allowed");
+    let foreign = json!({ "thread": second, "text": "is reading" });
+    let show = tool("status.show", "c", foreign);
+    assert_eq!(refused(&gate, &one, show).await, "not_allowed");
+    // Nobody can say which thread it stands in.
+    let claimed = json!({ "message": thread_of(&theirs), "thread": first });
+    let remove = tool("message.remove", "d", claimed);
+    assert_eq!(refused(&gate, &one, remove).await, "malformed_request");
+
+    let input = json!({ "message": thread_of(&mine), "text": "about the first, anew" });
+    let done = act(&gate, &one, tool("message.update", "e", input)).await;
+    assert_eq!(done["state"], "done");
+    let task = run_for_task(&gate, "12");
+    let begun = act(&gate, &task, say("a", "The paper is late.")).await;
+    let input = json!({ "message": begun["result"]["id"] });
+    let done = act(&gate, &task, tool("message.remove", "b", input)).await;
+    assert_eq!(done["state"], "done");
+    let texts = workspace.texts(DIRECT);
+    assert_eq!(texts[2..], ["about the first, anew", "about the second"]);
+}
+
+#[tokio::test]
+async fn a_hook_is_told_what_a_change_to_a_message_or_a_status_means() {
+    let (judge, workspace, _desk, gate) = judged_office().await;
+    let begun = workspace.says("C1", "UMIKA", "Which paper?");
+    let mut posted = Vec::new();
+    for (key, place) in [("a", "C1"), ("b", "person")] {
+        let call = begin(&gate, &gate.akasha(), say_in(key, place, "Laid")).await;
+        judge.next().await.pass();
+        posted.push(thread_of(&until_state(&gate, &call, "done").await));
+    }
+    let text = "Wove <@UMIKA>";
+    let mut seen = Vec::new();
+    for (n, (name, input)) in [
+        (
+            "message.update",
+            json!({ "in": "C1", "message": posted[0], "text": text }),
+        ),
+        (
+            "message.remove",
+            json!({ "in": "C1", "message": posted[0] }),
+        ),
+        (
+            "status.show",
+            json!({ "in": "C1", "thread": begun, "text": "looks <it> up" }),
+        ),
+        ("status.show", json!({ "in": "C1", "thread": begun })),
+        (
+            "message.update",
+            json!({ "message": posted[1], "text": text }),
+        ),
+        ("message.remove", json!({ "message": posted[1] })),
+        (
+            "status.show",
+            json!({ "thread": posted[1], "text": "looks it up" }),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        begin(&gate, &gate.akasha(), tool(name, &format!("c{n}"), input)).await;
+        let put = judge.next().await;
+        let known = known(&put.question);
+        assert_eq!(known["reads_only"], false);
+        seen.push(json!([
+            name,
+            known["reaches_others"],
+            known["undo"],
+            known["reach"]["people"],
+            known["notifies"].as_array().unwrap().len(),
+            known["shows"],
+            known["text_at"]
+        ]));
+    }
+    assert_eq!(
+        seen,
+        [
+            json!(["message.update", true, false, 3, 1, text, "/text"]),
+            json!(["message.remove", true, false, 3, 0, "Laid", null]),
+            json!(["status.show", true, true, 3, 0, "looks it up", "/text"]),
+            json!(["status.show", true, true, 3, 0, "", null]),
+            json!(["message.update", false, true, null, 0, text, "/text"]),
+            json!(["message.remove", false, false, null, 0, "Laid", null]),
+            json!(["status.show", false, true, null, 0, "looks it up", "/text"]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn how_a_change_went_is_told_apart_by_how_the_message_stands() {
+    let (workspace, _desk, gate) = office().await;
+    let mut n = 0;
+    for (method, fault, state, code) in [
+        ("chat.update", Fault::LostAfter, "done", Value::Null),
+        ("chat.update", Fault::LostBefore, "unknown", Value::Null),
+        (
+            "chat.update",
+            Fault::Error("edit_window_closed"),
+            "failed",
+            json!("edit_window_closed"),
+        ),
+        ("chat.delete", Fault::LostAfter, "done", Value::Null),
+        ("chat.delete", Fault::LostBefore, "unknown", Value::Null),
+        (
+            "chat.delete",
+            Fault::Error("cant_delete_message"),
+            "failed",
+            json!("cant_delete_message"),
+        ),
+    ] {
+        n += 1;
+        let posted = act(&gate, &gate.akasha(), say(&format!("a{n}"), "Friday")).await;
+        workspace.fault(method, fault.clone());
+        let mut input = json!({ "message": thread_of(&posted) });
+        let name = match method {
+            "chat.update" => {
+                input["text"] = "ink & paper".into();
+                "message.update"
+            }
+            _ => "message.remove",
+        };
+        let call = act(&gate, &gate.akasha(), tool(name, &format!("b{n}"), input)).await;
+        if state == "unknown" {
+            settled(&gate, &call, "unknown").await;
+        }
+        let shown = until_state(&gate, &call, state).await;
+        assert_eq!(shown["code"], code, "{method} {fault:?}");
+        assert_eq!(calls_of(&workspace, method), (n - 1) % 3 + 1);
+    }
+}
+
+#[tokio::test]
+async fn a_removal_is_not_taken_for_done_because_nobody_could_look() {
+    let (workspace, _desk, gate) = office().await;
+    let posted = act(&gate, &gate.akasha(), say_in("a", "C1", "Friday")).await;
+    // It is planned by the first look, so only the one after it fails.
+    let room = workspace.room.clone();
+    workspace.room.lock().unwrap().hook = Some(Arc::new(move |method, after| {
+        if (method, after) == ("chat.delete", false) {
+            let mut room = room.lock().unwrap();
+            let faults = room.faults.entry("conversations.replies".into());
+            faults.or_default().push_back(Fault::Error("missing_scope"));
+        }
+    }));
+    workspace.fault("chat.delete", Fault::LostBefore);
+    let input = json!({ "in": "C1", "message": thread_of(&posted) });
+    let call = act(&gate, &gate.akasha(), tool("message.remove", "b", input)).await;
+    settled(&gate, &call, "unknown").await;
+    a_while().await;
+    assert_eq!(shown(&gate, &call)["state"], "unknown");
+}
+
+#[tokio::test]
+async fn a_message_removed_above_its_replies_counts_as_gone() {
+    let (workspace, _desk, gate) = office().await;
+    let posted = act(&gate, &gate.akasha(), say_in("a", "C1", "Who has it?")).await;
+    let time = thread_of(&posted);
+    workspace.says_in("C1", "UMIKA", "I do", Some(&time));
+    workspace.fault("chat.delete", Fault::LostAfter);
+    let input = json!({ "in": "C1", "message": time });
+    let call = act(&gate, &gate.akasha(), tool("message.remove", "b", input)).await;
+    until_state(&gate, &call, "done").await;
+    assert_eq!(calls_of(&workspace, "chat.delete"), 1);
+}
+
+#[tokio::test]
+async fn a_change_cut_off_by_a_stop_is_looked_for_and_not_made_again() {
+    for (name, method, state) in [
+        ("message.update", "chat.update", "done"),
+        ("message.remove", "chat.delete", "done"),
+        ("status.show", "assistant.threads.setStatus", "unknown"),
+    ] {
+        let (workspace, desk, gate) = office().await;
+        let posted = act(&gate, &gate.akasha(), say("a", "Friday")).await;
+        let time = thread_of(&posted);
+        let input = match name {
+            "message.update" => json!({ "message": time, "text": "Monday" }),
+            "message.remove" => json!({ "message": time }),
+            _ => json!({ "thread": time, "text": "looks it up" }),
+        };
+        workspace.fault(method, Fault::LostAfter);
+        let room = workspace.room.clone();
+        workspace.room.lock().unwrap().hook = Some(Arc::new(move |called, after| {
+            // Slack answers no look until Gate stopped.
+            if (called, after) == (method, false) {
+                let mut room = room.lock().unwrap();
+                let faults = room.faults.entry("conversations.replies".into());
+                faults.or_default().extend(vec![Fault::Status(503); 1000]);
+            }
+        }));
+        let call = begin(&gate, &gate.akasha(), tool(name, "b", input)).await;
+        eventually("it is sent", async || {
+            (calls_of(&workspace, method) == 1).then_some(())
+        })
+        .await;
+        gate.stop().await;
+        drop(gate);
+        {
+            let mut room = workspace.room.lock().unwrap();
+            room.faults.clear();
+            room.hook = None;
+        }
+        let gate = desk.gate().await;
+        until_state(&gate, &call, state).await;
+        a_while().await;
+        assert_eq!(calls_of(&workspace, method), 1, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn a_text_that_goes_back_and_forth_is_changed_every_time() {
+    let (workspace, _desk, gate) = office().await;
+    let posted = act(&gate, &gate.akasha(), say("a", "zero")).await;
+    let ask = async |key: &str, text: &str| {
+        let input = json!({ "message": thread_of(&posted), "text": text });
+        act(&gate, &gate.akasha(), tool("message.update", key, input)).await
+    };
+    for (key, text) in [("b", "one"), ("c", "two"), ("d", "one")] {
+        assert_eq!(ask(key, text).await["state"], "done");
+        assert_eq!(workspace.texts(DIRECT), [text]);
+    }
+}
+
+#[tokio::test]
+async fn a_status_is_shown_as_worded_and_goes_without_a_text_or_with_the_answer() {
+    let (workspace, _desk, gate) = office().await;
+    let asked = workspace.says(DIRECT, PERSON, "Is the paper here?");
+    let there = workspace.says("C1", "UMIKA", "<@UBOT> and the ink?");
+    let direct = run_for(&gate, &arrival_of(&gate, "Is the paper here?").await);
+    let channel = run_for(&gate, &arrival_of(&gate, "<@UBOT> and the ink?").await);
+    for (run, place, thread) in [(&direct, DIRECT, &asked), (&channel, "C1", &there)] {
+        let show = |key: &str, input| tool("status.show", key, input);
+        let looks = json!({ "text": "looks <it> up" });
+        let done = act(&gate, run, show("a", looks.clone())).await;
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(status(&workspace, place, thread), json!(["looks it up"]));
+        act(&gate, run, show("b", json!({}))).await;
+        assert_eq!(status(&workspace, place, thread), Value::Null);
+        act(&gate, run, show("c", looks)).await;
+        assert_eq!(status(&workspace, place, thread), json!(["looks it up"]));
+        act(&gate, run, say("d", "Yes")).await;
+        assert_eq!(status(&workspace, place, thread), Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn a_status_that_cannot_be_shown_as_it_is_worded_is_refused() {
+    let (workspace, _desk, gate) = office().await;
+    let begun = workspace.says("C1", "UMIKA", "Which paper?");
+    for (key, input, code) in [
+        ("a", json!({ "text": "looks" }), "malformed_request"),
+        (
+            "b",
+            json!({ "in": "C1", "thread": begun, "text": "x".repeat(51) }),
+            "malformed_request",
+        ),
+        (
+            "c",
+            json!({ "in": "C1", "thread": begun, "text": "<>" }),
+            "malformed_request",
+        ),
+        (
+            "d",
+            json!({ "in": "C1", "thread": "1.2", "text": "looks" }),
+            "unknown_target",
+        ),
+    ] {
+        let show = tool("status.show", key, input);
+        assert_eq!(refused(&gate, &gate.akasha(), show).await, code, "{key}");
+    }
+    assert_eq!(calls_of(&workspace, "assistant.threads.setStatus"), 0);
+}
+
+#[tokio::test]
+async fn a_status_nobody_knows_the_outcome_of_is_shown_again_once_a_hook_lets_it_pass() {
+    let (judge, workspace, _desk, gate) = judged_office().await;
+    let begun = workspace.says("C1", "UMIKA", "Which paper?");
+    let show = |key: &str| {
+        let input = json!({ "in": "C1", "thread": begun, "text": "looks it up" });
+        tool("status.show", key, input)
+    };
+    workspace.fault("assistant.threads.setStatus", Fault::LostBefore);
+    let lost = begin(&gate, &gate.akasha(), show("a")).await;
+    judge.next().await.pass();
+    settled(&gate, &lost, "unknown").await;
+    assert_eq!(calls_of(&workspace, "assistant.threads.setStatus"), 1);
+    let again = begin(&gate, &gate.akasha(), show("b")).await;
+    judge.next().await.pass();
+    until_state(&gate, &again, "done").await;
+    assert_ne!(again["id"], lost["id"]);
+    assert_eq!(status(&workspace, "C1", &begun), json!(["looks it up"]));
+}
+
+#[tokio::test]
+async fn the_same_status_asked_for_twice_is_put_before_a_hook_once() {
+    let (judge, workspace, _desk, gate) = judged_office().await;
+    let begun = workspace.says("C1", "UMIKA", "Which paper?");
+    let input = json!({ "in": "C1", "thread": begun, "text": "looks it up" });
+    let first = begin(
+        &gate,
+        &gate.akasha(),
+        tool("status.show", "a", input.clone()),
+    )
+    .await;
+    let second = begin(&gate, &gate.akasha(), tool("status.show", "b", input)).await;
+    assert_eq!(first["id"], second["id"]);
+    judge.next().await.pass();
+    until_state(&gate, &first, "done").await;
+    assert_eq!(calls_of(&workspace, "assistant.threads.setStatus"), 1);
+}
+
+#[tokio::test]
+async fn a_reply_below_a_message_belongs_to_its_post_and_not_to_a_later_change_or_status() {
+    let (workspace, _desk, gate) = office().await;
+    let run = run_for_task(&gate, "12");
+    let posted = act(&gate, &run, say_in("a", "#proofs", "Who has the plates?")).await;
+    let time = thread_of(&posted);
+    let theirs = workspace.says("C1", "UMIKA", "Lunch?");
+    let update = json!({ "in": "C1", "message": time, "text": "Who has all the plates?" });
+    act(&gate, &gate.akasha(), tool("message.update", "b", update)).await;
+    for (key, thread) in [("c", &time), ("d", &theirs)] {
+        let input = json!({ "in": "C1", "thread": thread, "text": "waits" });
+        act(&gate, &gate.akasha(), tool("status.show", key, input)).await;
+    }
+    workspace.says_in("C1", "UMIKA", "I do", Some(&time));
+    let reply = arrival_of(&gate, "I do").await;
+    let about = json!({ "call": posted["id"], "subject": "task:12" });
+    assert_eq!(reply["body"]["about"], about);
+    workspace.says_in("C1", "UMIKA", "Noon", Some(&theirs));
+    let reply = arrival_of(&gate, "Noon").await;
+    assert_eq!(reply["body"]["about"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_change_that_waits_is_the_same_call_however_the_message_changes_meanwhile() {
+    let (judge, workspace, _desk, gate) = judged_office().await;
+    let theirs = workspace.says("C1", "UMIKA", "Which paper?");
+    let posted = begin(&gate, &gate.akasha(), say_in("a", "C1", "Friday")).await;
+    judge.next().await.pass();
+    let posted = until_state(&gate, &posted, "done").await;
+    let time = thread_of(&posted);
+    let to = |key: &str, text: &str| {
+        let input = json!({ "in": "C1", "message": time, "text": text });
+        tool("message.update", key, input)
+    };
+    let show = |key: &str, thread: &str| {
+        let input = json!({ "in": "C1", "thread": thread, "text": "looks it up" });
+        tool("status.show", key, input)
+    };
+    let update = begin(&gate, &gate.akasha(), to("b", "Monday")).await;
+    let _waits = judge.next().await;
+    let status = begin(&gate, &gate.akasha(), show("c", &time)).await;
+    let _waits_too = judge.next().await;
+
+    let other = begin(&gate, &gate.akasha(), to("d", "Tuesday")).await;
+    judge.next().await.pass();
+    until_state(&gate, &other, "done").await;
+    workspace.fault("assistant.threads.setStatus", Fault::LostBefore);
+    let other = begin(&gate, &gate.akasha(), show("e", &theirs)).await;
+    judge.next().await.pass();
+    settled(&gate, &other, "unknown").await;
+
+    let again = begin(&gate, &gate.akasha(), to("f", "Monday")).await;
+    assert_eq!(again["id"], update["id"]);
+    let again = begin(&gate, &gate.akasha(), show("g", &time)).await;
+    assert_eq!(again["id"], status["id"]);
+}
+
+#[tokio::test]
+async fn an_update_does_not_hide_the_post_whose_answer_was_lost() {
+    let (workspace, desk, gate) = office().await;
+    workspace.room.lock().unwrap().no_metadata = true;
+    let room = workspace.room.clone();
+    workspace.room.lock().unwrap().hook = Some(Arc::new(move |called, after| {
+        if (called, after) == ("chat.postMessage", false) {
+            let mut room = room.lock().unwrap();
+            let faults = room.faults.entry("conversations.history".into());
+            faults.or_default().extend(vec![Fault::Status(503); 1000]);
+        }
+    }));
+    workspace.fault("chat.postMessage", Fault::LostAfter);
+    let lost = begin(&gate, &gate.akasha(), say_in("a", "C1", "Friday")).await;
+    eventually("Slack took it", async || {
+        (workspace.texts("C1") == ["Friday"]).then_some(())
+    })
+    .await;
+    let time = &workspace.messages("C1")[0]["ts"];
+    let input = json!({ "in": "C1", "message": time, "text": "Friday" });
+    let update = act(&gate, &gate.akasha(), tool("message.update", "b", input)).await;
+    assert_eq!(update["state"], "done");
+    // The next look knows of the update.
+    gate.stop().await;
+    drop(gate);
+    workspace.room.lock().unwrap().faults.clear();
+    let gate = desk.gate().await;
+    until_state(&gate, &lost, "done").await;
+}
+
+#[tokio::test]
+async fn an_edit_or_a_deletion_belongs_to_the_call_that_made_it_and_not_to_the_post() {
+    let (workspace, _desk, gate) = office().await;
+    let posted = act(&gate, &gate.akasha(), say_in("a", "C1", "Friday")).await;
+    let time = thread_of(&posted);
+    let input = json!({ "in": "C1", "message": time, "text": "Monday" });
+    let update = act(&gate, &gate.akasha(), tool("message.update", "b", input)).await;
+    workspace.send_event(workspace.edit("C1", &time, "Monday"));
+    let edit = arrival(&gate, |one| one["kind"] == "edit").await;
+    assert_eq!(edit["provenance"]["call"], update["id"]);
+    let gone = workspace.delete("C1", &time);
+    workspace.send_event(gone);
+    let gone = arrival(&gate, |one| one["kind"] == "delete").await;
+    // Somebody else removed it.
+    assert_eq!(gone["provenance"]["call"], Value::Null);
+
+    let posted = act(&gate, &gate.akasha(), say_in("c", "C1", "Tuesday")).await;
+    let time = thread_of(&posted);
+    let event = json!({ "type": "message", "subtype": "message_deleted", "channel": "C1",
+                        "deleted_ts": time, "previous_message": workspace.messages("C1")[0],
+                        "event_ts": "1797671999.000100", "ts": "1797671999.000100" });
+    let input = json!({ "in": "C1", "message": time });
+    let removal = act(&gate, &gate.akasha(), tool("message.remove", "d", input)).await;
+    workspace.send_event(event);
+    let gone = arrival(&gate, |one| {
+        one["kind"] == "delete" && one["body"]["ts"] == json!(time)
+    })
+    .await;
+    assert_eq!(gone["provenance"]["call"], removal["id"]);
+}

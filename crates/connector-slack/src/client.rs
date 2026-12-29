@@ -1,5 +1,5 @@
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::Keys;
+use akasha_gate_connector::service::{Keys, Sent};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -23,6 +23,16 @@ impl From<Trouble> for GateError {
         match trouble {
             Trouble::Refused(why) => GateError::ServiceRefused(why),
             _ => GateError::ServiceUnreachable,
+        }
+    }
+}
+
+impl From<Trouble> for Sent {
+    fn from(trouble: Trouble) -> Self {
+        match trouble {
+            Trouble::Refused(why) => Sent::Failed(why),
+            Trouble::NeverLeft | Trouble::Limited => Sent::Failed("not_sent".into()),
+            Trouble::Unclear => Sent::Unknown,
         }
     }
 }
