@@ -1,7 +1,7 @@
 //! What is done on Slite, in the person's name.
 
 use super::{Hub, check_note, id_of, or_unknown, string, time, version_of};
-use crate::error::{GateError, Result};
+use crate::error::Result;
 use crate::input::Fields;
 use crate::rest::{Trouble, before_sending, check_unmoved};
 use crate::service::{Facts, Plan, Reference, Target};
@@ -53,36 +53,16 @@ impl Hub {
     }
 
     pub(super) async fn plan_changing(&self, input: &Value) -> Result<Plan> {
-        let fields = Fields::of(input, &["note", "title", "text"])?;
+        let fields = Fields::of(input, &["note", "title"])?;
+        let title = fields.need("title")?;
         let id = check_note(fields.need("note")?)?;
         let note = self.note(id).await.map_err(or_unknown)?;
         let target = self.target_of(&note).await?;
-        let mut send = json!({});
-        let mut shows = vec![format!("Now: {}", string(&note["title"]))];
-        if let Some(title) = fields.get("title") {
-            send["title"] = title.into();
-            shows.push(format!("New title: {title}"));
-        }
-        if let Some(text) = fields.get("text") {
-            check_length(text)?;
-            send["markdown"] = text.into();
-            shows.push(format!(
-                "In place of the whole text, with all in it that Markdown cannot hold:\n{text}"
-            ));
-        }
-        if send == json!({}) {
-            return Err(GateError::malformed("input needs `title` or `text`"));
-        }
+        let shows = format!("Now: {}\n\nNew title: {title}", string(&note["title"]));
         let summary = format!("Change {} in your name", string(&note["url"]));
-        let payload = json!({ "action": "note.update", "send": send,
+        let payload = json!({ "action": "note.update", "send": { "title": title },
                               "before": texts_of(&note) });
-        Ok(plan(
-            "note.update",
-            target,
-            summary,
-            shows.join("\n\n"),
-            payload,
-        ))
+        Ok(plan("note.update", target, summary, shows, payload))
     }
 
     pub(super) async fn carry_out(
@@ -161,10 +141,7 @@ impl Hub {
         // When it was asked for, the note stood another way. Now it stands as
         // wanted, and it hardly matters who saw to that.
         let note = self.note(check_note(&target.id)?).await?;
-        let send = &payload["send"];
-        let same =
-            |field: &str, there: &Value| send[field].is_null() || same_text(&send[field], there);
-        let stands = same("title", &note["title"]) && same("markdown", &note["content"]);
+        let stands = same_text(&payload["send"]["title"], &note["title"]);
         let updated = time(&note["lastEditedAt"]);
         let before = match self.opened.is_by_gate(&id_of(&note), updated) {
             true => &Value::Null,

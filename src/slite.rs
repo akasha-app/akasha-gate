@@ -3,8 +3,7 @@
 //!
 //! Not tried against Slite. Its documentation leaves open whether a channel
 //! can be looked up as a note, how soon the search knows a note that was
-//! edited, whether the Markdown it returns is the one it was given, and
-//! whether the time of the last edition in the answer to an update is the one
+//! edited, and whether the time of the last edition in the answer to an update is the one
 //! that is listed later. Where a note lies is only taken for certain when the
 //! search shows it, and nothing tells how soon it shows that a note further up
 //! was moved. It never says who edited a note or who can read it.

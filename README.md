@@ -185,9 +185,8 @@ akasha-gate never works "*" --to "Studio/Payroll"
    ```
 
 What Gate does there appears as done by you. It writes notes and gives them
-another title or text, and it cannot delete, archive or move any. A new text
-replaces the whole old one, and what Markdown cannot hold is lost with it.
-What changes from then on in any note you can read is handed over, under the
+another title. It cannot change the text of a note, nor delete, archive or move
+any. What changes from then on in any note you can read is handed over, under the
 same condition as for GitHub.
 
 To keep something from the assistant, name a channel by its title, or a note by
@@ -326,8 +325,7 @@ GitHub, ClickUp and Slite were built from their documentation and tried only aga
 stand-ins: not with a real account, a real token or their limits. ClickUp does
 not say whether a comment counts as a change of its task. Where it does not, you
 hear of it only with the next change. Slite does not say how soon its search
-knows an edited note, nor whether the Markdown it returns is what it was given.
-Where it is not, an update whose answer was lost stays unknown.
+knows an edited note.
 
 Nor were these tried: workspaces that are shared or have very many members,
 Slack's rate limits in practice, and a confined, signed-in assistant working
