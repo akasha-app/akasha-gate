@@ -439,8 +439,7 @@ fn die_at_statement(number: usize) {
         _: *mut c_void,
     ) -> c_int {
         if LEFT.fetch_sub(1, Ordering::SeqCst) == 1 {
-            // A signal nothing can catch, so that no destructor tidies up.
-            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+            kill_myself();
         }
         0
     }
