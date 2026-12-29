@@ -10,8 +10,8 @@ mod words;
 use crate::error::{GateError, Result};
 use crate::input::Fields;
 use crate::service::{
-    ActsAs, Caller, Connector, Ear, Facts, Guide, Keys, May, Note, Person, Place, Plan, Reach,
-    Reference, Reworded, Sent, Service, SignedIn, Target, Task,
+    ActsAs, Caller, Connector, Ear, Facts, Guide, Keys, May, Memory, Note, Person, Place, Plan,
+    Reach, Reference, Reworded, Sent, Service, SignedIn, Target, Task,
 };
 use client::{Client, Trouble};
 use jiff::Timestamp;
@@ -144,7 +144,13 @@ impl Connector for Slack {
         })
     }
 
-    fn open(&self, account: &str, profile: &Value, keys: Keys) -> Result<Arc<dyn Service>> {
+    fn open(
+        &self,
+        account: &str,
+        profile: &Value,
+        keys: Keys,
+        _memory: Arc<dyn Memory>,
+    ) -> Result<Arc<dyn Service>> {
         Ok(Arc::new(Workspace {
             account: account.into(),
             profile: serde_json::from_value(profile.clone())

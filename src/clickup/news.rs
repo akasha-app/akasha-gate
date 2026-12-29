@@ -1,10 +1,11 @@
 //! What is new on ClickUp: every task that was changed is opened.
 
-use super::{Hub, items, string, time, value_text, version_of};
+use super::{Hub, id_of, items, state_of, string, time, value_text, version_at, version_of};
 use crate::error::Result;
 use crate::polling::{Found, Look, Source, Window};
 use crate::rest::Trouble;
 use crate::service::{Change, Target, Task};
+use jiff::Timestamp;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -63,11 +64,19 @@ impl Source for Hub {
                     let mut lists = BTreeMap::new();
                     for task in &tasks {
                         let key = version_of(task);
+                        times.extend(time(&task["date_updated"]));
                         if !self.opened.knows(&key) {
+                            let item = id_of(task);
+                            if self.opened.is_acting(&item) {
+                                continue;
+                            }
                             let found = self.open_task(task, window, &key, &mut lists).await?;
+                            // The next look tells what came of it.
+                            if self.opened.is_acting(&item) {
+                                continue;
+                            }
                             self.opened.keep(key.clone(), found);
                         }
-                        times.extend(time(&task["date_updated"]));
                         seen.insert(key);
                     }
                     if tasks.len() < 100 {
@@ -100,6 +109,7 @@ impl Hub {
         key: &str,
         lists: &mut BTreeMap<String, Option<Target>>,
     ) -> Result<Found> {
+        let updated = self.last_changed(task, key).await?;
         let Whole {
             task: shown,
             target,
@@ -122,7 +132,7 @@ impl Hub {
         let item = self.item(&shown);
         let is_theirs = item.assignees.iter().any(|one| one.is_the_person);
         let mut changes = Vec::new();
-        let mut reasons = self.opened.reasons(&item.id, key, window);
+        let mut reasons = self.opened.reasons(&item.id, key, updated, window);
         let change = |id: String, at, what: &str, user: &Value| {
             let reason = is_theirs.then(|| "assignee".to_owned());
             Change {
@@ -168,11 +178,10 @@ impl Hub {
             one.own = Some(id);
             changes.push(one);
         }
-        let updated = time(&task["date_updated"]);
         if let Some(at) = updated.filter(|at| reasons.leave_open(*at)) {
             let id = format!("{}:changed@{}", item.id, at.as_millisecond());
             changes.push(Change {
-                own: (!reasons.is_mixed()).then(|| version_of(task)),
+                own: (!reasons.is_mixed()).then(|| version_at(&item.id, updated)),
                 ..change(id, at, "changed", &Value::Null)
             });
         }
@@ -183,6 +192,32 @@ impl Hub {
             cut_short: missing,
             unsettled: false,
         })
+    }
+
+    /// When a task was last changed, which ClickUp may say was updated since.
+    async fn last_changed(&self, task: &Value, key: &str) -> Result<Option<Timestamp>, Trouble> {
+        let updated = time(&task["date_updated"]);
+        let item = id_of(task);
+        let Some(left) = self.opened.left_before(&item, updated) else {
+            return Ok(updated);
+        };
+        // A list shows a task another way than this does.
+        match self.task(&string(&task["id"])).await {
+            Ok(whole) => {
+                let there = time(&whole["date_updated"]).max(updated);
+                let state = state_of(&whole);
+                let changed = self.opened.last_changed(&item, &left, &state, there)?;
+                // The next look tells of what came after this one listed it.
+                Ok(match there > updated {
+                    true if left.is_known() => Some(left.at()),
+                    true => updated,
+                    false => changed,
+                })
+            }
+            Err(Trouble::Refused(_)) => Ok(updated),
+            Err(Trouble::Unclear) if self.opened.gives_up_on(key) => Ok(updated),
+            Err(trouble) => Err(trouble),
+        }
     }
 
     /// A task with what was said about it. The texts and the place are of one

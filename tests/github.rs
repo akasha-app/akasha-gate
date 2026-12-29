@@ -3,13 +3,13 @@
 mod support;
 
 use akasha_gate::github::GitHub;
-use akasha_gate::service::{Arrival, Change, Connector, Ear, Keys};
+use akasha_gate::service::{Arrival, Change, Connector, Ear, Keys, Memory};
 use akasha_gate::{Gate, GateError};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use support::github::{Fault, Hub, MIKA, RIN, Review, TOKEN, Thread, ago, now};
+use support::github::{Fault, Hub, MIKA, RIN, Review, Room, TOKEN, Thread, ago, now};
 use support::*;
 
 /// A Gate that has looked once, so that what happens from now on is news.
@@ -654,6 +654,20 @@ async fn what_was_searched_for_is_not_in_the_record() {
     assert!(!record.to_string().contains("wages"));
 }
 
+struct Nothing;
+
+impl Memory for Nothing {
+    fn recall(&self, _item: &str) -> akasha_gate::Result<Option<String>> {
+        Ok(None)
+    }
+    fn remember(&self, _item: &str, _what: &str) -> akasha_gate::Result<()> {
+        Ok(())
+    }
+    fn forget(&self, _item: &str, _what: &str) -> akasha_gate::Result<()> {
+        Ok(())
+    }
+}
+
 /// Somebody who cannot keep the first thing they hear.
 #[derive(Default)]
 struct Forgetful {
@@ -706,7 +720,8 @@ async fn what_could_not_be_kept_is_handed_over_again() {
     let keys = Keys([("token".to_owned(), TOKEN.to_owned())].into());
     let profile = json!({ "user": 7, "login": RIN });
     let connector = GitHub::at(hub.api().into(), Duration::from_millis(500));
-    let service = connector.open("hub", &profile, keys).unwrap();
+    let service = connector.open("hub", &profile, keys, Arc::new(Nothing));
+    let service = service.unwrap();
     let ear = Arc::new(Forgetful::default());
     let listening = tokio::spawn(service.listen(ear.clone()).unwrap());
     eventually("the first look", async || {
@@ -791,4 +806,60 @@ async fn a_change_only_gate_made_is_marked() {
     hub.notify(id, "subscribed", now());
     let own = arrival(&gate, |one| one["what"] == "changed").await;
     assert_eq!(own["own"], request["id"]);
+}
+
+#[tokio::test]
+async fn what_somebody_changes_while_gate_does_is_not_gates_own() {
+    // It is read, changed and read back, but for a closing, whose answer shows it.
+    for (action, input, times, what) in [
+        ("assignees.add", json!({ "assignees": MIKA }), 2, "changed"),
+        ("assignees.add", json!({ "assignees": MIKA }), 3, "changed"),
+        ("labels.add", json!({ "labels": "bug" }), 3, "changed"),
+        ("issue.update", json!({ "text": "90 g" }), 3, "changed"),
+        (
+            "issue.close",
+            json!({ "reason": "completed" }),
+            2,
+            "changed",
+        ),
+        ("comment.post", json!({ "text": "90 g" }), 4, "commented"),
+    ] {
+        let (hub, _desk, gate) = hub().await;
+        let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
+        let run = run_for_task(&gate, "t1").await;
+        let request = asked(&gate, &run, to_do(action, at_12(input))).await;
+        let theirs = move |room: &mut Room| {
+            let found = room.issues.iter_mut().find(|one| one.id == id).unwrap();
+            found.title = "Thin paper".into();
+            found.updated = now();
+        };
+        hub.room.lock().unwrap().meanwhile = Some(("/issues/12".into(), times, Box::new(theirs)));
+        approve(&gate, &request).await;
+        until_state(&gate, &request["id"], "done").await;
+        assert!(hub.room.lock().unwrap().meanwhile.is_none(), "{action}");
+        hub.notify(id, "subscribed", now());
+        let unmarked = |one: &Value| one["what"] == "changed" && one.get("own").is_none();
+        arrival(&gate, unmarked).await;
+        if action == "comment.post" || action == "issue.close" {
+            let own = arrival(&gate, |one| one["own"] == request["id"]).await;
+            assert_eq!(own["what"], what);
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_others_did_is_not_gates_own_after_a_restart_either() {
+    let (hub, desk, gate) = hub().await;
+    let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
+    hub.change(id, |one| one.title = "Thin paper".into());
+    // Its times have whole seconds, and the two are not to share one.
+    hub.room.lock().unwrap().behind = SignedDuration::from_secs(-5);
+    let input = at_12(json!({ "assignees": MIKA }));
+    done(&gate, "assignees.add", input).await;
+    gate.stop().await;
+    drop(gate);
+    hub.notify(id, "subscribed", now());
+    let gate = desk.gate().await;
+    let found = arrival(&gate, |one| one["what"] == "changed").await;
+    assert_eq!(found.get("own"), None);
 }

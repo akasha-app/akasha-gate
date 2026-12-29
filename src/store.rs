@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const FORMAT: i64 = 4;
+const FORMAT: i64 = 5;
 
 /// Called after each commit. Tests stop the process there, to see that Gate
 /// can be stopped between any two steps.
@@ -133,7 +133,7 @@ impl Store {
         db.pragma_update(None, "secure_delete", true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
-        for (from, upgrade) in [(0, SCHEMA), (2, WITHOUT_SIGNS), (3, WHOSE_WORDS)] {
+        for (from, upgrade) in [(0, SCHEMA), (2, WITHOUT_SIGNS), (3, WHOSE_WORDS), (4, LEFT)] {
             if version == from {
                 tx.execute_batch(upgrade)?;
                 version = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -234,6 +234,13 @@ ALTER TABLE words ADD COLUMN whose TEXT NOT NULL DEFAULT 'person';
 ALTER TABLE words ADD COLUMN user TEXT;
 ALTER TABLE words ADD COLUMN name TEXT;
 PRAGMA user_version = 4;";
+
+/// Format 4 did not know how Gate left what it changed.
+const LEFT: &str = "
+CREATE TABLE left_as (
+    connection TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY (connection, item));
+PRAGMA user_version = 5;";
 
 fn decode<T: DeserializeOwned>(text: &str) -> Result<T> {
     serde_json::from_str(text).map_err(|_| GateError::Storage("unreadable entry".into()))
@@ -359,6 +366,10 @@ impl Session<'_> {
             .execute("DELETE FROM accounts WHERE name = ?1", [&account.name])?;
         self.tx.execute(
             "DELETE FROM pins WHERE connection = ?1",
+            [&account.connection],
+        )?;
+        self.tx.execute(
+            "DELETE FROM left_as WHERE connection = ?1",
             [&account.connection],
         )?;
         Ok(())
@@ -698,6 +709,42 @@ impl Session<'_> {
                 ],
             )?;
         }
+        Ok(())
+    }
+
+    pub fn left(&self, connection: &str, item: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT body FROM left_as WHERE connection = ?1 AND item = ?2",
+                [connection, item],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn leave(&self, connection: &str, item: &str, body: &str, at: Timestamp) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO left_as (connection, item, at, body) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (connection, item) DO UPDATE SET at = excluded.at, body = excluded.body",
+            params![connection, item, at.as_millisecond(), body],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_left(&self, connection: &str, item: &str, body: &str) -> Result<()> {
+        self.tx.execute(
+            "DELETE FROM left_as WHERE connection = ?1 AND item = ?2 AND body = ?3",
+            [connection, item, body],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_left(&self, before: Timestamp) -> Result<()> {
+        self.tx.execute(
+            "DELETE FROM left_as WHERE at < ?1",
+            [before.as_millisecond()],
+        )?;
         Ok(())
     }
 

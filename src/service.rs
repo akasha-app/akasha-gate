@@ -50,12 +50,29 @@ pub trait Connector: Send + Sync {
     /// which member of the service the person is.
     fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>>;
 
-    fn open(&self, account: &str, profile: &Value, keys: Keys) -> Result<Arc<dyn Service>>;
+    fn open(
+        &self,
+        account: &str,
+        profile: &Value,
+        keys: Keys,
+        memory: Arc<dyn Memory>,
+    ) -> Result<Arc<dyn Service>>;
 
     /// The way to connect without keys made by hand, where there is one.
     fn guide(&self) -> Option<&dyn Guide> {
         None
     }
+}
+
+/// What a service has to know again after Gate was stopped, by the item it is
+/// about. Neither ever holds a text.
+pub trait Memory: Send + Sync {
+    fn recall(&self, item: &str) -> Result<Option<String>>;
+
+    fn remember(&self, item: &str, what: &str) -> Result<()>;
+
+    /// Forgets this, unless something else was remembered since.
+    fn forget(&self, item: &str, what: &str) -> Result<()>;
 }
 
 /// Connects an account by the leave the person gives in their browser.

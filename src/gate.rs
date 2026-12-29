@@ -238,6 +238,7 @@ impl Gate {
                 )?;
             }
             session.forget_words(now - kept)?;
+            session.forget_left(now - SEEN_KEPT)?;
             session.forget_seen(now - SEEN_KEPT)
         })?;
         let _ = self.policy();

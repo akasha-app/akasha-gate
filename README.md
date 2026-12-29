@@ -325,7 +325,9 @@ GitHub, ClickUp and Slite were built from their documentation and tried only aga
 stand-ins: not with a real account, a real token or their limits. ClickUp does
 not say whether a comment counts as a change of its task. Where it does not, you
 hear of it only with the next change. Slite does not say how soon its search
-knows an edited note.
+knows an edited note. None of them says what it changes in an item by itself
+after Gate wrote there. Where that is more than the time of the update, your
+assistant hears of something it did itself as if it were news.
 
 Nor were these tried: workspaces that are shared or have very many members,
 Slack's rate limits in practice, and a confined, signed-in assistant working

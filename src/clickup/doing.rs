@@ -1,8 +1,12 @@
 //! What is done on ClickUp, in the person's name.
 
-use super::{Hub, check_task, id_of, items, or_unknown, string, time, value_text, version_of};
+use super::{
+    Hub, VOLATILE, check_task, id_of, items, or_unknown, state_of, string, time, value_text,
+    version_at,
+};
 use crate::error::{GateError, Result};
 use crate::input::Fields;
+use crate::polling::{is_unchanged, state_without};
 use crate::rest::{Trouble, before_sending, check_unmoved};
 use crate::service::{Facts, Plan, Reference, Reworded, Target};
 use crate::twins::{Twin, Twins, same_text};
@@ -237,25 +241,40 @@ impl Hub {
                 .send(Method::POST, &["list", list, "task"], send)
                 .await?
                 .body;
-            self.opened
-                .has_added(&id_of(&made), time(&made["date_created"]));
-            return match made["id"].is_string() {
-                true => Ok(Reference {
-                    id: id_of(&made),
-                    link: link_of(&made),
-                }),
-                false => Err(Trouble::Unclear),
-            };
+            if !made["id"].is_string() {
+                return Err(Trouble::Unclear);
+            }
+            let created = time(&made["date_created"]);
+            self.opened.has_added(&id_of(&made), created);
+            let is_all = |there: &Value| is_unchanged(&made, there, "date_updated", VOLATILE);
+            self.look_back(&made, created, is_all).await;
+            return Ok(Reference {
+                id: id_of(&made),
+                link: link_of(&made),
+            });
         }
         let id = payload["task"].as_str().unwrap_or_default();
+        let left = self.opened.left(&format!("task:{id}"));
         let answer = before_sending(self.look_at(id).await)?;
         let (now, before) = (answer.now(), answer.body);
         let updated = time(&before["date_updated"]);
+        let updated = match left {
+            Some(left) => before_sending(self.opened.last_changed(
+                &id_of(&before),
+                &left,
+                &state_of(&before),
+                updated,
+            ))?,
+            None => updated,
+        };
+        let rest = self.apart_from(send, &before);
         check_unmoved(target, &before_sending(self.target_of(&before).await)?)?;
         if payload["action"] == "comment.post" {
             let twins = self.twins_of(target, payload, Twins::since()).await;
             self.twins.note(mark, twins)?;
-            self.opened.is_about_to_act(&id_of(&before), updated, now);
+            let _acting = self
+                .opened
+                .is_about_to_act(&id_of(&before), updated, now, &rest)?;
             let reply = payload["reply_to"].as_str();
             let path = match reply {
                 Some(comment) => ["comment", comment, "reply"],
@@ -263,7 +282,10 @@ impl Hub {
             };
             let sent = self.rest.send(Method::POST, &path, send).await;
             let made = self.opened.came_to(&id_of(&before), sent)?.body;
-            self.opened.has_added(&id_of(&before), time(&made["date"]));
+            let said = time(&made["date"]);
+            self.opened.has_added(&id_of(&before), said);
+            let is_all = |there: &Value| self.apart_from(send, there) == rest;
+            self.look_back(&before, said, is_all).await;
             let comment = value_text(&made["id"]);
             return match comment.is_empty() {
                 true => Err(Trouble::Unclear),
@@ -276,12 +298,79 @@ impl Hub {
         if payload["before"].is_string() && payload["before"] != texts_of(&before) {
             return Err(Trouble::Refused("changed_meanwhile"));
         }
-        self.opened.is_about_to_act(&id_of(&before), updated, now);
+        let _acting = self
+            .opened
+            .is_about_to_act(&id_of(&before), updated, now, &rest)?;
         let sent = self.rest.send(Method::PUT, &["task", id], send).await;
         let after = self.opened.came_to(&id_of(&before), sent)?.body;
         let updated = time(&after["date_updated"]);
         self.opened.has_changed(&id_of(&before), updated);
-        Ok(brought_to(&before, &after, mark))
+        let is_all =
+            |there: &Value| stands_as_wanted(send, there) && self.apart_from(send, there) == rest;
+        let is_all = self.look_back(&before, updated, is_all).await;
+        let moved = after["date_updated"] != before["date_updated"];
+        Ok(brought_to(
+            &before,
+            updated.filter(|_| is_all && moved),
+            mark,
+        ))
+    }
+
+    /// Looks at a task Gate just did something to, at `did`, and returns whether
+    /// all in it is as Gate left it.
+    async fn look_back(
+        &self,
+        task: &Value,
+        did: Option<Timestamp>,
+        is_all: impl Fn(&Value) -> bool,
+    ) -> bool {
+        let item = id_of(task);
+        let there = self.task(&string(&task["id"])).await.unwrap_or_default();
+        let updated = time(&there["date_updated"]);
+        match did.or(updated) {
+            Some(did) if is_all(&there) => {
+                self.opened.has_left(&item, did, &state_of(&there));
+                true
+            }
+            did => {
+                self.opened
+                    .is_by_others(&item, updated.or(did).unwrap_or_else(Timestamp::now));
+                if let Some(updated) = updated {
+                    self.opened.has_left(&item, updated, &state_of(&there));
+                }
+                false
+            }
+        }
+    }
+
+    /// The state of all in a task that this does not change.
+    fn apart_from(&self, send: &Value, task: &Value) -> String {
+        let mut fields = VOLATILE.to_vec();
+        for (sent, changed) in [
+            ("name", &["name"][..]),
+            (
+                "markdown_content",
+                &["markdown_description", "description", "text_content"],
+            ),
+            ("status", &["status", "date_closed", "date_done"]),
+            ("due_date", &["due_date", "due_date_time"]),
+            ("start_date", &["start_date", "start_date_time"]),
+        ] {
+            if !send[sent].is_null() {
+                fields.extend(changed);
+            }
+        }
+        let people = &send["assignees"];
+        let people: Vec<&Value> = items(&people["add"]).chain(items(&people["rem"])).collect();
+        let mut task = task.clone();
+        if let Some(assignees) = task["assignees"].as_array_mut() {
+            assignees.retain(|user| !people.contains(&&user["id"]));
+        }
+        // Who does something to a task can come to watch it.
+        if let Some(watchers) = task["watchers"].as_array_mut() {
+            watchers.retain(|user| !people.contains(&&user["id"]) && !self.is_person(user));
+        }
+        state_without(&task, &fields)
     }
 
     /// What the person has there of the kind that is sent, unless there is more
@@ -373,13 +462,19 @@ impl Hub {
         let task = self.task(id).await?;
         // When it was asked for, the task stood another way. Now it stands as
         // wanted, and it hardly matters who saw to that.
+        if !stands_as_wanted(send, &task) {
+            return Ok(None);
+        }
+        let item = id_of(&task);
+        let rest = self.apart_from(send, &task);
         let updated = time(&task["date_updated"]);
-        let before = match self.opened.is_by_gate(&id_of(&task), updated) {
-            true => &Value::Null,
-            // Somebody else can have changed it since.
-            false => &task,
-        };
-        Ok(stands_as_wanted(send, &task).then(|| brought_to(before, &task, mark)))
+        // Somebody else can have changed it since.
+        let updated = updated.filter(|_| self.opened.is_all_gate_did(&item, &rest));
+        if let Some(updated) = updated {
+            self.opened.has_changed(&item, Some(updated));
+            self.opened.has_left(&item, updated, &state_of(&task));
+        }
+        Ok(Some(brought_to(&task, updated, mark)))
     }
 }
 
@@ -444,15 +539,15 @@ fn moment(text: &str) -> Option<(Timestamp, bool)> {
     (text.len() == 10).then(|| (noon.timestamp(), false))
 }
 
-/// The state a task was brought to. Where it looks as before, naming that
-/// state would claim the change that brought it there.
-fn brought_to(before: &Value, after: &Value, mark: &str) -> Reference {
+/// The state a task was brought to at that time. Without one the change that
+/// is seen there is not only Gate's, and is not claimed.
+fn brought_to(task: &Value, updated: Option<Timestamp>, mark: &str) -> Reference {
     Reference {
-        id: match before["date_updated"] == after["date_updated"] {
-            true => format!("{}:{mark}", id_of(after)),
-            false => version_of(after),
+        id: match updated {
+            Some(_) => version_at(&id_of(task), updated),
+            None => format!("{}:{mark}", id_of(task)),
         },
-        link: link_of(after),
+        link: link_of(task),
     }
 }
 

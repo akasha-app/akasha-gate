@@ -10,14 +10,25 @@ Nothing in a change is the person's words, not even where their own account
 made it. No run is opened for one, and nothing said in one supports a request.
 
 Gate acts in such a service with the person's own key, so that what it does
-there is done in their name. What it did for a request is marked as its `own`.
-Where somebody else changed the item too, before Gate or after it, and the
-service shows both as one change, that change is not marked: better that Akasha
-looks at something Gate did than that it passes over what others did. The same
-holds when Gate cannot tell, such as after it was restarted before it knew how a
-request ended. What others change in the very moment in which Gate changes the
-item, or within seconds after Gate made it or commented on it, can still go
-unnoticed.
+there is done in their name. What it did for a request is marked as its `own`, by what
+the item holds and not only by when it was changed.
+
+Where somebody else changed the item too, before Gate, after it or in the same
+moment, and the service shows both as one change, that change is not marked:
+better that Akasha looks at something Gate did than that it passes over what
+others did. The same holds when Gate cannot tell, such as when it could not look
+at the item afterwards, or was restarted before it knew how a request ended.
+
+ClickUp and Slite can say later that an item was updated though nothing in it is
+new. While all in it is as Gate left it, that is no news, also after a restart.
+Whatever else is different arrives without the mark, even where Gate knows
+nothing of what it means. For GitHub every such notice arrives, since it can
+tell of what the issue itself does not show.
+
+What the service does not show in the item can still go unnoticed in the moment
+in which Gate changes it, and so can what others write into the very field that
+Gate is replacing. On GitHub the same goes for what others change within seconds
+after Gate opened an issue or commented on it.
 
 ## What arrives
 

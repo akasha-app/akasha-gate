@@ -92,6 +92,8 @@ pub struct Thread {
     pub updated: Timestamp,
 }
 
+pub type Meanwhile = Box<dyn FnOnce(&mut Room) + Send>;
+
 #[derive(Default)]
 pub struct Room {
     pub repos: Vec<Repo>,
@@ -103,6 +105,9 @@ pub struct Room {
     pub fault: Option<Fault>,
     /// The same for every reading, until it is taken away.
     pub down: Option<Fault>,
+    /// What happens just before the request is answered that is the last to
+    /// name this, as often as it says.
+    pub meanwhile: Option<(String, usize, Meanwhile)>,
     /// How far its clock is behind.
     pub behind: SignedDuration,
     /// The number of an issue it cannot show.
@@ -114,6 +119,18 @@ pub struct Room {
 }
 
 impl Room {
+    fn pass(&mut self, asked: &str) {
+        if let Some((name, times, _)) = &mut self.meanwhile
+            && asked.contains(name.as_str())
+        {
+            *times -= 1;
+            if *times == 0 {
+                let (_, _, happens) = self.meanwhile.take().unwrap();
+                happens(self);
+            }
+        }
+    }
+
     /// The time by its own clock.
     fn clock(&self) -> Timestamp {
         (Timestamp::now() - self.behind)
@@ -666,6 +683,7 @@ async fn answer(
     let reads = method == Method::GET;
     let fault = {
         let mut room = hub.room.lock().unwrap();
+        room.pass(url.path());
         room.asked.push(format!("{method} {}", url.path()));
         if reads { room.down } else { room.fault.take() }
     };

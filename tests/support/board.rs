@@ -2,8 +2,8 @@
 //! person opens.
 
 use akasha_gate::service::{
-    ActsAs, Caller, Connector, Facts, Keys, May, Note, Person, Plan, Reach, Reference, Reworded,
-    Sent, Service, SignedIn, Target, Task,
+    ActsAs, Caller, Connector, Facts, Keys, May, Memory, Note, Person, Plan, Reach, Reference,
+    Reworded, Sent, Service, SignedIn, Target, Task,
 };
 use akasha_gate::{GateError, Result};
 use jiff::Timestamp;
@@ -105,7 +105,13 @@ impl Connector for Board {
             }
         })
     }
-    fn open(&self, _account: &str, _profile: &Value, _keys: Keys) -> Result<Arc<dyn Service>> {
+    fn open(
+        &self,
+        _account: &str,
+        _profile: &Value,
+        _keys: Keys,
+        _memory: Arc<dyn Memory>,
+    ) -> Result<Arc<dyn Service>> {
         Ok(Arc::new(self.clone()))
     }
 }
