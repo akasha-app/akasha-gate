@@ -221,7 +221,7 @@ impl Ear for Hearing {
                 };
                 session.queue(&queued, arrival.whose != Whose::Person)?;
             }
-            drop_oldest(session, most, now)
+            gate.drop_oldest(session, most, now)
         })?;
         gate.0.arrived.send_replace(());
         gate.0.posts.notify_one();
@@ -272,7 +272,7 @@ impl Ear for Hearing {
                 };
                 session.queue(&queued, true)?;
             }
-            drop_oldest(session, most, now)
+            gate.drop_oldest(session, most, now)
         })?;
         gate.0.arrived.send_replace(());
         Ok(())
@@ -339,31 +339,6 @@ impl Ear for Hearing {
             let _ = self.save_heard(&gate, heard);
         }
     }
-}
-
-/// Drops what is too much to keep, and says so in a gap.
-fn drop_oldest(session: &Session, most: usize, now: Timestamp) -> Result<()> {
-    for (account, mut from, to) in session.drop_arrivals(most)? {
-        // One gap that grows, or the gaps would pile up instead. It
-        // gets a new id, so that confirming it as it was before does
-        // not confirm what was added.
-        let before = session.take_gap(&account)?;
-        let begins = before.is_none();
-        if let Some(before) = before {
-            from = from.min(before);
-        }
-        session.queue(&gap(&account, "dropped", from, to, now), false)?;
-        if !begins {
-            continue;
-        }
-        session.record(
-            now,
-            "arrivals_dropped",
-            None,
-            &json!({ "account": account, "from": from, "to": to }),
-        )?;
-    }
-    Ok(())
 }
 
 /// Where something came from, as it is kept beside it: the identity of the
@@ -467,6 +442,35 @@ impl Gate {
         Ok(())
     }
 
+    /// Drops what is too much to keep, and says so in a gap.
+    fn drop_oldest(&self, session: &Session, most: usize, now: Timestamp) -> Result<()> {
+        // Nothing new comes from an account that rests, so what is kept of it does
+        // not grow.
+        let resting = self.resting_in(session)?;
+        let resting: Vec<_> = resting.iter().map(|one| one.name.as_str()).collect();
+        for (account, mut from, to) in session.drop_arrivals(most, &resting)? {
+            // One gap that grows, or the gaps would pile up instead. It
+            // gets a new id, so that confirming it as it was before does
+            // not confirm what was added.
+            let before = session.take_gap(&account)?;
+            let begins = before.is_none();
+            if let Some(before) = before {
+                from = from.min(before);
+            }
+            session.queue(&gap(&account, "dropped", from, to, now), false)?;
+            if !begins {
+                continue;
+            }
+            session.record(
+                now,
+                "arrivals_dropped",
+                None,
+                &json!({ "account": account, "from": from, "to": to }),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Offers what nobody has confirmed, oldest first.
     pub(super) async fn hand_over(&self, asked: &Asked) -> Result<Value> {
         let limit = usize::try_from(asked.number("limit").unwrap_or(50)).unwrap_or(usize::MAX);
@@ -482,11 +486,10 @@ impl Gate {
             let now = self.now();
             let (arrivals, more) = self.0.store.write(|session| {
                 if let Some(rules) = &rules {
-                    self.drop_forbidden(session, rules, limit, now)?;
                     self.forget_forbidden(session, rules, now)?;
                 }
                 let open = Open::of(session)?;
-                let (arrivals, more) = session.arrivals(rules.is_some(), limit)?;
+                let (arrivals, more) = self.next_arrivals(session, rules.as_deref(), limit, now)?;
                 let mut offered = Vec::new();
                 for arrival in arrivals {
                     offered.extend(offer(session, arrival, &open)?);
@@ -501,33 +504,89 @@ impl Gate {
         }
     }
 
-    /// Takes out what a rule forbids to hand over, until the next `limit`
-    /// arrivals hold nothing of it.
-    fn drop_forbidden(
+    /// The oldest arrivals that may be handed over, and whether there are more.
+    /// Takes out what a rule forbids to hand over.
+    fn next_arrivals(
+        &self,
+        session: &Session,
+        rules: Option<&Vec<Pinned>>,
+        limit: usize,
+        now: Timestamp,
+    ) -> Result<(Vec<Queued>, bool)> {
+        let Some(rules) = rules else {
+            return session.arrivals(false, limit);
+        };
+        // One beyond the limit tells whether there are more.
+        let enough = limit.saturating_add(1);
+        let mut most = enough;
+        loop {
+            let (arrivals, more) = session.arrivals(true, most)?;
+            let mut next = Vec::new();
+            let mut withheld = 0;
+            let mut dropped = false;
+            for arrival in arrivals {
+                if self.is_dropped(session, rules, &arrival, now)? {
+                    session.confirm(&arrival.id)?;
+                    dropped = true;
+                } else if self.is_withheld(session, rules, &arrival, now)? {
+                    withheld += 1;
+                } else {
+                    next.push(arrival);
+                }
+            }
+            if !dropped && (!more || next.len() >= enough) {
+                let more = next.len() > limit;
+                next.truncate(limit);
+                return Ok((next, more));
+            }
+            // Those held back are not to stand in the way of what came later,
+            // and looking past them one by one would take too long.
+            most = enough.saturating_add(withheld).max(most.saturating_mul(2));
+        }
+    }
+
+    fn is_dropped(
         &self,
         session: &Session,
         rules: &[Pinned],
-        limit: usize,
+        arrival: &Queued,
         now: Timestamp,
-    ) -> Result<()> {
-        loop {
-            let mut dropped = false;
-            for arrival in session.arrivals(true, limit)?.0 {
-                let (Some(account), Some(target)) = (&arrival.account, &arrival.target) else {
-                    continue;
-                };
-                let Ok(account) = session.account(account) else {
-                    continue;
-                };
-                if self.is_kept_from_akasha(session, rules, &account, &from_kept(target), now)? {
-                    session.confirm(&arrival.id)?;
-                    dropped = true;
-                }
-            }
-            if !dropped {
-                return Ok(());
+    ) -> Result<bool> {
+        let (Some(account), Some(target)) = (&arrival.account, &arrival.target) else {
+            return Ok(false);
+        };
+        let Ok(account) = session.account(account) else {
+            return Ok(false);
+        };
+        self.is_kept_from_akasha(session, rules, &account, &from_kept(target), now)
+    }
+
+    /// Whether something from an account that rests stays here for now. Which
+    /// reading a rule has to forbid for that is not known without the code for
+    /// the service, so any rule may be the one.
+    fn is_withheld(
+        &self,
+        session: &Session,
+        rules: &[Pinned],
+        arrival: &Queued,
+        now: Timestamp,
+    ) -> Result<bool> {
+        let (Some(account), Some(target)) = (&arrival.account, &arrival.target) else {
+            return Ok(false);
+        };
+        let Ok(account) = session.account(account) else {
+            return Ok(false);
+        };
+        if self.connector(&account.kind).is_ok() {
+            return Ok(false);
+        }
+        let target = from_kept(target);
+        for one in rules {
+            if self.is_forbidden(session, rules, &account, &one.rule.action, &target, now)? {
+                return Ok(true);
             }
         }
+        Ok(false)
     }
 
     /// Forgets what the person said where a rule now forbids to read. It was
@@ -562,10 +621,26 @@ impl Gate {
         target: &Target,
         now: Timestamp,
     ) -> Result<bool> {
+        // What is kept from an account that rests is held back, not dropped.
+        let Ok(connector) = self.connector(&account.kind) else {
+            return Ok(false);
+        };
+        self.is_forbidden(session, rules, account, connector.reading(), target, now)
+    }
+
+    fn is_forbidden(
+        &self,
+        session: &Session,
+        rules: &[Pinned],
+        account: &Account,
+        action: &str,
+        target: &Target,
+        now: Timestamp,
+    ) -> Result<bool> {
         let matched = Matched {
             connection: &account.connection,
             account: &account.name,
-            action: self.connector(&account.kind)?.reading(),
+            action,
             target,
         };
         let rule = self.judge(session, rules, &matched, now)?;

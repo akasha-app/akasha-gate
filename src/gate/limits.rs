@@ -45,7 +45,7 @@ impl Gate {
                 return Err(error);
             }
         };
-        let version = self.rules_version(&text);
+        let version = self.rules_version(&text)?;
         if let Some(known) = self.known_rules(&version) {
             return Ok(known);
         }
@@ -77,7 +77,7 @@ impl Gate {
 
     /// The rules where they are known without asking a service.
     pub(super) fn rules_at_hand(&self) -> Option<Arc<Vec<Pinned>>> {
-        self.known_rules(&self.rules_version(&self.rules_text().ok()?))
+        self.known_rules(&self.rules_version(&self.rules_text().ok()?).ok()?)
     }
 
     fn known_rules(&self, version: &str) -> Option<Arc<Vec<Pinned>>> {
@@ -92,22 +92,34 @@ impl Gate {
     }
 
     /// Names the text together with the accounts its names are looked up in.
-    fn rules_version(&self, text: &str) -> String {
+    fn rules_version(&self, text: &str) -> Result<String> {
         let mut version = hash(text);
         for (connection, _) in self.connections() {
             version += &connection;
         }
-        version
+        for account in self.resting()? {
+            version += &account.connection;
+        }
+        Ok(version)
     }
 
     /// Finds the service's identity for every name, once per name.
     async fn pin_rules(&self, text: &str) -> Result<Vec<(Pinned, usize)>> {
+        let resting = self.resting()?;
         let mut found = Vec::new();
         let mut used = Vec::new();
         for (at, rule) in rules::parse(text)?.into_iter().enumerate() {
             let wrong = |why: &str| GateError::RulesUnusable(format!("rule {}: {why}", at + 1));
+            // A rule for an account that rests holds again with it, and is no
+            // mistake meanwhile. It counts here with what is known of it.
+            let resting: Vec<&str> = resting
+                .iter()
+                .filter(|one| rule.account == "*" || rule.account == one.name)
+                .map(|one| one.connection.as_str())
+                .collect();
             let accounts: Vec<(String, Arc<dyn Service>)> = match rule.account.as_str() {
                 "*" => self.connections(),
+                _ if !resting.is_empty() => Vec::new(),
                 name => {
                     let live = self
                         .live(name)
@@ -117,6 +129,7 @@ impl Gate {
             };
             let known = rule.action == "*"
                 || accounts.is_empty()
+                || !resting.is_empty()
                 || accounts.iter().any(|(_, service)| {
                     service
                         .actions()
@@ -129,6 +142,14 @@ impl Gate {
             let mut targets = Vec::new();
             for name in &rule.to {
                 let mut somewhere = false;
+                for connection in &resting {
+                    let pinned = self.0.store.read(|session| session.pin(connection, name))?;
+                    if let Some(id) = pinned {
+                        used.push(((*connection).into(), name.clone()));
+                        targets.push(id);
+                        somewhere = true;
+                    }
+                }
                 for (connection, service) in &accounts {
                     let pinned = self.0.store.read(|session| session.pin(connection, name))?;
                     let id = match pinned {

@@ -36,9 +36,9 @@ the person sets.
   about to be sent, then send it. A change of this order needs a test that
   stops Gate in between; `tests/crash.rs` holds them.
 - **What was not tried against a service says so.** For Slack it stays in
-  `src/slack/mark.rs` and `may_be_a_program` in `src/slack/words.rs`. The
-  others were built from their documentation alone; the head of each module
-  names what that leaves open.
+  `src/slack/mark.rs` and `may_be_a_program` in `src/slack/words.rs`.
+  GitHub was built from its documentation alone; the head of its module names
+  what that leaves open.
 
 ## Never in a test
 
@@ -66,8 +66,6 @@ or the keychain is tried there by hand.
 | `src/gate.rs`, `src/gate/` | the centre: accounts, requests, decisions, rules, arrivals, erasing, and what Gate says itself |
 | `src/slack.rs`, `src/slack/` | everything about Slack, with the app's definition |
 | `src/github.rs`, `src/github/` | everything about GitHub |
-| `src/clickup.rs`, `src/clickup/` | everything about ClickUp |
-| `src/slite.rs`, `src/slite/` | everything about Slite |
 | `src/rest.rs`, `src/polling.rs` | calling a service over HTTP, and asking it again and again what is new |
 | `src/service.rs` | what the centre expects of a service |
 | `src/` | the other parts: entrances, record, vault, keys, the command |
@@ -108,9 +106,6 @@ Scoped Commits:
 | `gate` | the centre, its entrances, record and vault |
 | `slack` | `src/slack.rs`, `src/slack/` |
 | `github` | `src/github.rs`, `src/github/` |
-| `clickup` | `src/clickup.rs`, `src/clickup/` |
-| `slite` | `src/slite.rs`, `src/slite/` |
-| `command` | `src/main.rs`, `src/install.rs`, `src/text.rs` |
 | `skills` | `skills/` |
 | `build` | `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |
 | `ci` | `.github/workflows/` |

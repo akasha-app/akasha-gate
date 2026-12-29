@@ -40,7 +40,7 @@ When several rules match, the strictest holds: `never`, then `ask`, then
 not there.
 
 A rule that says `ask` or `never` for something holds for what lies within it
-too, such as every list of a space. Where Gate cannot find out what a target
+too, such as every repository of an owner. Where Gate cannot find out what a target
 lies in, every such rule for the account that names targets holds for it. A
 rule that allows holds for exactly the targets it names.
 
@@ -62,6 +62,11 @@ assistant and tells the person what to mend. Of what arrives it then hands
 over only what needs no rule, such as the person's words in their direct
 conversation. A field it does not know, or an account, action or target nobody
 knows, is a mistake too.
+
+A rule that names an account that [rests](command.md#accounts-that-rest) stays
+as it is and is no mistake, as long as Gate looked its names up while the account
+worked. A name it did not is a mistake, because nobody can look it up now. The
+rule holds again with the account.
 
 `allow`, `ask`, `never` and `drop-rule` change the file, from the command or
 from Akasha, keep its comments, and refuse what would make it unusable.

@@ -1,7 +1,7 @@
 # What changes in other services
 
 Some services Gate connects are not chats: things change in them, such as an
-issue, a task or a note. What changes there arrives in the same queue as what
+issue or a pull request. What changes there arrives in the same queue as what
 is [said](conversation.md), as an arrival of the kind `change`.
 
 ## What it counts for
@@ -19,11 +19,8 @@ better that Akasha looks at something Gate did than that it passes over what
 others did. The same holds when Gate cannot tell, such as when it could not look
 at the item afterwards, or was restarted before it knew how a request ended.
 
-ClickUp and Slite can say later that an item was updated though nothing in it is
-new. While all in it is as Gate left it, that is no news, also after a restart.
-Whatever else is different arrives without the mark, even where Gate knows
-nothing of what it means. For GitHub every such notice arrives, since it can
-tell of what the issue itself does not show.
+GitHub can say later that an item was updated though nothing in it is new. Every
+such notice arrives, since it can tell of what the issue itself does not show.
 
 What the service does not show in the item can still go unnoticed in the moment
 in which Gate changes it, and so can what others write into the very field that
@@ -78,7 +75,7 @@ An `item` has:
 | Field | Value |
 | --- | --- |
 | `id` | Names it within the account, and stays |
-| `kind` | Such as `issue`, `pull_request`, `task` or `note` |
+| `kind` | Such as `issue` or `pull_request` |
 | `name` | What people call it by, such as `acme/press#12`, or null |
 | `title` | Its title |
 | `state` | The service's word for where it stands, or null |

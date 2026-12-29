@@ -80,9 +80,9 @@ strings. On the command line `--to` can be repeated, and `--input name=value`
 once for each field. A field the operation does not know is refused.
 
 `connect`, `set-up` and `rekey` ask for the keys on the terminal. With `-` they
-come in the object `keys`: for Slack `bot` and `app`, for GitHub,
-ClickUp and Slite `token`, and for `set-up` only `setup`. `kind` is `slack`, which
-it is without one, `github`, `clickup` or `slite`.
+come in the object `keys`: for Slack `bot` and `app`, for GitHub
+`token`, and for `set-up` only `setup`. `kind` is `slack`, which it is without
+one, or `github`.
 `person` is needed for Slack, and refused where the key says who the person is.
 
 `set-up` connects an account without keys made by hand. For Slack, the `kind`
@@ -251,6 +251,19 @@ where Gate makes one on its first start. Elsewhere it is handed over in
 
 `data/` can move to another computer without `local/`. Gate then starts with
 its accounts, but none of them listens or acts until `rekey` gives it its keys.
+
+## Accounts that rest
+
+A version of Gate may have no code for the service of an account that another
+version connected. The account then rests: it is listed as before, but does not
+listen and has no actions. Gate tells the person so once and works as usual for
+every other account.
+
+Nothing of the account is deleted, its keys and rules included. What had arrived
+from it is still handed over, except for what a rule that says `never` may
+forbid, which stays with Gate. What was approved but not sent ends as `failed`,
+and what may have been done stays `unknown`. The account works again, with the
+keys it had, in a version that has the code. `disconnect` removes it.
 
 ## Installing the skill
 

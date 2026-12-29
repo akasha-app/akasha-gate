@@ -1,10 +1,8 @@
 mod install;
 
-use akasha_gate::clickup::ClickUp;
 use akasha_gate::github::GitHub;
 use akasha_gate::service::Connector;
 use akasha_gate::slack::{MANIFEST, Slack};
-use akasha_gate::slite::Slite;
 use akasha_gate::{
     Gate, GateError, MasterKey, Result, SOCKET_VARIABLE, Settings, ask, directory, harden, keys,
     parse, socket, text,
@@ -30,8 +28,7 @@ Run it:
 
 You:
   connect ACCOUNT          sign in; asks for the keys. --person MEMBER for Slack,
-                           --kind github for GitHub, --kind clickup for ClickUp,
-                           --kind slite for Slite
+                           --kind github for GitHub
   set-up ACCOUNT BACK      have the app made; asks for one token and answers with a link
                            to allow it. Slack sends the browser to the address BACK.
                            [--replace true] in the place of the account of that name
@@ -80,12 +77,7 @@ Akasha, with --as akasha, besides most of what you may:
 Answers are JSON. Add --text to read them yourself.";
 
 fn connectors() -> Vec<Arc<dyn Connector>> {
-    vec![
-        Arc::new(Slack::default()),
-        Arc::new(GitHub::default()),
-        Arc::new(ClickUp::default()),
-        Arc::new(Slite::default()),
-    ]
+    vec![Arc::new(Slack::default()), Arc::new(GitHub::default())]
 }
 
 /// Options that are not part of a request.

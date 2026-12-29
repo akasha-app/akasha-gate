@@ -125,12 +125,46 @@ impl Gate {
         })
     }
 
+    /// The accounts whose service this Gate has no code for. They rest until
+    /// one that has it runs again, or the person removes them.
+    pub(super) fn resting(&self) -> Result<Vec<Account>> {
+        self.0.store.read(|session| self.resting_in(session))
+    }
+
+    pub(super) fn resting_in(&self, session: &Session) -> Result<Vec<Account>> {
+        let mut accounts = session.accounts()?;
+        accounts.retain(|account| self.connector(&account.kind).is_err());
+        Ok(accounts)
+    }
+
+    fn tell_of_resting(&self) -> Result<()> {
+        let now = self.now();
+        for account in self.resting()? {
+            let name = &account.name;
+            let key = format!("gate:rests:{}", account.connection);
+            let text = format!(
+                "The account {name} rests, since this version of Gate has no code for its \
+                 service. It is kept with its keys, but I neither do nor hear anything there. \
+                 You can remove it."
+            );
+            self.0.store.write(|session| {
+                if session.notify(Some(&key), &text, None, &random())? {
+                    session.record(now, "account_rests", None, &json!({ "account": name }))?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn open_accounts(&self) -> Result<()> {
         let accounts = self.0.store.read(|session| session.accounts())?;
         // Some are left when Gate stopped while connecting.
         self.drop_stray_keys()?;
         for account in accounts {
-            let connector = self.connector(&account.kind)?;
+            let Ok(connector) = self.connector(&account.kind) else {
+                continue;
+            };
             // The vault stays behind when `data` moves to another computer.
             // The person can only hand the keys over again to a Gate that runs.
             let Some(keys) = self.kept_keys(&account, connector.as_ref())? else {
@@ -142,7 +176,7 @@ impl Gate {
             };
             self.go_live(&account, service);
         }
-        Ok(())
+        self.tell_of_resting()
     }
 
     /// Deletes every key that is not of a connection there is.

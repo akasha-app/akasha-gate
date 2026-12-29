@@ -132,18 +132,6 @@ pub struct Left {
     is_by_others: bool,
 }
 
-impl Left {
-    /// Whether it is known what came of what Gate did.
-    pub fn is_known(&self) -> bool {
-        self.state.is_some()
-    }
-
-    /// When Gate did it.
-    pub fn at(&self) -> Timestamp {
-        self.at
-    }
-}
-
 /// A fingerprint of everything an item holds, except for these fields.
 pub fn state_without(item: &Value, fields: &[&str]) -> String {
     let mut item = item.clone();
@@ -151,20 +139,6 @@ pub fn state_without(item: &Value, fields: &[&str]) -> String {
         item.retain(|name, _| !fields.contains(&name.as_str()));
     }
     fingerprint(&[&item])
-}
-
-/// Whether an item that was just made is still as the answer showed it. That can
-/// leave out some of what the item holds, which then counts as unchanged only
-/// where the item was last changed at the same time.
-pub fn is_unchanged(made: &Value, there: &Value, updated: &str, volatile: &[&str]) -> bool {
-    let mut fields = there.as_object().into_iter().flatten();
-    fields.all(|(name, value)| {
-        volatile.contains(&name.as_str())
-            || match made.get(name) {
-                Some(known) => known == value,
-                None => there[updated] == made[updated],
-            }
-    }) && there.is_object()
 }
 
 #[derive(Default)]
@@ -175,8 +149,6 @@ struct Items {
     /// From when on the last look looked.
     since: Option<Timestamp>,
     done: Vec<Done>,
-    /// The items Gate is doing something at.
-    acting: Vec<String>,
     overlooked: Vec<Overlooked>,
 }
 
@@ -200,23 +172,6 @@ struct Overlooked {
     at: Timestamp,
     /// Whether the item was seen to hold more than what Gate did.
     is_proven: bool,
-}
-
-/// Lasts while Gate does something at an item. Until it is known what came of
-/// that, no look can tell what the item holds because of it.
-#[must_use]
-pub struct Acting<'a> {
-    opened: &'a Opened,
-    item: String,
-}
-
-impl Drop for Acting<'_> {
-    fn drop(&mut self) {
-        let mut items = self.opened.items();
-        if let Some(at) = items.acting.iter().position(|one| *one == self.item) {
-            items.acting.swap_remove(at);
-        }
-    }
 }
 
 impl Items {
@@ -312,12 +267,7 @@ impl Opened {
         updated: Option<Timestamp>,
         now: Timestamp,
         rest: &str,
-    ) -> Result<Acting<'_>, Trouble> {
-        let acting = Acting {
-            opened: self,
-            item: item.into(),
-        };
-        self.items().acting.push(item.into());
+    ) -> Result<(), Trouble> {
         let kept = self.memory.recall(item).map_err(|_| Trouble::NeverLeft)?;
         let before = kept.and_then(|kept| serde_json::from_str(&kept).ok());
         let mut items = self.items();
@@ -359,12 +309,7 @@ impl Opened {
         let known = items.left(item, updated.unwrap_or(now), None);
         drop(items);
         let kept = self.remember(item, &known);
-        self.came_to(item, kept.map_err(|_| Trouble::NeverLeft))?;
-        Ok(acting)
-    }
-
-    pub fn is_acting(&self, item: &str) -> bool {
-        self.items().acting.iter().any(|one| one == item)
+        self.came_to(item, kept.map_err(|_| Trouble::NeverLeft))
     }
 
     /// Notes when Gate made an item or commented on it, by the service.
@@ -441,36 +386,6 @@ impl Opened {
         let left = self.items().left(item, updated, Some(state.into()));
         // Without it a later look only tells of more than is new.
         let _ = self.remember(item, &left);
-    }
-
-    /// How Gate left an item, where it takes the state of the item to tell when
-    /// it was last changed.
-    pub fn left_before(&self, item: &str, updated: Option<Timestamp>) -> Option<Left> {
-        self.left(item).filter(|left| Some(left.at) != updated)
-    }
-
-    /// When an item in this state was last changed. Where it is as Gate left
-    /// it, that is when Gate did, whatever the service says.
-    pub(crate) fn last_changed(
-        &self,
-        item: &str,
-        left: &Left,
-        state: &str,
-        updated: Option<Timestamp>,
-    ) -> Result<Option<Timestamp>, Trouble> {
-        if left.state.as_deref() == Some(state) {
-            return Ok(Some(left.at));
-        }
-        for one in &mut self.items().done {
-            if one.item == item && one.before.as_ref() == Some(left) {
-                one.before = None;
-            }
-        }
-        self.forget(item, left).map_err(|_| Trouble::Unclear)?;
-        if let Some(updated) = updated {
-            self.is_by_others(item, updated);
-        }
-        Ok(updated)
     }
 
     /// How Gate left an item, while nobody is known to have changed it since.
@@ -756,16 +671,6 @@ mod tests {
     }
 
     #[test]
-    fn a_look_that_began_before_gate_acted_does_not_forget_how_it_left_the_item() {
-        let opened = opened();
-        opened.has_left(ITEM, second(0), "before");
-        let left = opened.left_before(ITEM, Some(second(5))).unwrap();
-        opened.has_left(ITEM, second(10), "after");
-        let _ = opened.last_changed(ITEM, &left, "older", Some(second(5)));
-        assert_eq!(opened.left(ITEM).unwrap().at, second(10));
-    }
-
-    #[test]
     fn how_gate_left_an_item_only_holds_again_where_nothing_was_sent() {
         for (trouble, holds) in [(Trouble::NeverLeft, true), (Trouble::Unclear, false)] {
             let opened = opened();
@@ -775,18 +680,6 @@ mod tests {
             assert!(opened.came_to::<()>(ITEM, Err(trouble)).is_err());
             assert_eq!(opened.left(ITEM).unwrap().state.is_some(), holds);
         }
-    }
-
-    #[test]
-    fn what_somebody_was_seen_to_change_meanwhile_keeps_the_old_state_from_holding_again() {
-        let opened = opened();
-        opened.has_left(ITEM, second(0), "before");
-        let left = opened.left_before(ITEM, Some(second(5))).unwrap();
-        acts(&opened, Some(second(0)), second(5));
-        let _ = opened.last_changed(ITEM, &left, "theirs", Some(second(5)));
-        let refused = opened.came_to::<()>(ITEM, Err(Trouble::NeverLeft));
-        assert!(refused.is_err());
-        assert_eq!(opened.left(ITEM), None);
     }
 
     #[test]
@@ -828,7 +721,6 @@ mod tests {
         let opened = Opened::with(Arc::new(Stubborn::default()));
         let acting = opened.is_about_to_act(ITEM, None, second(5), "rest");
         assert!(matches!(acting, Err(Trouble::NeverLeft)));
-        assert!(!opened.is_acting(ITEM));
         // Gate did nothing that somebody's change could be taken for.
         acts(&opened, Some(second(6)), second(40));
         assert!(is_mixed(&opened));

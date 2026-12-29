@@ -812,22 +812,31 @@ impl Session<'_> {
             > 0)
     }
 
-    /// Drops the oldest droppable arrivals beyond `most`. Returns, for each
-    /// account, from when to when they came.
-    pub fn drop_arrivals(&self, most: usize) -> Result<Vec<(String, Timestamp, Timestamp)>> {
-        let beyond = "droppable AND n NOT IN (
-                SELECT n FROM arrivals WHERE droppable ORDER BY n DESC LIMIT ?1)";
+    /// Drops the oldest droppable arrivals beyond `most`, those of the accounts
+    /// in `spared` aside. Returns, for each account, from when to when they came.
+    pub fn drop_arrivals(
+        &self,
+        most: usize,
+        spared: &[&str],
+    ) -> Result<Vec<(String, Timestamp, Timestamp)>> {
+        let may = "droppable AND ifnull(account, '') NOT IN (SELECT value FROM json_each(?2))";
+        let beyond = format!(
+            "{may} AND n NOT IN (SELECT n FROM arrivals WHERE {may} ORDER BY n DESC LIMIT ?1)"
+        );
+        let spared = json!(spared).to_string();
         let most = i64::try_from(most).unwrap_or(i64::MAX);
         let mut statement = self.tx.prepare(&format!(
             "SELECT account, min(at), max(at) FROM arrivals
              WHERE {beyond} AND account IS NOT NULL GROUP BY account"
         ))?;
-        let rows = statement.query_map([most], |row| {
+        let rows = statement.query_map(params![most, spared], |row| {
             Ok((row.get(0)?, time(row.get(1)?), time(row.get(2)?)))
         })?;
         let dropped = rows.collect::<Result<Vec<_>, _>>()?;
-        self.tx
-            .execute(&format!("DELETE FROM arrivals WHERE {beyond}"), [most])?;
+        self.tx.execute(
+            &format!("DELETE FROM arrivals WHERE {beyond}"),
+            params![most, spared],
+        )?;
         Ok(dropped)
     }
 

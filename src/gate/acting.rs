@@ -592,7 +592,8 @@ impl Gate {
     }
 
     /// The service a request was made for, or nothing when its account was
-    /// removed. One that waits for its keys is out of reach for now.
+    /// removed. One that waits for its keys is out of reach for now. One that
+    /// rests fails as `UnknownAction`, since waiting would be of no use.
     fn live_for(&self, request: &Request) -> Result<Option<Live>> {
         let same = |connection: &str| connection == request.connection;
         if let Some(live) = self
@@ -603,16 +604,24 @@ impl Gate {
             return Ok(Some(live));
         }
         let accounts = self.0.store.read(|session| session.accounts())?;
-        match accounts.iter().any(|account| same(&account.connection)) {
-            true => Err(GateError::ServiceUnreachable),
-            false => Ok(None),
+        match accounts.iter().find(|one| same(&one.connection)) {
+            Some(account) if self.connector(&account.kind).is_err() => {
+                Err(GateError::UnknownAction)
+            }
+            Some(_) => Err(GateError::ServiceUnreachable),
+            None => Ok(None),
         }
     }
 
     /// Between the decision and the act the world can move.
     async fn check_again(&self, request: Request) -> Result<()> {
-        let Some(live) = self.live_for(&request)? else {
-            return self.give_up(request.id, "account_removed");
+        let live = match self.live_for(&request) {
+            Ok(Some(live)) => live,
+            Ok(None) => return self.give_up(request.id, "account_removed"),
+            Err(GateError::UnknownAction) => {
+                return self.give_up(request.id, "service_unsupported");
+            }
+            Err(error) => return Err(error),
         };
         let reach = match live.service.reach(&request.target).await {
             Ok(reach) => reach,
@@ -711,7 +720,12 @@ impl Gate {
             .0
             .store
             .read(|session| Ok((session.content(request.id)?, session.taken(request.id)?)))?;
-        let found = match (self.live_for(&request)?, content) {
+        let live = match self.live_for(&request) {
+            // Nobody will be able to look there.
+            Err(GateError::UnknownAction) => None,
+            live => live?,
+        };
+        let found = match (live, content) {
             (Some(live), Some(content)) => {
                 let begun = request.sent_at.unwrap_or(request.created);
                 let finding = live.service.find(
