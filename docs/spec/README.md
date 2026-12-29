@@ -69,5 +69,6 @@ the reasons live in `docs/adr/`.
   not chats
 - [GitHub](github.md): what Gate reads and does there
 - [ClickUp](clickup.md): what Gate reads and does there
+- [Slite](slite.md): what Gate reads and does there
 - [Rules and settings](rules.md): the files the person writes
 - [The command](command.md): entrances, operations, answers and error codes

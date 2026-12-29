@@ -67,6 +67,7 @@ or the keychain is tried there by hand.
 | `src/slack.rs`, `src/slack/` | everything about Slack, with the app's definition |
 | `src/github.rs`, `src/github/` | everything about GitHub |
 | `src/clickup.rs`, `src/clickup/` | everything about ClickUp |
+| `src/slite.rs`, `src/slite/` | everything about Slite |
 | `src/rest.rs`, `src/polling.rs` | calling a service over HTTP, and asking it again and again what is new |
 | `src/service.rs` | what the centre expects of a service |
 | `src/` | the other parts: entrances, record, vault, keys, the command |
@@ -108,6 +109,7 @@ Scoped Commits:
 | `slack` | `src/slack.rs`, `src/slack/` |
 | `github` | `src/github.rs`, `src/github/` |
 | `clickup` | `src/clickup.rs`, `src/clickup/` |
+| `slite` | `src/slite.rs`, `src/slite/` |
 | `command` | `src/main.rs`, `src/install.rs`, `src/text.rs` |
 | `skills` | `skills/` |
 | `build` | `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |

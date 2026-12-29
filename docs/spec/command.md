@@ -80,9 +80,9 @@ strings. On the command line `--to` can be repeated, and `--input name=value`
 once for each field. A field the operation does not know is refused.
 
 `connect`, `set-up` and `rekey` ask for the keys on the terminal. With `-` they
-come in the object `keys`: for Slack `bot` and `app`, for GitHub and
-ClickUp `token`, and for `set-up` only `setup`. `kind` is `slack`, which it is
-without one, `github` or `clickup`.
+come in the object `keys`: for Slack `bot` and `app`, for GitHub,
+ClickUp and Slite `token`, and for `set-up` only `setup`. `kind` is `slack`, which
+it is without one, `github`, `clickup` or `slite`.
 `person` is needed for Slack, and refused where the key says who the person is.
 
 `set-up` connects an account without keys made by hand. For Slack, the `kind`

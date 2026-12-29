@@ -1,6 +1,6 @@
 ---
 name: akasha-gate
-description: Read and write in the user's outside accounts, such as Slack, GitHub and ClickUp, through Akasha Gate, which holds the keys and decides, by the user's rules and words, what may reach others. Use when you were started for a message or task and have to answer the user, when asked to post, reply, tell somebody or look something up in Slack, to read, open, change or comment on a GitHub issue or a ClickUp task, and when asked what became of such a request.
+description: Read and write in the user's outside accounts, such as Slack, GitHub, ClickUp and Slite, through Akasha Gate, which holds the keys and decides, by the user's rules and words, what may reach others. Use when you were started for a message or task and have to answer the user, when asked to post, reply, tell somebody or look something up in Slack, to read, open, change or comment on a GitHub issue or a ClickUp task, to read or write a Slite note, and when asked what became of such a request.
 ---
 
 # Akasha Gate
@@ -157,6 +157,25 @@ an account is of the kind `clickup`. Every value is a string. `in` is a path tha
 A date is a day such as `2026-12-21`, or a time with an offset. There is no
 search for words, and nothing can be deleted or moved.
 
+## Slite
+
+What you do there appears as done by the user, in their name, as on GitHub. Such
+an account is of the kind `slite`. Every value is a string. `in` is the title of
+a channel or a note, or its ID, such as `note:Xb2_kPq9`; `note` is always an ID.
+
+| Read | Input |
+| --- | --- |
+| `notes.search` | `query`, `in`, `page` |
+| `notes.list` | `in`: the notes right below it, the latest edited first. `next` from the last answer goes on |
+| `note.get` | `note`. The text comes as Markdown |
+
+| Act | Input |
+| --- | --- |
+| `note.create` | `in`, `title`, `text` |
+| `note.update` | `note`, `title`, `text`. The text replaces the whole old one, so read it first and send all of it. What Markdown cannot hold is lost |
+
+Nothing can be deleted, archived or moved, and comments cannot be read.
+
 ## Keys
 
 Every `act` needs a `key` you choose: short, and one for each thing to do. If
@@ -170,7 +189,7 @@ you go on with what another run began.
 | Code | Do |
 | --- | --- |
 | `not_allowed`, `forbidden` | The user's limit. Say so and go on without it |
-| `unknown_target` | Look the name up with `channels.list`, `repositories.list` or `places.list` |
+| `unknown_target` | Look the name up with `channels.list`, `repositories.list`, `places.list` or `notes.search` |
 | `too_many_waiting` | Finish without it, and say that requests wait |
 | `too_often` | You asked or read too much. Stop, and do not go on in a loop |
 | `rules_unusable` | Nothing can be done until the user mends their rules |
