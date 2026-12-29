@@ -13,13 +13,12 @@ has no code for is refused.
 
 An assistant can search notes, list those right below another or a channel, and
 read them as Markdown. With consent it can write a note below another, and give
-one another title or text.
+one another title. It cannot change the text of a note.
 
 All of this counts as reaching others and as final: Slite does not tell who can
 read a note, so `reach` is unknown, and its history cannot be reached from
-outside. A new text replaces the whole old one, and what Markdown cannot hold,
-such as an embedded table, is lost with it; the request says so. A note is only
-changed while it still is as the person saw it, and where it was.
+outside. A note is only changed while it still is as the person saw it, and where
+it was.
 
 A rule names a channel by its title, or a channel or a note by the ID that is
 listed with it. The title of a note is refused, since the record keeps what a

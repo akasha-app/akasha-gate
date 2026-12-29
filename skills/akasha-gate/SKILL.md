@@ -172,9 +172,10 @@ a channel or a note, or its ID, such as `note:Xb2_kPq9`; `note` is always an ID.
 | Act | Input |
 | --- | --- |
 | `note.create` | `in`, `title`, `text` |
-| `note.update` | `note`, `title`, `text`. The text replaces the whole old one, so read it first and send all of it. What Markdown cannot hold is lost |
+| `note.update` | `note`, `title` |
 
-Nothing can be deleted, archived or moved, and comments cannot be read.
+The text of a note cannot be changed: tell the user what you would change
+instead. Nothing can be deleted, archived or moved, and comments cannot be read.
 
 ## Keys
 

@@ -213,12 +213,11 @@ async fn a_note_is_written_in_the_persons_name_and_known_again() {
     let own = arrival(&gate, |one| one["what"] == "created").await;
     assert_eq!(own["own"], request["id"]);
 
-    let input = json!({ "note": made.id, "text": "80 g" });
+    let input = json!({ "note": made.id, "title": "Thin paper" });
     let request = asked(&gate, &run, to_do("note.update", input)).await;
     approve(&gate, &request).await;
     until_state(&gate, &request["id"], "done").await;
-    let after = shelves.find("Paper").remove(0);
-    assert_eq!(after.text, "80 g");
+    assert_eq!(shelves.find("Thin paper")[0].text, "90 g");
 }
 
 #[tokio::test]
@@ -242,7 +241,7 @@ async fn a_note_somebody_edited_or_moved_is_left_alone() {
     let mut requests = Vec::new();
     for title in ["Paper", "Ink"] {
         let note = shelves.note("handbook", title, ago(60));
-        let mut asks = to_do("note.update", json!({ "note": note, "text": "Shorter" }));
+        let mut asks = to_do("note.update", json!({ "note": note, "title": "Shorter" }));
         asks["key"] = title.into();
         requests.push((note, asked(&gate, &run, asks).await));
     }
@@ -262,6 +261,12 @@ async fn what_makes_no_sense_is_refused_before_anybody_is_asked() {
     let run = run_for_task(&gate, "t1").await;
     for (action, input, why) in [
         ("note.update", json!({ "note": note }), "malformed_request"),
+        // What Markdown cannot hold would be lost with the old text.
+        (
+            "note.update",
+            json!({ "note": note, "title": "x", "text": "90 g" }),
+            "malformed_request",
+        ),
         (
             "note.update",
             json!({ "note": "../me", "title": "x" }),
@@ -291,7 +296,7 @@ async fn an_answer_that_was_lost_is_looked_for() {
                 "note.create",
                 json!({ "in": "Handbook", "title": "Paper", "text": "90 g" }),
             ),
-            ("note.update", json!({ "note": note, "text": "Blue" })),
+            ("note.update", json!({ "note": note, "title": "Blue" })),
         ] {
             // Somebody wrote one of that title a moment ago.
             shelves.note("handbook", "Paper", now());
