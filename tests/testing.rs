@@ -513,11 +513,23 @@ async fn a_program_connects_an_account_from_its_page_to_the_end() {
     let state = word(&there, "state").unwrap();
     let answer = SignInAnswer::Code("allowed".into());
     let press = gate.finish_sign_in(&state, answer).await.unwrap();
-    assert!(
-        gate.accounts()
-            .iter()
-            .any(|one| Some(&one.id) == press.as_ref())
-    );
+    let press = press.unwrap();
+    let ids = || gate.accounts().into_iter().map(|one| one.id);
+    assert!(ids().any(|id| id == press));
+
+    // Signing in again leaves it the same account, and takes nobody else's.
+    for (account, came) in [(&press, Ok(())), (&studio, Err("account_differs"))] {
+        let form = gate.begin_sign_in_again(account, "/signed-in", by());
+        let there = fill_in(&form.unwrap().post_to, "setup", "4712").await;
+        let state = word(&there, "state").unwrap();
+        let answer = SignInAnswer::Code("allowed".into());
+        let again = gate.finish_sign_in(&state, answer).await;
+        match came {
+            Ok(()) => assert_eq!(again.unwrap().as_ref(), Some(account)),
+            Err(code) => assert_eq!(again.unwrap_err().code(), code),
+        }
+        assert_eq!(ids().count(), 2);
+    }
     gate.stop().await;
 }
 

@@ -33,6 +33,24 @@ async fn set_up(gate: &Gate) -> String {
     begun["link"].as_str().unwrap().into()
 }
 
+#[tokio::test]
+async fn an_app_at_slack_is_never_made_for_an_account_that_stays_the_same() {
+    let (workspace, _desk, gate) = empty_office().await;
+    let (state, came_with) = workspace.allow(&set_up(&gate).await);
+    done(&gate, &state, &came_with).await.unwrap();
+    for with in ["kind", "replace", "keys"] {
+        let mut again = asked();
+        again["again"] = true.into();
+        match with {
+            "kind" => again["kind"] = "slack".into(),
+            "replace" => again["replace"] = true.into(),
+            _ => {}
+        }
+        assert_eq!(code(person(&gate, again).await), "malformed_request");
+    }
+    assert_eq!(workspace.apps(), ["A1"]);
+}
+
 async fn done(gate: &Gate, state: &str, code: &str) -> Result<Value> {
     person(
         gate,

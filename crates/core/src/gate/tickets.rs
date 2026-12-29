@@ -29,10 +29,13 @@ impl Gate {
                 self.guide(connector.as_ref())?.keys()
             }
             Wanted::Keys(new) => self.check_new(new)?.keys(),
+            Wanted::SignInAgain(id) => {
+                let account = self.kept(|account| is(account, id))?;
+                let connector = self.connector(&account.kind)?;
+                self.guide_again(connector.as_ref())?.keys()
+            }
             Wanted::Rekey(id) => {
-                let accounts = self.0.store.read(|session| session.accounts())?;
-                let account = accounts.iter().find(|one| one.connection == id.as_str());
-                let account = account.ok_or(GateError::UnknownAccount)?;
+                let account = self.kept(|account| is(account, id))?;
                 self.connector(&account.kind)?.keys()
             }
         };
@@ -85,6 +88,10 @@ impl Gate {
                 Ok(match wanted {
                     Wanted::SignIn(new) => {
                         Came::AllowAt(gate.set_up(&new, &given, &to).await?.link)
+                    }
+                    Wanted::SignInAgain(id) => {
+                        let of = |account: &_| is(account, &id);
+                        Came::AllowAt(gate.set_up_again(of, &given, &to).await?.link)
                     }
                     Wanted::Keys(new) => {
                         Came::Connected(gate.connect(&new, &given).await?.connection.into())

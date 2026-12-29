@@ -8,7 +8,7 @@ use akasha_gate_connector::rest::Trouble;
 use akasha_gate_connector::service::{Facts, Plan, Reference, Sent, Target, Tool, Who};
 use akasha_gate_connector::twins::{Twin, Twins, same_text};
 use akasha_gate_connector::wording::{check_length, fingerprint};
-use akasha_gate_connector_mcp::Line;
+use akasha_gate_connector_mcp::{Answer, Line};
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
@@ -168,7 +168,7 @@ impl Hub {
         let [owner, name] = parts(repo)?;
         let comment = number(given, "comment_id")?;
         let path = ["repos", owner, name, "issues", "comments", &comment];
-        let found = self.rest.get(&path, &[]).await;
+        let found = self.access.get(&path, &[]).await;
         Ok(found.map_err(super::or_unknown)?.body)
     }
 
@@ -197,7 +197,7 @@ impl Hub {
         ] {
             for one in names {
                 let path = ["repos", owner, name, kind, one.as_str()];
-                match self.rest.get(&path, &[]).await {
+                match self.access.get(&path, &[]).await {
                     Ok(_) => {}
                     Err(Trouble::Refused("not_found")) => return Err(GateError::malformed(why)),
                     Err(trouble) => return Err(trouble.into()),
@@ -225,11 +225,31 @@ impl Hub {
         }
     }
 
+    /// Calls a tool on this line. It can be older than a token that was renewed
+    /// since, and then the server took nothing yet.
+    async fn call_on(
+        &self,
+        line: Line,
+        tool: &str,
+        given: Arguments,
+        payload: &Value,
+    ) -> Result<Answer, Trouble> {
+        match line.call(tool, given.clone()).await {
+            Err(Trouble::Refused("unauthorized")) if self.access.renews() => {
+                let (line, _) = self.line_for(payload).await?;
+                line.call(tool, given).await
+            }
+            came => came,
+        }
+    }
+
     pub(super) async fn carry_out_reading(&self, plan: &Plan) -> Result<Value> {
         let given = serde_json::from_str(&plan.shows)
             .map_err(|_| GateError::Storage("unreadable call".into()))?;
         let (line, _) = self.line_for(&plan.payload).await?;
-        let answer = line.call(&plan.action, given).await?;
+        let answer = self
+            .call_on(line, &plan.action, given, &plan.payload)
+            .await?;
         Ok(match answer.is_error {
             true => json!({ "is_error": true, "answer": answer.content }),
             false => json!({ "answer": answer.content }),
@@ -261,7 +281,9 @@ impl Hub {
         let given = given.unwrap_or_default();
         let meaning = tools::meaning(&tool, &given);
         let send = async || {
-            let answer = line.call(&tool.name, given.clone()).await?;
+            let answer = self
+                .call_on(line, &tool.name, given.clone(), payload)
+                .await?;
             match answer.is_error {
                 false => Ok(answer.content),
                 true if meaning.as_ref().is_some_and(|one| one.is_one_request) => {
@@ -286,7 +308,7 @@ impl Hub {
         let [owner, name] = parts(repo).map_err(|_| Trouble::NeverLeft)?;
         let path = ["repos", owner, name, "issues", number];
         // Nothing has left yet, whatever comes of this.
-        let (now, before) = match self.rest.get(&path, &[]).await {
+        let (now, before) = match self.access.get(&path, &[]).await {
             Ok(answer) => (answer.now(), answer.body),
             Err(Trouble::Refused(why)) => return Err(Trouble::Refused(why)),
             Err(_) => return Err(Trouble::NeverLeft),
@@ -323,7 +345,7 @@ impl Hub {
                     _ => ("comment", "issues"),
                 };
                 let path = ["repos", owner, name, list, "comments", &made.id];
-                let shown = self.rest.get(&path, &[]).await;
+                let shown = self.access.get(&path, &[]).await;
                 let created = shown.map_or(Value::Null, |one| one.body["created_at"].clone());
                 self.opened.has_added(&item, time(&created));
                 Some(Reference {
@@ -333,7 +355,7 @@ impl Hub {
             }
         };
         // It is done. What it came to is only needed to know it again.
-        let after = self.rest.get(&path, &[]).await;
+        let after = self.access.get(&path, &[]).await;
         let after = after.map_or(Value::Null, |one| one.body);
         let updated = time(&after["updated_at"]);
         let is_all = apart_from(&tool.name, &given, &after) == untouched
@@ -468,7 +490,7 @@ impl Hub {
         if !is_whole {
             return Ok(None);
         }
-        let since = self.rest.get(&["user"], &[]).await?.at_the_service(since);
+        let since = self.access.get(&["user"], &[]).await?.at_the_service(since);
         let twins = self.twins_of(target, payload, since).await?;
         Ok(self.twins.sent(mark, twins, taken, since))
     }

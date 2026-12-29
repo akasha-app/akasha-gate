@@ -33,6 +33,7 @@ You:
                            with and answers with a link to allow it. The service sends
                            the browser to the address BACK. --kind github for GitHub
                            [--replace true] in the place of the account of that name
+                           [--again true] to the account of that name, which stays the same
   set-up-done STATE        --code CODE or --refused WHY, as the browser came back with them
   rekey ACCOUNT            replace its keys
   disconnect ACCOUNT       remove it with its keys
@@ -128,11 +129,12 @@ fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
     if !["connect", "set-up", "rekey"].contains(&op.as_str()) || request["keys"].is_object() {
         return Ok(());
     }
-    if op != "rekey" && request["kind"].is_null() {
+    let is_there = op == "rekey" || request["again"] == true;
+    if !is_there && request["kind"].is_null() {
         request["kind"] = "slack".into();
     }
     let kind = match request["kind"].as_str() {
-        Some(kind) if op != "rekey" => kind.to_owned(),
+        Some(kind) if !is_there => kind.to_owned(),
         _ => {
             let accounts = send(path, &json!({ "op": "accounts" }))?;
             accounts["accounts"]

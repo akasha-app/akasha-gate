@@ -1,6 +1,7 @@
 //! Signing in with an OAuth app the person registered at GitHub.
 
 use super::GitHub;
+use super::access::{Held, TRADE};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::rest::Rest;
 use akasha_gate_connector::service::{Begun, Guide, Keys, Setup, Task};
@@ -26,6 +27,10 @@ struct SigningIn {
 impl Guide for GitHub {
     fn keys(&self) -> &'static [&'static str] {
         &["client_id", "client_secret"]
+    }
+
+    fn is_for_the_same(&self) -> bool {
+        true
     }
 
     fn check(&self, keys: &Keys) -> Result<()> {
@@ -78,7 +83,7 @@ impl Guide for GitHub {
             Ok(Begun {
                 link: link.into(),
                 setup: Arc::new(SigningIn {
-                    web: Rest::new(&self.web, &[("accept", "application/json")])?,
+                    web: self.trade()?,
                     api: Rest::new(&self.api, &super::headers(&format!("Basic {app}")))?,
                     client_id: client_id.into(),
                     client_secret: client_secret.into(),
@@ -101,8 +106,7 @@ impl Setup for SigningIn {
                 ("redirect_uri", &self.back),
                 ("code_verifier", &self.verifier),
             ];
-            let path = ["login", "oauth", "access_token"];
-            let given = self.web.submit(&path, &fields).await?.body;
+            let given = self.web.submit(&TRADE, &fields).await?.body;
             // It is refused with the status of a success.
             if let Some(why) = given["error"].as_str() {
                 return Err(GateError::refused(why));
@@ -112,15 +116,8 @@ impl Setup for SigningIn {
                 .filter(|token| !token.is_empty())
                 .ok_or_else(|| GateError::refused("incomplete_answer"))?;
             *self.token.lock().unwrap_or_else(PoisonError::into_inner) = Some(token.into());
-            // Renewing it takes the secret of the app, which is not kept.
-            if !given["expires_in"].is_null() {
-                return Err(GateError::malformed(
-                    "the tokens of this app end after some hours, and Gate cannot renew them; \
-                     switch off \"Expire user access tokens\" in the app at GitHub and begin again",
-                ));
-            }
-            let keys = [("token".to_owned(), token.to_owned())];
-            Ok((Keys(keys.into()), String::new()))
+            let held = Held::given(&given, &self.client_id, &self.client_secret)?;
+            Ok((held.keys(), String::new()))
         })
     }
 
@@ -134,7 +131,10 @@ impl Setup for SigningIn {
             let Some(token) = token else {
                 return Ok(false);
             };
-            if connected.iter().any(|keys| keys.get("token") == token) {
+            let is_used = connected
+                .iter()
+                .any(|keys| Held::of(keys).is_ok_and(|held| held.token == token));
+            if is_used {
                 return Ok(false);
             }
             let path = ["applications", &self.client_id, "token"];

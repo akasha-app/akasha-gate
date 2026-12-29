@@ -32,8 +32,16 @@ pub(super) struct Open {
     until: Timestamp,
     connector: Arc<dyn Connector>,
     setup: Arc<dyn Setup>,
-    /// Whether the account may take the place of one of its name.
-    replace: bool,
+    place: Place,
+}
+
+/// What is there of the name the setup is for.
+#[derive(Clone)]
+enum Place {
+    /// Nothing, or an account that is replaced where this says so.
+    New { replace: bool },
+    /// The account of this connection, which goes on with the new keys.
+    Same(String),
 }
 
 pub(super) fn digest(state: &str) -> [u8; 32] {
@@ -77,15 +85,55 @@ impl Gate {
         connector.guide().ok_or_else(no_guide)
     }
 
+    /// The way to sign in again to an account of this kind.
+    pub(super) fn guide_again<'a>(&self, connector: &'a dyn Connector) -> Result<&'a dyn Guide> {
+        let guide = self.guide(connector)?;
+        match guide.is_for_the_same() {
+            true => Ok(guide),
+            false => Err(GateError::malformed(
+                "signing in to this kind of service makes another account; replace this one",
+            )),
+        }
+    }
+
     pub(crate) async fn set_up(
         &self,
         new: &NewAccount,
         given: &BTreeMap<String, String>,
         back: &str,
     ) -> Result<Allowing> {
-        let (name, replace) = (new.name.as_str(), new.replace);
-        check_name(name)?;
+        check_name(&new.name)?;
         let connector = Arc::clone(self.connector(&new.service)?);
+        let place = Place::New {
+            replace: new.replace,
+        };
+        self.begin_setup(&new.name, connector, place, given, back)
+            .await
+    }
+
+    /// Signs in to an account there is again.
+    pub(crate) async fn set_up_again(
+        &self,
+        of: impl Fn(&Account) -> bool,
+        given: &BTreeMap<String, String>,
+        back: &str,
+    ) -> Result<Allowing> {
+        let account = self.kept(of)?;
+        let connector = Arc::clone(self.connector(&account.kind)?);
+        self.guide_again(connector.as_ref())?;
+        let place = Place::Same(account.connection);
+        self.begin_setup(&account.name, connector, place, given, back)
+            .await
+    }
+
+    async fn begin_setup(
+        &self,
+        name: &str,
+        connector: Arc<dyn Connector>,
+        place: Place,
+        given: &BTreeMap<String, String>,
+        back: &str,
+    ) -> Result<Allowing> {
         let guide = self.guide(connector.as_ref())?;
         let keys = exactly(guide.keys(), given)?;
         guide.check(&keys)?;
@@ -95,7 +143,7 @@ impl Gate {
         {
             // Whoever is just connecting may be about to take the place.
             let _changing = self.0.changing.lock().await;
-            self.check_vacant(name, connector.as_ref(), replace)?;
+            self.check_place(name, connector.as_ref(), &place)?;
         }
         self.note("setup_begun", name, connector.as_ref(), &json!({}))?;
         let state = crate::random::<20>();
@@ -114,7 +162,7 @@ impl Gate {
             until,
             connector: Arc::clone(&connector),
             setup: begun.setup,
-            replace,
+            place,
         };
         if let Some(before) = setups.insert(name.into(), open) {
             self.end_setup(name, before, "replaced").await;
@@ -146,16 +194,35 @@ impl Gate {
             return Ok(None);
         };
         let connected = async {
-            self.check_vacant(&name, open.connector.as_ref(), open.replace)?;
+            let connector = open.connector.as_ref();
+            let same = self.check_place(&name, connector, &open.place)?;
             let (keys, person) = open.setup.finish(code).await?;
-            self.join(&name, open.connector.as_ref(), keys, &person)
-                .await
+            match same {
+                Some(account) => self.go_on_with(&account, connector, keys, &person).await,
+                None => self.join(&name, connector, keys, &person).await,
+            }
         }
         .await;
         if let Err(error) = &connected {
             self.end_setup(&name, open, error.code()).await;
         }
         connected.map(Some)
+    }
+
+    /// The account that goes on, where the setup is for one there is.
+    fn check_place(
+        &self,
+        name: &str,
+        connector: &dyn Connector,
+        place: &Place,
+    ) -> Result<Option<Account>> {
+        match place {
+            Place::New { replace } => {
+                self.check_vacant(name, connector, *replace)?;
+                Ok(None)
+            }
+            Place::Same(connection) => self.kept(|one| one.connection == *connection).map(Some),
+        }
     }
 
     pub(super) async fn end_lapsed_setups(&self) {

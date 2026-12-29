@@ -150,8 +150,8 @@ Gate answers by sending the browser on, never with what was typed:
   to the page the program named, with a `state` and either a `code` or an
   `error`. The program hands them to Gate, which then connects the account.
 
-A form for new keys leaves the account the same, and refuses the keys of
-another. What [the command](command.md#connecting) says of a setup, of replacing
+A form for new keys, or to sign in again, leaves the account the same, and refuses
+the keys of another. What [the command](command.md#connecting) says of a setup, of replacing
 and of removing holds here as well.
 
 An account that was disconnected or replaced stays known to the program by its

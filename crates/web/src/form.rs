@@ -41,6 +41,17 @@ impl Entrance {
         self.form(Wanted::SignIn(new), back, by)
     }
 
+    /// Signs in to the account there is again, which stays the same. It is what
+    /// one with the trouble `sign_in_ended` waits for.
+    pub fn begin_sign_in_again(
+        &self,
+        account: &AccountId,
+        back: &str,
+        by: Confirmed,
+    ) -> Result<KeyForm> {
+        self.form(Wanted::SignInAgain(account.clone()), back, by)
+    }
+
     pub fn begin_keys(&self, new: NewAccount, back: &str, by: Confirmed) -> Result<KeyForm> {
         self.form(Wanted::Keys(new), back, by)
     }

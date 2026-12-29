@@ -10,7 +10,7 @@ mod support;
 use akasha_gate_connector_github::GitHub;
 use akasha_gate_connector_slack::Slack;
 use akasha_gate_core::{
-    About, Answer, Asked, Filter, Gate, LedgerFilter, Question, Settings, Subject,
+    About, AccountId, Answer, Asked, Filter, Gate, LedgerFilter, Question, Settings, Subject,
 };
 use jiff::SignedDuration;
 use serde_json::{Value, json};
@@ -21,12 +21,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use support::github::{Hub, MIKA, TOKEN, ago};
+use support::github::{CLIENT_ID, CLIENT_SECRET, Hub, MIKA, Room, TOKEN, ago, now};
 use support::kill_myself;
 use support::slack::{APP, BOT, DIRECT, PERSON, Workspace, typed};
 use support::{
-    Desk, Judge, Pocket, akasha, arrivals, asked_about, confirm, connect, open_run, person,
-    rewrite, say, say_in,
+    Desk, Judge, Pocket, akasha, arrivals, asked_about, confirm, connect, listens, open_run,
+    person, rewrite, say, say_in,
 };
 
 const PATIENCE: Duration = Duration::from_secs(40);
@@ -504,9 +504,10 @@ async fn the_process_that_looks_for_news() {
             let _ = connect(&gate, "hub", "github", TOKEN).await;
         }
         let listening = accounts.first().is_some_and(|one| one.listening);
+        let trouble = accounts.first().and_then(|one| one.trouble.clone());
         write_report(
             &dir,
-            &json!({ "listening": listening, "arrived": arrivals(&gate).await }),
+            &json!({ "listening": listening, "trouble": trouble, "arrived": arrivals(&gate).await }),
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -522,6 +523,146 @@ async fn gate_killed_while_it_catches_up_on_news_hands_over_each_once() {
         killed += usize::from(scene.await.unwrap());
     }
     assert!(killed >= 4, "only {killed} were killed");
+}
+
+/// An account whose token GitHub ends while Gate is away.
+struct SignedIn {
+    hub: Hub,
+    desk: Desk,
+    id: AccountId,
+}
+
+impl SignedIn {
+    async fn set() -> Self {
+        let hub = Hub::open().await;
+        let mut it = Self {
+            desk: Desk::new(vec![hub.connector()]),
+            hub,
+            id: String::new().into(),
+        };
+        let gate = it.gate().await;
+        it.hub.room.lock().unwrap().lasts = Some(28800);
+        it.sign_in(&gate, false).await;
+        it.id = gate.accounts().remove(0).id;
+        // From then on it knows what is news.
+        listens(&gate).await;
+        gate.stop().await;
+        it.hub.room.lock().unwrap().tokens.clear();
+        it
+    }
+
+    /// Gate in this process, with the folder of the other one.
+    async fn gate(&self) -> Gate {
+        let settings = Settings {
+            pace: Duration::from_millis(20),
+            receivers: vec![akasha()],
+            ..Settings::new(
+                self.desk.dir.path().join("gate"),
+                Box::new(Pocket(self.desk.key.clone())),
+                vec![self.hub.connector()],
+            )
+        };
+        Gate::start(settings).await.unwrap()
+    }
+
+    async fn sign_in(&self, gate: &Gate, again: bool) {
+        let mut asked = json!({ "op": "set-up", "account": "hub", "back": "http://localhost/hub",
+            "keys": { "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET } });
+        match again {
+            true => asked["again"] = true.into(),
+            false => asked["kind"] = "github".into(),
+        }
+        let begun = person(gate, asked).await.unwrap();
+        let (state, code) = self.hub.allow(begun["link"].as_str().unwrap());
+        let back = json!({ "op": "set-up-done", "state": state, "code": code });
+        person(gate, back).await.unwrap();
+    }
+
+    fn start(&self) -> Process {
+        let _ = std::fs::remove_file(self.desk.dir.path().join("report"));
+        let what = "the_process_that_looks_for_news";
+        start_as(what, &self.desk, self.hub.api(), Death::Never)
+    }
+
+    /// Gate dies as this is asked, before it is answered.
+    async fn dies_at(&self, asked: &str) {
+        let mut process = {
+            // Nothing is answered before it is known whom to kill.
+            let mut room = self.hub.room.lock().unwrap();
+            let process = self.start();
+            let id = process.0.id();
+            let kill = Box::new(move |_: &mut Room| kill_and_see_it_dead(id));
+            room.meanwhile = Some((asked.into(), 1, kill));
+            process
+        };
+        let begun = Instant::now();
+        while process.0.try_wait().unwrap().is_none() {
+            assert!(begun.elapsed() < PATIENCE, "it never asked for {asked}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn reports(&self, process: &mut Process, there: fn(&Value) -> bool) {
+        let begun = Instant::now();
+        let path = self.desk.dir.path().join("report");
+        let report = || {
+            let text = std::fs::read_to_string(&path);
+            text.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap())
+        };
+        while !there(&report()) {
+            assert!(begun.elapsed() < PATIENCE, "stuck: {}", report());
+            assert!(process.0.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+fn kill_and_see_it_dead(id: u32) {
+    unsafe {
+        libc::kill(id as libc::pid_t, libc::SIGKILL);
+        let mut info = std::mem::zeroed();
+        let how = libc::WEXITED | libc::WNOWAIT;
+        assert_eq!(libc::waitid(libc::P_PID, id, &mut info, how), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gate_killed_before_it_has_a_new_token_waits_for_the_person_and_loses_nothing() {
+    let it = SignedIn::set().await;
+    it.dies_at("renewed").await;
+    let issue = it.hub.issue("acme/press", 12, MIKA, "Paper", now());
+    it.hub.comment(issue, MIKA, "It is here", now());
+    it.hub.notify(issue, "mention", now());
+    let mut process = it.start();
+    it.reports(&mut process, |report| report["trouble"] == "sign_in_ended")
+        .await;
+    drop(process);
+    assert_eq!(it.hub.room.lock().unwrap().renewed, 1);
+
+    let again = it.gate().await;
+    it.sign_in(&again, true).await;
+    let account = again.accounts().remove(0);
+    assert_eq!((&account.id, account.trouble), (&it.id, None));
+    let begun = Instant::now();
+    let is_there = |arrived: &[Value]| {
+        let mut texts = arrived.iter().map(|one| &one["body"]["text"]);
+        texts.any(|text| text == "It is here")
+    };
+    while !is_there(&arrivals(&again).await) {
+        assert!(begun.elapsed() < PATIENCE);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    again.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gate_killed_as_it_first_uses_a_new_token_has_kept_it() {
+    let it = SignedIn::set().await;
+    it.dies_at("/notifications").await;
+    let mut process = it.start();
+    it.reports(&mut process, |report| report["listening"] == true)
+        .await;
+    assert_eq!(it.hub.room.lock().unwrap().renewed, 1);
 }
 
 /// Whether Gate got to that commit before it had handed over everything.

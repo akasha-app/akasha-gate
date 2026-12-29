@@ -2,9 +2,9 @@
 
 Gate's way to GitHub was built from documentation and tried only against a
 stand-in. This leads through the first time with the real one: what to do, what
-should be seen, and what it means if it is not. It takes about half an hour. Write
-down what was seen at each check; the answers belong in the head of
-`crates/connector-github/src/lib.rs`.
+should be seen, and what it means if it is not. It takes about half an hour, and
+for the last check a night. Write down what was seen at each check; the answers
+belong in the head of `crates/connector-github/src/lib.rs`.
 
 Everything that writes happens in a repository made for it. **The token still opens
 every repository of yours**, so type only what stands here, and answer `yes` only
@@ -23,11 +23,7 @@ when what is shown is what you typed.
    | Homepage URL | `http://localhost:4175` |
    | Authorization callback URL | `http://localhost:4175/github` |
    | Enable Device Flow | leave it off |
-   | Expire user access tokens | **switch it off**; it is on by default |
-
-   GitHub says that an app registered from January 5, 2027 on cannot switch that
-   last one off. Signing in with such an app is refused: use one registered before,
-   or a token made by hand.
+   | Expire user access tokens | leave it on, so that check 8 can be made |
 
    Then *Generate a new client secret*, and leave the page open: the secret is
    shown once.
@@ -60,7 +56,7 @@ The page should say *Connected*. Otherwise it names why:
 | `incorrect_client_credentials` | The ID or the secret was mistyped |
 | `bad_verification_code` | The code was used or is too old. Begin again |
 | GitHub's own page speaks of the `redirect_uri` | The callback address of the app is not the one above |
-| `the tokens of this app end after some hours` | *Expire user access tokens* is on |
+| `incomplete_answer` | GitHub gave the tokens in another way than its documentation says |
 | `permissions are missing: repo` | GitHub gave the app less than Gate asked for |
 | `the service refused (forbidden)` or `(not_found)` | The token does not read notifications. Signing in with an app cannot work, only a token made by hand |
 | `mcp_unauthorized` or `mcp_forbidden` | The MCP server does not take a token of such an app. The same |
@@ -149,6 +145,19 @@ merge_pull_request {"owner":"rin","repo":"gate-trial","pullNumber":1}
 It is an issue and no pull request. It should end as `failed` with `not_found`, or with
 another code, and nothing changed. `unknown` is safe as well, and says that the text of
 the server's errors is not as it was read in its source. `done` would be wrong.
+
+## Leave it running for a night
+
+**Check 8: does Gate renew its token?** The token ends after eight hours. Leave the
+program running for longer than that, on a computer that does not sleep, then type
+
+```text
+get_me
+```
+
+It should end as `done`. `sign_in_ended` means that GitHub did not renew the token, and
+`unauthorized` that Gate did not know it had to. Something somebody writes after that
+should still arrive, as in check 6.
 
 ## Undo it
 

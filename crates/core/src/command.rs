@@ -30,7 +30,11 @@ const OPERATIONS: &[Operation] = &[
     operation("status", &[], &[]),
     operation("accounts", &[], &[]),
     operation("connect", &["account"], &["kind", "person", "keys"]),
-    operation("set-up", &["account", "back"], &["kind", "keys", "replace"]),
+    operation(
+        "set-up",
+        &["account", "back"],
+        &["kind", "keys", "replace", "again"],
+    ),
     operation("set-up-done", &["state"], &["code", "refused"]),
     operation("rekey", &["account"], &["keys"]),
     operation("disconnect", &["account"], &[]),
@@ -62,7 +66,7 @@ fn kind(field: &str) -> Kind {
         "ids" => Kind::Texts,
         "keys" => Kind::Object,
         "request" => Kind::Request,
-        "replace" => Kind::Flag,
+        "replace" | "again" => Kind::Flag,
         _ => Kind::Text,
     }
 }
@@ -173,6 +177,17 @@ impl Gate {
             "connect" => {
                 let new = asked.new_account(asked.need("kind")?)?;
                 self.connect(&new, &asked.keys()).await.map(connected)
+            }
+            "set-up" if asked.flag("again") => {
+                if asked.text("kind").is_some() || asked.flag("replace") {
+                    return Err(GateError::malformed(
+                        "with again the account stays what it is: leave kind and replace out",
+                    ));
+                }
+                let (name, back) = (asked.need("account")?, asked.need("back")?);
+                let of = |account: &Account| account.name == name;
+                let allowing = self.set_up_again(of, &asked.keys(), back).await?;
+                Ok(json!({ "link": allowing.link, "until": allowing.until }))
             }
             "set-up" => {
                 let kind = match asked.text("kind") {

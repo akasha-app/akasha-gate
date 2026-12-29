@@ -12,14 +12,17 @@
 //! the server and seen nowhere: that the hosted server takes a token of an
 //! OAuth app, that such a token reads notifications, that the default set holds
 //! the tools of [`tools`] as they look there, that what a tool made is named by
-//! the id REST gives it, and that a refusal of GitHub's stands in the text of
-//! an error with its status. `docs/try-github.md` tries each of them.
+//! the id REST gives it, that a refusal of GitHub's stands in the text of an
+//! error with its status, and that a token that ends is renewed as [`access`]
+//! does it. `docs/try-github.md` tries each of them.
 
+mod access;
 mod calling;
 mod news;
 mod setup;
 mod tools;
 
+use access::{Access, Held};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::polling::{self, Opened};
 use akasha_gate_connector::rest::{Answer, Rest, Trouble};
@@ -40,6 +43,7 @@ const PAGE: &str = "100";
 /// How many looks at the news there are to one at the tools.
 const LOOKS: u32 = 60;
 
+#[derive(Clone)]
 pub struct GitHub {
     api: String,
     /// Where the person signs in.
@@ -72,14 +76,18 @@ impl GitHub {
         }
     }
 
-    fn rest(&self, keys: &Keys) -> Result<Rest> {
-        let key = format!("Bearer {}", keys.get("token"));
-        Rest::new(&self.api, &headers(&key))
+    fn rest(&self, token: &str) -> Result<Rest> {
+        Rest::new(&self.api, &headers(&format!("Bearer {token}")))
     }
 
-    fn server(&self, keys: &Keys) -> Result<Server> {
-        let key = format!("Bearer {}", keys.get("token"));
+    fn server(&self, token: &str) -> Result<Server> {
+        let key = format!("Bearer {token}");
         Server::new(&self.mcp, &[("authorization", &key)])
+    }
+
+    /// Where tokens are given out.
+    fn trade(&self) -> Result<Rest> {
+        Rest::new(&self.web, &[("accept", "application/json")])
     }
 }
 
@@ -122,14 +130,14 @@ impl Connector for GitHub {
                 ));
             }
             // GitHub shows notifications to no other kind of token.
-            let token = keys.get("token");
+            let token = Held::of(keys)?.token;
             if !["ghp_", "gho_"].iter().any(|kind| token.starts_with(kind)) {
                 return Err(GateError::malformed(
                     "the token must be a personal access token (classic), which begins with \
                      ghp_, or one of an OAuth app, which begins with gho_",
                 ));
             }
-            let rest = self.rest(keys)?;
+            let rest = self.rest(&token)?;
             let user = rest.get(&["user"], &[]).await?;
             let granted = user.header("x-oauth-scopes").unwrap_or_default();
             if !granted.split(',').any(|scope| scope.trim() == "repo") {
@@ -140,7 +148,7 @@ impl Connector for GitHub {
             else {
                 return Err(GateError::refused("incomplete_answer"));
             };
-            let server = self.server(keys)?;
+            let server = self.server(&token)?;
             let listed = async { server.open().await?.tools().await };
             let tools = listed.await.map_err(|trouble: Trouble| match trouble {
                 Trouble::Refused(why) => GateError::refused(&format!("mcp_{why}")),
@@ -172,8 +180,7 @@ impl Connector for GitHub {
             account: account.into(),
             tools: Mutex::new(std::mem::take(&mut profile.tools)),
             profile,
-            rest: self.rest(&keys)?,
-            server: self.server(&keys)?,
+            access: Access::open(self, &keys, Arc::clone(&memory))?,
             pace: self.pace,
             opened: Opened::with(memory),
             twins: Twins::default(),
@@ -190,8 +197,7 @@ struct Hub {
     profile: Profile,
     /// Those the server listed last.
     tools: Mutex<Vec<Tool>>,
-    server: Server,
-    rest: Rest,
+    access: Access,
     pace: Duration,
     /// The notices opened already.
     opened: Opened,
@@ -290,8 +296,7 @@ impl Hub {
     /// there are. A call has to be made on it: the protocol wants to know them.
     /// They come with it, since another line can change what is kept meanwhile.
     async fn open_line(&self) -> Result<(Line, Vec<Tool>), Trouble> {
-        let line = self.server.open().await?;
-        let tools = line.tools().await?;
+        let (line, tools) = self.access.line().await?;
         *self.tools.lock().unwrap_or_else(PoisonError::into_inner) = tools.clone();
         Ok((line, tools))
     }
@@ -309,7 +314,7 @@ impl Hub {
 
     async fn repo(&self, name: &str) -> Result<Repo> {
         let [owner, name] = parts(name)?;
-        let found = self.rest.get(&["repos", owner, name], &[]).await;
+        let found = self.access.get(&["repos", owner, name], &[]).await;
         Repo::of(&found.map_err(or_unknown)?.body)
     }
 
@@ -318,7 +323,7 @@ impl Hub {
             return Ok(self.repo(name).await?.target);
         }
         parts(&format!("{name}/x"))?;
-        let found = self.rest.get(&["users", name], &[]).await;
+        let found = self.access.get(&["users", name], &[]).await;
         let found = found.map_err(or_unknown)?.body;
         match (found["id"].as_u64(), found["login"].as_str()) {
             (Some(id), Some(login)) => Ok(Target {
@@ -333,7 +338,7 @@ impl Hub {
     async fn issue(&self, repo: &str, number: &str) -> Result<Value> {
         let [owner, name] = parts(repo)?;
         let path = ["repos", owner, name, "issues", number];
-        let found = self.rest.get(&path, &[]).await.map_err(or_unknown)?;
+        let found = self.access.get(&path, &[]).await.map_err(or_unknown)?;
         Ok(found.body)
     }
 
@@ -345,7 +350,7 @@ impl Hub {
         query: &[(&str, &str)],
         most: usize,
     ) -> Result<(Vec<Value>, bool), Trouble> {
-        let mut answer = self.rest.get(path, query).await?;
+        let mut answer = self.access.get(path, query).await?;
         let mut found = Vec::new();
         for page in 1.. {
             let next = next_page(&answer);
@@ -357,7 +362,7 @@ impl Hub {
             if page >= most {
                 return Ok((found, true));
             }
-            answer = self.rest.follow(&next).await?;
+            answer = self.access.follow(&next).await?;
         }
         Ok((found, false))
     }
@@ -474,6 +479,10 @@ impl Service for Hub {
 
     fn tells_tools(&self) -> bool {
         true
+    }
+
+    fn trouble(&self) -> Option<&'static str> {
+        self.access.has_ended().then_some(access::ENDED)
     }
 
     fn acts_as(&self) -> ActsAs {

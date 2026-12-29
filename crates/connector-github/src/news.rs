@@ -1,5 +1,6 @@
 //! What is new on GitHub, by the notifications of the person.
 
+use super::access::is_about_the_key;
 use super::{Hub, PAGE, Repo, closing_of, is_pull, parts, string, time, version_of};
 use akasha_gate_connector::error::Result;
 use akasha_gate_connector::polling::{Found, Look, Source, Window};
@@ -29,7 +30,7 @@ impl Source for Hub {
             let since = window.map(|window| window.since().to_string());
             let mut query = vec![("all", "true"), ("per_page", "50")];
             query.extend(since.as_deref().map(|since| ("since", since)));
-            let mut answer = self.rest.get(&["notifications"], &query).await?;
+            let mut answer = self.access.get(&["notifications"], &query).await?;
             let mut look = Look::at(answer.now());
             look.wait = answer
                 .header("x-poll-interval")
@@ -50,7 +51,7 @@ impl Source for Hub {
                     look.skip(oldest.and_then(|oldest| window.missing_before(oldest)));
                     break;
                 }
-                answer = self.rest.follow(&next).await?;
+                answer = self.access.follow(&next).await?;
             }
             let mut seen = BTreeSet::new();
             for notice in &notices {
@@ -104,11 +105,13 @@ impl Hub {
         let number = subject["url"]
             .as_str()
             .filter(|_| numbered)
-            .and_then(|address| self.rest.path_of(address))
+            .and_then(|address| self.access.path_of(address))
             .and_then(|path| path.last().cloned());
         if let Some(number) = number {
             match self.open_issue(&about, &number, window, key).await {
                 Ok(found) => return Ok(found),
+                // It has to be read again once there is another key.
+                Err(trouble) if is_about_the_key(&trouble) => return Err(trouble.into()),
                 // It is gone or closed to the person, and the notice stays.
                 Err(Trouble::Refused(_)) => {}
                 Err(Trouble::Unclear) if self.opened.gives_up_on(key) => {}
@@ -144,7 +147,7 @@ impl Hub {
         let [owner, name] = parts(repo).map_err(|_| Trouble::Refused("strange_name"))?;
         let below = |kind, list| ["repos", owner, name, kind, number, list];
         let path = ["repos", owner, name, "issues", number];
-        let issue = self.rest.get(&path, &[]).await?.body;
+        let issue = self.access.get(&path, &[]).await?.body;
         let item = self.item(repo, &issue);
         // What is a little older than news can be why the issue changed.
         let since = window.explained_since().to_string();
