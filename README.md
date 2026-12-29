@@ -20,12 +20,11 @@ Gate is also the secretary's ear. What you write to it in Slack is kept
 before Slack is told that it arrived, and comes up again until somebody has
 taken care of it.
 
-It also works in GitHub, ClickUp and Slite, in your name, and hands over what
-changes there.
+It also works in GitHub, in your name, and hands over what changes there.
 
 **First version, experimental.** It was built and tested against
-stand-ins. Slack was tried only briefly with a real workspace, GitHub,
-ClickUp and Slite not yet with a real account; see
+stand-ins. Slack was tried only briefly with a real workspace, GitHub
+not yet with a real account; see
 [what is untested](#what-is-untested).
 
 ## Install
@@ -153,49 +152,6 @@ To keep something from the assistant, name a repository or a whole owner:
 akasha-gate never hub "*" --to acme/payroll --to someone
 ```
 
-## Connect ClickUp
-
-1. In ClickUp, open *Settings*, then *Apps*, and generate a personal API token.
-   It begins with `pk_`, can do all that you can, and has no end date.
-2. The token is asked for and not shown:
-
-   ```sh
-   akasha-gate connect works --kind clickup --text
-   ```
-
-What Gate does there appears as done by you. It makes and changes tasks and
-comments on them, and it cannot delete anything. What changes from then on in any
-task you can see is handed over, under the same condition as for GitHub.
-
-To keep something from the assistant, name a list, a folder or a space by its
-path, or a whole workspace:
-
-```sh
-akasha-gate never works "*" --to "Studio/Payroll"
-```
-
-## Connect Slite
-
-1. In the settings of Slite, open *API* and make a key. It opens everything you
-   can read and edit.
-2. The key is asked for and not shown:
-
-   ```sh
-   akasha-gate connect notes --kind slite --text
-   ```
-
-What Gate does there appears as done by you. It writes notes and gives them
-another title. It cannot change the text of a note, nor delete, archive or move
-any. What changes from then on in any note you can read is handed over, under the
-same condition as for GitHub.
-
-To keep something from the assistant, name a channel by its title, or a note by
-the ID that `notes.search` and `notes.list` show, such as `note:Xb2_kPq9`:
-
-```sh
-akasha-gate never notes "*" --to Payroll
-```
-
 ## Live with it
 
 ```sh
@@ -321,13 +277,10 @@ and everything else works the same.
 One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
 
-GitHub, ClickUp and Slite were built from their documentation and tried only against
-stand-ins: not with a real account, a real token or their limits. ClickUp does
-not say whether a comment counts as a change of its task. Where it does not, you
-hear of it only with the next change. Slite does not say how soon its search
-knows an edited note. None of them says what it changes in an item by itself
-after Gate wrote there. Where that is more than the time of the update, your
-assistant hears of something it did itself as if it were news.
+GitHub was built from its documentation and tried only against a stand-in: not
+with a real account, a real token or its limits. It does not say what it changes
+in an item by itself after Gate wrote there. Where that is more than the time of
+the update, your assistant hears of something it did itself as if it were news.
 
 Nor were these tried: workspaces that are shared or have very many members,
 Slack's rate limits in practice, and a confined, signed-in assistant working

@@ -247,8 +247,7 @@ impl Hub {
         }
         let updated = time(&before["updated_at"]);
         let rest = apart_from(payload, &before);
-        let _acting = self
-            .opened
+        self.opened
             .is_about_to_act(&id_of(&before), updated, now, &rest)?;
         let is_all = |there: &Value| {
             let is_all = apart_from(payload, there) == rest
