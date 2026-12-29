@@ -19,6 +19,7 @@ mod program;
 mod request;
 mod run;
 mod store;
+pub mod testing;
 
 pub use account::*;
 pub use ai::*;

@@ -204,6 +204,13 @@ see [within a program's site](docs/spec/site.md). Call `harden()` first: it
 keeps other programs from reading the keys out of yours, as far as the system
 allows.
 
+To test your program, name the package among your `dev-dependencies` once more
+with the feature `testing`. It brings a made-up service whose accounts reach
+nothing and nobody, and a way to end a question to your hook as Gate would. A Gate
+built with it never opens your keychain: give it a key.
+[`tests/testing.rs`](tests/testing.rs) shows how. Nobody can bring a connector of
+their own, since it would be handed the keys.
+
 ## Keep the assistant out
 
 Gate protects nothing from an assistant that runs as you without

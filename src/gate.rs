@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{MasterKey, Result, Target, services};
+use crate::{GateError, MasterKey, Result, Target, services};
 
 /// What a Gate is started with.
 pub struct Settings {
@@ -52,6 +52,11 @@ pub enum KeySource {
 pub struct Connector(Arc<dyn akasha_gate_connector::service::Connector>);
 
 impl Connector {
+    #[cfg(feature = "testing")]
+    pub(crate) fn new(connector: Arc<dyn akasha_gate_connector::service::Connector>) -> Self {
+        Self(connector)
+    }
+
     pub fn service(&self) -> &str {
         self.0.kind()
     }
@@ -89,6 +94,13 @@ impl Gate {
     pub async fn start(settings: Settings) -> Result<Self> {
         let origin = Origin::parse(&settings.web.origin, &settings.web.grant_page)?;
         let keys: Box<dyn KeyStore> = match settings.key {
+            // A test that forgot to give a key would leave an item in the
+            // keychain of whoever runs it.
+            KeySource::Keychain if cfg!(any(test, feature = "testing")) => {
+                return Err(GateError::MasterKey(
+                    "a build for tests has to be given a key",
+                ));
+            }
             KeySource::Keychain => keychain(&settings.dir)?,
             KeySource::Given(key) => Box::new(Given(key)),
         };
@@ -101,6 +113,11 @@ impl Gate {
         .await?;
         let entrance = Entrance::new(centre.clone(), origin);
         Ok(Self { centre, entrance })
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn centre(&self) -> &core::Gate {
+        &self.centre
     }
 
     /// Takes nothing new, lets what is being sent finish for at most ten

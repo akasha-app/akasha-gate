@@ -53,6 +53,11 @@ publish.workspace = true
 name = "akasha-gate"
 path = "src/main.rs"
 
+[features]
+# What a program that runs Gate within itself tests itself with. A Gate built
+# with it is given its key and never opens the keychain.
+testing = ["dep:jiff", "dep:reqwest"]
+
 [dependencies]
 akasha-gate-connector.workspace = true
 akasha-gate-connector-github.workspace = true
@@ -61,7 +66,9 @@ akasha-gate-core.workspace = true
 akasha-gate-vault.workspace = true
 akasha-gate-web.workspace = true
 axum.workspace = true
+jiff = { workspace = true, optional = true }
 libc.workspace = true
+reqwest = { workspace = true, optional = true }
 rpassword.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

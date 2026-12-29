@@ -39,7 +39,8 @@ the person sets.
   `core`, `vault`, `connector` and `web` know no service, and `core` reads neither
   the environment nor a default directory. A program that runs Gate within
   itself depends on the package `akasha-gate` alone. What only tests exchange,
-  such as the clock, stays in `core` and out of that package.
+  such as the clock, stays in `core` and out of that package. What such a program
+  needs for its own tests is in `src/testing.rs`, behind the feature `testing`.
 - **Gate judges nothing.** What may happen is decided by hooks. A connector
   tells what it knows of a call, and says what it does not know; it knows
   nothing of hooks.
