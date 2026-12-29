@@ -59,6 +59,7 @@ fn settings(dir: &std::path::Path, key: &str, connectors: Vec<Connector>) -> Set
         receivers: vec!["program".into()],
         web: Web {
             origin: "http://localhost:4173".into(),
+            grant_page: "/allow".into(),
         },
     }
 }

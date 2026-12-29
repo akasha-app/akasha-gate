@@ -77,11 +77,14 @@ impl Gate {
         Ok(())
     }
 
-    /// The run a token was made for.
+    /// The run or the AI a token was made for.
     pub fn asker_of(&self, token: &str) -> Result<Asker> {
         self.running()?;
         let now = self.now();
-        let run = self.0.store.read(|session| session.run_by(&hash(token)))?;
+        let run = match self.0.store.read(|session| session.run_by(&hash(token))) {
+            Err(GateError::UnknownRun) => return self.ai_of(token),
+            run => run?,
+        };
         match run.is_open(now) {
             true => Ok(Asker(Who::Run(run.id.into()))),
             false => Err(GateError::RunEnded),

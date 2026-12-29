@@ -19,6 +19,7 @@ akasha-gate-core = { path = "crates/core" }
 akasha-gate-vault = { path = "crates/vault" }
 akasha-gate-web = { path = "crates/web" }
 axum = { version = "0.8.9", default-features = false }
+base64 = "0.23.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = { version = "0.4.4", features = ["std"] }
 jiff = { version = "1.1.1", features = ["serde"] }
@@ -67,6 +68,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["form", "http1", "json", "query", "tokio", "ws"] }
+base64.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 reqwest.workspace = true

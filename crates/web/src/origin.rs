@@ -16,14 +16,29 @@ pub struct Origin {
     url: Url,
     /// As a browser writes it.
     text: String,
+    /// The page of the site where the person lets an AI in.
+    grant_page: Url,
 }
 
 /// Names of this computer that nobody can point elsewhere.
-const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+pub(crate) const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
 impl Origin {
-    /// Takes an `https` origin, or an `http` one on `localhost`.
-    pub fn parse(origin: &str) -> Result<Self> {
+    /// Takes an `https` origin, or an `http` one on `localhost`, and an address
+    /// of the site, whole or from its `/` on.
+    pub fn parse(origin: &str, grant_page: &str) -> Result<Self> {
+        let url = Self::read(origin)?;
+        let grant_page = within(&url, grant_page).ok_or(GateError::Configuration(
+            "the grant page must be an address of the site, without a fragment",
+        ))?;
+        Ok(Self {
+            text: url.origin().ascii_serialization(),
+            url,
+            grant_page,
+        })
+    }
+
+    fn read(origin: &str) -> Result<Url> {
         Url::parse(origin)
             .ok()
             .filter(|url| match url.scheme() {
@@ -37,10 +52,6 @@ impl Origin {
                     && url.fragment().is_none()
                     && is_plain(url)
             })
-            .map(|url| Self {
-                text: url.origin().ascii_serialization(),
-                url,
-            })
             .ok_or(GateError::Configuration(
                 "the origin must be an https one, or an http one on localhost",
             ))
@@ -48,15 +59,32 @@ impl Origin {
 
     /// An address of the site itself, given whole or from its `/` on.
     pub(crate) fn within(&self, address: &str) -> Result<String> {
-        self.url
-            .join(address)
-            .ok()
-            .filter(|url| url.origin() == self.url.origin())
-            .filter(|url| url.fragment().is_none() && is_plain(url))
-            .map(Into::into)
-            .ok_or_else(|| {
-                GateError::malformed("back must be an address of the site, without a fragment")
-            })
+        within(&self.url, address).map(Into::into).ok_or_else(|| {
+            GateError::malformed("back must be an address of the site, without a fragment")
+        })
+    }
+
+    /// As a browser writes it, and as Gate names itself to those it lets in.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The address an AI calls, which its passes are for.
+    pub(crate) fn resource(&self) -> String {
+        format!("{}/mcp", self.text)
+    }
+
+    /// Whether this names it. How the scheme and the host are written makes no
+    /// difference.
+    pub(crate) fn is_resource(&self, named: &str) -> bool {
+        !named.contains('#') && Url::parse(named).is_ok_and(|url| url.as_str() == self.resource())
+    }
+
+    /// Where the person is asked about the AI that asks under this id.
+    pub(crate) fn asking(&self, id: &str) -> Result<String> {
+        let mut page = self.grant_page.clone();
+        page.query_pairs_mut().append_pair("id", id);
+        Ok(page.into())
     }
 
     /// Whether a page of the site sent it, to the site by its own name.
@@ -67,8 +95,14 @@ impl Origin {
     /// Whether a program or a page of the site sent it. A program names no
     /// origin, and may call this computer by any name that is surely its own.
     pub(crate) fn lets_in(&self, parts: &Parts) -> bool {
+        self.is_meant_by(parts) && self.origins(&parts.headers) != Some(false)
+    }
+
+    /// Whether it goes to this computer or the site by a name of theirs,
+    /// whoever sent it.
+    pub(crate) fn is_meant_by(&self, parts: &Parts) -> bool {
         let loopback = |host: &str| LOOPBACK.iter().any(|one| one.eq_ignore_ascii_case(host));
-        self.is_named_in(parts, loopback) && self.origins(&parts.headers) != Some(false)
+        self.is_named_in(parts, loopback)
     }
 
     /// Whether every origin named is this one. Nothing where none is.
@@ -102,6 +136,14 @@ impl Origin {
     }
 }
 
+/// An address of the site `of` itself, without a fragment.
+fn within(of: &Url, address: &str) -> Option<Url> {
+    of.join(address)
+        .ok()
+        .filter(|url| url.origin() == of.origin())
+        .filter(|url| url.fragment().is_none() && is_plain(url))
+}
+
 fn is_plain(url: &Url) -> bool {
     url.username().is_empty() && url.password().is_none()
 }
@@ -119,7 +161,7 @@ mod tests {
             "https://akasha.example:8443",
             "http://localhost:4173",
         ] {
-            assert!(Origin::parse(right).is_ok(), "{right}");
+            assert!(Origin::parse(right, "/allow").is_ok(), "{right}");
         }
         for wrong in [
             "",
@@ -132,13 +174,30 @@ mod tests {
             "https://rin@akasha.example",
             "ftp://localhost",
         ] {
-            assert!(Origin::parse(wrong).is_err(), "{wrong}");
+            assert!(Origin::parse(wrong, "/allow").is_err(), "{wrong}");
+        }
+        for right in ["/allow", "/desk?at=allow", "https://akasha.example/allow"] {
+            assert!(
+                Origin::parse("https://akasha.example", right).is_ok(),
+                "{right}"
+            );
+        }
+        for wrong in [
+            "https://evil.example/",
+            "//evil.example",
+            "/allow#here",
+            "http://akasha.example/",
+        ] {
+            assert!(
+                Origin::parse("https://akasha.example", wrong).is_err(),
+                "{wrong}"
+            );
         }
     }
 
     #[test]
     fn a_published_site_goes_by_its_name_and_a_program_beside_it_by_this_computers() {
-        let site = Origin::parse("https://akasha.example").unwrap();
+        let site = Origin::parse("https://akasha.example", "/allow").unwrap();
         for (host, program, page) in [
             ("akasha.example", true, true),
             ("Akasha.Example:443", true, true),

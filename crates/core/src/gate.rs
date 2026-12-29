@@ -2,6 +2,7 @@
 //! hooks, records and keeps.
 
 mod accounts;
+mod ais;
 mod arriving;
 mod asking;
 mod calling;
@@ -115,6 +116,10 @@ struct Centre {
     /// can take long to begin one. Whoever needs both takes this one first.
     beginning: tokio::sync::Mutex<()>,
     tickets: Mutex<Vec<tickets::Issued>>,
+    /// Who may ask to be let in, where nobody let them in.
+    clients: Mutex<ais::Held<crate::ai::Client>>,
+    /// What waits for the person's answer.
+    wishes: Mutex<ais::Held<ais::Asked>>,
     /// How many wait for what comes of a call right now.
     attended: Mutex<HashMap<i64, usize>>,
     workers: Mutex<JoinSet<()>>,
@@ -170,6 +175,8 @@ impl Gate {
             changing: tokio::sync::Mutex::default(),
             beginning: tokio::sync::Mutex::default(),
             tickets: Mutex::default(),
+            clients: Mutex::default(),
+            wishes: Mutex::default(),
             attended: Mutex::default(),
             workers: Mutex::default(),
             broken: Mutex::default(),
@@ -181,6 +188,8 @@ impl Gate {
         // A reading that was cut off is before the hooks again by this, and
         // before those that are set now.
         gate.settle_interrupted()?;
+        // What an AI left behind whose time ran out meanwhile must not go on.
+        gate.end_lapsed_ais()?;
         gate.0.store.write(|session| gate.ask_anew(session))?;
         gate.open_accounts()?;
         for call in gate.0.store.read(|session| session.open_calls())? {
@@ -306,7 +315,8 @@ impl Gate {
         working.await.unwrap_or(Err(GateError::NotRunning))
     }
 
-    /// Does what only time brings about: removal, and the end of a run.
+    /// Does what only time brings about: removal, and the end of a run or an
+    /// AI.
     async fn look_forever(self) {
         loop {
             // A failure here was recorded where it can be, and the next look
@@ -321,6 +331,7 @@ impl Gate {
         let now = self.now();
         self.note_heard()?;
         self.end_lapsed_runs(now)?;
+        self.end_lapsed_ais()?;
         let kept = SignedDuration::from_hours(i64::from(self.0.config.content_days) * 24);
         self.0.store.write(|session| {
             let removed = session.remove_contents(now - kept, now - READ_KEPT)?;

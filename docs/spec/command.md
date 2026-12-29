@@ -126,7 +126,7 @@ goes to stderr instead. The library gives the same codes.
 | `malformed_request` | The operation, a field or a value is missing or wrong |
 | `not_allowed` | Whoever asks may not do that |
 | `unknown_account`, `unknown_action`, `unknown_target` | Nothing has this name |
-| `unknown_request`, `unknown_run`, `unknown_receiver` | Nothing has this number, id or name |
+| `unknown_request`, `unknown_run`, `unknown_ai`, `unknown_receiver` | Nothing has this number, id or name |
 | `key_reused` | The key was used for a different call |
 | `too_often` | This work called too much within the hour |
 | `under_way` | The text to erase is still needed, and nothing was erased |
@@ -136,6 +136,7 @@ goes to stderr instead. The library gives the same codes.
 | `service_unreachable` | The service could not be reached, and nothing was sent |
 | `account_exists`, `one_account_only` | No such account can be added |
 | `unknown_setup` | No setup waits under this state, or it was used or has lapsed |
+| `grant_over` | No AI asks to be let in under this id, or it was answered or has lapsed |
 | `account_differs` | The new keys belong to another account |
 | `master_key` | The key to the vault is missing or wrong |
 | `not_running`, `already_running` | No Gate runs, or one does already |
@@ -164,14 +165,14 @@ its accounts, but none of them listens or acts until `rekey` gives it its keys.
 
 ## Data of an earlier version
 
-Gate carries over once what a version kept that still judged for itself, and no
-earlier version can read it afterwards. What waited there for an answer ends as
-`failed` with `expired`, and an outcome says so. Its runs are closed. Accounts,
-the ledger, texts and what nobody had confirmed stay. `rules.toml` and
-`policy.md` mean nothing to Gate any more and are left as they are. The names in
-the rules were kept with the ids they stood for; Gate writes these to
-`rules-names.json` beside them, a list of `connection`, `name` and `id`, for
-whoever takes the rules over.
+Gate carries over once what an earlier version kept, and no earlier version can
+read it afterwards. Where that version still judged for itself, what waited
+there for an answer ends as `failed` with `expired`, and an outcome says so. Its
+runs are closed. Accounts, the ledger, texts and what nobody had confirmed stay.
+`rules.toml` and `policy.md` mean nothing to Gate any more and are left as they
+are. The names in the rules were kept with the ids they stood for; Gate writes
+these to `rules-names.json` beside them, a list of `connection`, `name` and `id`,
+for whoever takes the rules over.
 
 ## Accounts that rest
 

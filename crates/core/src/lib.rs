@@ -1,6 +1,7 @@
 //! The centre of Gate, which knows no service, and the record it keeps.
 
 mod account;
+mod ai;
 mod call;
 mod command;
 mod config;
@@ -20,6 +21,7 @@ mod run;
 mod store;
 
 pub use account::*;
+pub use ai::*;
 pub use call::*;
 pub use command::parse;
 pub use connecting::*;

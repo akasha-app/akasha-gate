@@ -74,6 +74,7 @@ dependencies = [
  "akasha-gate-vault",
  "akasha-gate-web",
  "axum",
+ "base64 0.23.1",
  "futures-util",
  "jiff",
  "libc",
@@ -137,6 +138,7 @@ version = "0.0.0"
 dependencies = [
  "akasha-gate-connector",
  "akasha-gate-vault",
+ "base64 0.23.1",
  "getrandom 0.4.4",
  "jiff",
  "libc",

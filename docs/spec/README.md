@@ -71,6 +71,7 @@ the reasons live in `docs/adr/`.
   are not chats
 - [GitHub](github.md): what Gate reads and does there
 - [Within a program's site](site.md): how an assistant calls over HTTP, and how the
-  person connects accounts from a page of the program that runs Gate
+  person lets other AIs in and connects accounts from pages of the program that
+  runs Gate
 - [The command](command.md): what the person asks of a running Gate, answers
   and error codes

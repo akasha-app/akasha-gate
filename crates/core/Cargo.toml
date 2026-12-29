@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 akasha-gate-connector.workspace = true
 akasha-gate-vault.workspace = true
+base64.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
 libc.workspace = true

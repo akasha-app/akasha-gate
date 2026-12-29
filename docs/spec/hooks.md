@@ -93,7 +93,7 @@ About a call it also has:
 | Field | Value |
 | --- | --- |
 | `call` | Its id |
-| `caller` | Its `kind`, `run`, `akasha`, `ai` or `person`; for a run its `id` and `subject` |
+| `caller` | Its `kind`, `run`, `akasha`, `ai` or `person`; for a run its `id` and `subject`, for an AI its `id` and the `name` it gave itself |
 | `tool`, `arguments` | What is called |
 | `said` | What whoever called says about it, which nobody checked: `reason`, `key`, `goes_on`, `until` |
 | `known` | What the connector knows, below |

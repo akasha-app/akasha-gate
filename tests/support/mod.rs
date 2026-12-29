@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod ai;
 pub mod board;
 pub mod github;
 pub mod log;

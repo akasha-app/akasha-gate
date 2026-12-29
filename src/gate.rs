@@ -1,11 +1,11 @@
 use akasha_gate_core as core;
 use akasha_gate_vault::keys::{Given, KeyStore, keychain};
-use akasha_gate_web::{Entrance, KeyForm, Origin};
+use akasha_gate_web::{Entrance, KeyForm, Origin, Redirect};
 use axum::Router;
 use core::{
-    Account, AccountId, Asker, CallId, CallView, CaughtUp, Confirmed, Entry, Event, EventId,
-    EventMark, Filter, Hook, LedgerFilter, NewAccount, ReceiverName, Request, RunId, RunToken,
-    SignInAnswer, State, Status, Subject, Tool,
+    Account, AccountId, Ai, AiId, Asker, CallId, CallView, CaughtUp, Confirmed, Entry, Event,
+    EventId, EventMark, Filter, Grant, GrantAnswer, Hook, LedgerFilter, NewAccount, ReceiverName,
+    Request, RunId, RunToken, SignInAnswer, State, Status, Subject, Tool, ToolRef,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,6 +34,9 @@ pub struct Web {
     /// Where a browser finds it: an `https` origin, or an `http` one on
     /// `localhost`, such as `http://localhost:4173`.
     pub origin: String,
+    /// The page of the site where the person lets an AI in, whole or from its
+    /// `/` on. The browser comes there with an `id`, for [`Gate::grant_asked`].
+    pub grant_page: String,
 }
 
 /// Where the key comes from that opens the vault.
@@ -84,7 +87,7 @@ impl Gate {
     /// a multi-threaded one. It goes on until [`Gate::stop`] or the end of that
     /// runtime, whether or not anybody holds the `Gate`.
     pub async fn start(settings: Settings) -> Result<Self> {
-        let origin = Origin::parse(&settings.web.origin)?;
+        let origin = Origin::parse(&settings.web.origin, &settings.web.grant_page)?;
         let keys: Box<dyn KeyStore> = match settings.key {
             KeySource::Keychain => keychain(&settings.dir)?,
             KeySource::Given(key) => Box::new(Given(key)),
@@ -182,11 +185,15 @@ impl Gate {
     /// The paths of Gate for the site of [`Web::origin`], to merge with its own.
     /// They need nothing of it, and hold a call for up to 50 seconds.
     ///
-    /// - `/mcp`: the tools, for whoever has the token of an open run. It lets in
-    ///   whoever names the site itself or, with any port, `localhost`,
-    ///   `127.0.0.1` or `[::1]` as the `Host`. A proxy that leads a run there
-    ///   sets one of these and drops the `Origin`; any but that of the site is
-    ///   refused.
+    /// - `/mcp`: the tools, for whoever has the token of an open run or of an AI
+    ///   the person let in. It lets in whoever names the site itself or, with
+    ///   any port, `localhost`, `127.0.0.1` or `[::1]` as the `Host`. A proxy
+    ///   that leads a run there sets one of these and drops the `Origin`; any
+    ///   but that of the site is refused.
+    /// - `/oauth/…` and `/.well-known/oauth-…`: how an AI asks to be let in, as
+    ///   the protocol has it. They let in whoever `/mcp` does, without a token;
+    ///   and `/oauth/authorize`, where the AI sends the person's browser,
+    ///   whatever page it comes from.
     /// - `/gate/keys/…`: where a [`KeyForm`] is posted. It lets in only a page of
     ///   the site, by the `Host` and the `Origin` of the browser. A page with the
     ///   referrer policy `no-referrer` names no origin and is refused.
@@ -233,6 +240,37 @@ impl Gate {
     /// The same to give an account new keys.
     pub fn begin_rekey(&self, account: &AccountId, back: &str, by: Confirmed) -> Result<KeyForm> {
         self.entrance.begin_rekey(account, back, by)
+    }
+
+    /// What the AI says of itself that the browser came to [`Web::grant_page`]
+    /// for. `grant_over` where it was answered or waited for 15 minutes.
+    pub fn grant_asked(&self, id: &str) -> Result<Grant> {
+        self.entrance.grant_asked(id)
+    }
+
+    /// Lets it in or refuses it, once, and says where the browser goes with
+    /// that. It goes on waiting where a tool is not there that is to be shown.
+    pub fn grant(&self, id: &str, by: Confirmed, say: GrantAnswer) -> Result<Redirect> {
+        self.entrance.grant(id, by, say)
+    }
+
+    /// The AIs the person ever let in, in the order in which that was. One that
+    /// ended says so.
+    pub fn ais(&self) -> Vec<Ai> {
+        self.entrance.ais()
+    }
+
+    /// Shows an AI these tools from now on, and no other. A tool of an account
+    /// connected later has to be named here first. What it called for a tool it
+    /// is no longer shown is withdrawn while it is before the hooks.
+    pub fn change_ai(&self, id: &AiId, by: Confirmed, tools: Vec<ToolRef>) -> Result<()> {
+        self.entrance.change_ai(id, by, tools)
+    }
+
+    /// Ends an AI at once. What it still has before the hooks is withdrawn. False
+    /// where it had ended before.
+    pub fn end_ai(&self, id: &AiId) -> Result<bool> {
+        self.entrance.end_ai(id)
     }
 
     /// Removes an account with its keys, and ends its calls that were not sent

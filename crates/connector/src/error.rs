@@ -28,6 +28,10 @@ pub enum GateError {
     UnknownRequest,
     #[error("no open run has this name")]
     UnknownRun,
+    #[error("no AI that is let in, or asks to be, has this id")]
+    UnknownAi,
+    #[error("nothing waits for this any more: it was answered, used or took too long")]
+    GrantOver,
     #[error("no receiver was registered under this name")]
     UnknownReceiver,
     #[error("the run has ended")]
@@ -76,6 +80,8 @@ impl GateError {
             Self::UnknownTarget => "unknown_target",
             Self::UnknownRequest => "unknown_request",
             Self::UnknownRun => "unknown_run",
+            Self::UnknownAi => "unknown_ai",
+            Self::GrantOver => "grant_over",
             Self::UnknownReceiver => "unknown_receiver",
             Self::RunEnded => "run_ended",
             Self::KeyReused => "key_reused",

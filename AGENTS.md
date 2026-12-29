@@ -75,12 +75,12 @@ or the keychain is tried there by hand.
 | Path | What lives there |
 | --- | --- |
 | `docs/` | concept, ADRs and specs |
-| `crates/core/` | the centre: accounts, calls, hooks, events, runs, erasing, the ledger, and the socket it listens on |
+| `crates/core/` | the centre: accounts, calls, hooks, events, runs, the AIs let in, erasing, the ledger, and the socket it listens on |
 | `crates/vault/` | the vault, where its master key comes from, and Gate's folder on the disk |
 | `crates/connector/` | what the centre expects of a service, and what connectors share: errors, calling a service over HTTP, and asking it again and again what is new |
 | `crates/connector-slack/` | everything about Slack, with the app's definition |
 | `crates/connector-github/` | everything about GitHub |
-| `crates/web/` | Gate's paths in the site of the program that runs it: `/mcp` and the form for keys |
+| `crates/web/` | Gate's paths in the site of the program that runs it: `/mcp`, letting AIs in, and the form for keys |
 | `src/` | the package `akasha-gate`: the library for a program that runs Gate within itself, the command, and finding Gate's folder |
 | `tests/` | behaviour tests, with the stand-ins in `tests/support/` |
 | `scripts/` | the version stamp the release runs and `just ci` checks |

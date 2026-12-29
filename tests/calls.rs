@@ -9,6 +9,7 @@ use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
+use support::ai::{let_in, tools_of};
 use support::board::{Board, Mood};
 use support::*;
 
@@ -682,7 +683,10 @@ async fn each_sees_the_calls_of_its_own_work_and_the_program_and_the_person_see_
     let run = run_for_task(&gate, "12");
     let done = act(&gate, &run, pin("a", "drawer", "mine")).await;
     let id = || id_of(&done);
-    for stranger in [run_for_task(&gate, "13"), gate.ai("ai-1", "Helper")] {
+    for stranger in [
+        run_for_task(&gate, "13"),
+        let_in(&gate, "Helper", Vec::new()),
+    ] {
         assert!(gate.calls(&stranger, Filter::default()).unwrap().is_empty());
         assert_eq!(
             gate.call_state(&stranger, id()).unwrap_err().code(),
@@ -704,7 +708,8 @@ async fn each_sees_the_calls_of_its_own_work_and_the_program_and_the_person_see_
 async fn a_program_and_an_ai_are_told_apart_from_a_run() {
     let judge = Judge::deciding("judge", &[About::Out], |_| Some(Answer::Pass));
     let (_board, _desk, gate) = studio_with(&[&judge]).await;
-    let ai = gate.ai("ai-1", "Helper");
+    let ai = let_in(&gate, "Helper", tools_of(&gate, "studio", &["note.pin"]));
+    let id = gate.ais().remove(0).id;
     act(&gate, &gate.akasha(), pin("a", "drawer", "one")).await;
     act(&gate, &ai, pin("a", "drawer", "two")).await;
     act(&gate, &gate.person(), pin("a", "drawer", "three")).await;
@@ -724,7 +729,7 @@ async fn a_program_and_an_ai_are_told_apart_from_a_run() {
         [
             (json!({ "kind": "akasha" }), json!("program")),
             (
-                json!({ "kind": "ai", "id": "ai-1", "name": "Helper" }),
+                json!({ "kind": "ai", "id": id, "name": "Helper" }),
                 json!("ai")
             ),
             (json!({ "kind": "person" }), json!("person")),

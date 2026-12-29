@@ -43,6 +43,6 @@ pub struct Asker(pub(crate) Who);
 pub(crate) enum Who {
     Akasha,
     Run(RunId),
-    Ai { id: AiId, name: String },
+    Ai(AiId),
     Person,
 }
