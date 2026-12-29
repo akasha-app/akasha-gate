@@ -1,6 +1,6 @@
 ---
 name: akasha-gate
-description: Read and write in the user's outside accounts, such as Slack and GitHub, through Akasha Gate, which holds the keys and decides, by the user's rules and words, what may reach others. Use when you were started for a message or task and have to answer the user, when asked to post, reply, tell somebody or look something up in Slack, to read, open, change or comment on a GitHub issue, and when asked what became of such a request.
+description: Read and write in the user's outside accounts, such as Slack, GitHub and ClickUp, through Akasha Gate, which holds the keys and decides, by the user's rules and words, what may reach others. Use when you were started for a message or task and have to answer the user, when asked to post, reply, tell somebody or look something up in Slack, to read, open, change or comment on a GitHub issue or a ClickUp task, and when asked what became of such a request.
 ---
 
 # Akasha Gate
@@ -133,6 +133,30 @@ repository such as `acme/press`, and several names are parted by commas.
 rules keep back and does not say so. Code is not Gate's work: it cannot push,
 merge or release.
 
+## ClickUp
+
+What you do there appears as done by the user, in their name, as on GitHub. Such
+an account is of the kind `clickup`. Every value is a string. `in` is a path that
+`places.list` shows, such as `Studio/Orders/Paper`, or an ID such as `list:901`,
+`task` the ID of a task, and people are named as `people.list` names them, or
+`me`.
+
+| Read | Input |
+| --- | --- |
+| `places.list`, `people.list` | nothing |
+| `tasks.list` | `in` (also a folder, a space or a workspace), `assignee`, `closed` (`true` for those too), `page`. Without `in` and `assignee`, what is assigned to the user |
+| `task.get` | `task`. `statuses` are those it can be given |
+| `comments.list` | `task` |
+
+| Act | Input |
+| --- | --- |
+| `task.create` | `in` (a list), `title`, `text`, `status`, `assignees`, `start`, `due` |
+| `task.update` | `task`, and of `title`, `text`, `status`, `assign`, `unassign`, `start` and `due` what changes. The text replaces the whole old one, so read it first |
+| `comment.post` | `task`, `text`, `reply_to` (the ID of a comment) |
+
+A date is a day such as `2026-12-21`, or a time with an offset. There is no
+search for words, and nothing can be deleted or moved.
+
 ## Keys
 
 Every `act` needs a `key` you choose: short, and one for each thing to do. If
@@ -146,7 +170,7 @@ you go on with what another run began.
 | Code | Do |
 | --- | --- |
 | `not_allowed`, `forbidden` | The user's limit. Say so and go on without it |
-| `unknown_target` | Look the name up with `channels.list` or `repositories.list` |
+| `unknown_target` | Look the name up with `channels.list`, `repositories.list` or `places.list` |
 | `too_many_waiting` | Finish without it, and say that requests wait |
 | `too_often` | You asked or read too much. Stop, and do not go on in a loop |
 | `rules_unusable` | Nothing can be done until the user mends their rules |

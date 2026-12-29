@@ -30,7 +30,8 @@ the person sets.
   reason or a field that was sent. Say which field is wrong, not what it
   held.
 - **The centre knows no service.** What is particular to Slack stays in
-  `src/slack`, what is particular to GitHub in `src/github`. The tests run the centre with a made-up service.
+  `src/slack`, what is particular to GitHub in `src/github`, and so for every
+  service. The tests run the centre with a made-up service.
 - **A state is kept before the world changes.** Write down that something is
   about to be sent, then send it. A change of this order needs a test that
   stops Gate in between; `tests/crash.rs` holds them.
@@ -65,6 +66,7 @@ or the keychain is tried there by hand.
 | `src/gate.rs`, `src/gate/` | the centre: accounts, requests, decisions, rules, arrivals, erasing, and what Gate says itself |
 | `src/slack.rs`, `src/slack/` | everything about Slack, with the app's definition |
 | `src/github.rs`, `src/github/` | everything about GitHub |
+| `src/clickup.rs`, `src/clickup/` | everything about ClickUp |
 | `src/rest.rs`, `src/polling.rs` | calling a service over HTTP, and asking it again and again what is new |
 | `src/service.rs` | what the centre expects of a service |
 | `src/` | the other parts: entrances, record, vault, keys, the command |
@@ -105,6 +107,7 @@ Scoped Commits:
 | `gate` | the centre, its entrances, record and vault |
 | `slack` | `src/slack.rs`, `src/slack/` |
 | `github` | `src/github.rs`, `src/github/` |
+| `clickup` | `src/clickup.rs`, `src/clickup/` |
 | `command` | `src/main.rs`, `src/install.rs`, `src/text.rs` |
 | `skills` | `skills/` |
 | `build` | `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |

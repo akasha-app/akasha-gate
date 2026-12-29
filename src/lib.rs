@@ -1,6 +1,7 @@
 //! Holds the accounts of a person, applies the limits they set and is the
 //! only way from their assistant to outside services.
 
+pub mod clickup;
 mod entrance;
 mod error;
 mod gate;
@@ -20,6 +21,7 @@ mod store;
 pub mod text;
 mod twins;
 mod vault;
+mod wording;
 
 pub use entrance::{Entrance, Role, SOCKET_VARIABLE, ask, socket};
 pub use error::*;

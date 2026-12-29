@@ -7,13 +7,10 @@ use crate::input::Fields;
 use crate::rest::Trouble;
 use crate::service::{Facts, Plan, Reference, Reworded, Sent, Target};
 use crate::twins::{Twin, Twins, same_text};
+use crate::wording::{check_length, fingerprint};
 use jiff::Timestamp;
 use reqwest::Method;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-
-/// GitHub's documentation names no limit. One that is met is refused by it.
-const LONGEST_TEXT: usize = 60_000;
 
 impl Hub {
     pub(super) async fn plan_doing(&self, action: &str, input: &Value) -> Result<Plan> {
@@ -123,7 +120,7 @@ impl Hub {
                 if fields.get("title").is_none() && fields.get("text").is_none() {
                     return Err(GateError::malformed("input needs `title` or `text`"));
                 }
-                payload["before"] = fingerprint(issue).into();
+                payload["before"] = texts_of(issue).into();
                 format!("Now: {title}\n\nIn its place:\n{}", whole(payload))
             }
             "issue.close" if closed => return Err(GateError::malformed("it is closed already")),
@@ -242,7 +239,7 @@ impl Hub {
         if payload["item"] != id_of(&before) {
             return Err(Trouble::Refused("target_gone"));
         }
-        if action == "issue.update" && payload["before"] != fingerprint(&before) {
+        if action == "issue.update" && payload["before"] != texts_of(&before) {
             return Err(Trouble::Refused("changed_meanwhile"));
         }
         let below = |list| ["repos", owner, name, "issues", number, list];
@@ -468,19 +465,8 @@ fn whole(payload: &Value) -> String {
 }
 
 /// Tells whether the texts of an issue are still those the person saw.
-fn fingerprint(issue: &Value) -> String {
-    let texts = json!([issue["title"], issue["body"]]).to_string();
-    let hash = Sha256::digest(texts.as_bytes());
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn check_length(text: &str) -> Result<()> {
-    match text.chars().count() > LONGEST_TEXT {
-        true => Err(GateError::malformed(
-            "text must be at most 60000 characters",
-        )),
-        false => Ok(()),
-    }
+fn texts_of(issue: &Value) -> String {
+    fingerprint(&[&issue["title"], &issue["body"]])
 }
 
 /// Whom a text calls. One too many is named rather than one too few.
