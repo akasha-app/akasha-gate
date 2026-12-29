@@ -1,6 +1,7 @@
 //! Consent and refusal given in advance, in a file the person writes.
 
 use crate::error::{GateError, Result};
+use crate::service::Target;
 use jiff::civil::Date;
 use serde::Deserialize;
 
@@ -143,6 +144,18 @@ pub(crate) struct Pinned {
     pub targets: Vec<String>,
 }
 
+impl Pinned {
+    /// Consent is for exactly what it names. What forbids or asks holds within
+    /// it too, and wherever it may lie in.
+    fn holds_for(&self, target: &Target) -> bool {
+        let names = |id: &String| self.targets.contains(id);
+        self.targets.is_empty()
+            || names(&target.id)
+            || self.rule.decision != Verdict::Allow
+                && (target.unsure || target.within.iter().any(names))
+    }
+}
+
 /// The strictest rule that matches. `used_up` says whether a rule that allows
 /// has let through its number for the day; it then matches no longer, and the
 /// person is asked.
@@ -150,7 +163,7 @@ pub(crate) fn judge<'a>(
     rules: &'a [Pinned],
     account: &str,
     action: &str,
-    target: &str,
+    target: &Target,
     today: Date,
     mut used_up: impl FnMut(&Pinned) -> Result<bool>,
 ) -> Result<Option<&'a Pinned>> {
@@ -160,7 +173,7 @@ pub(crate) fn judge<'a>(
         let rule = &pinned.rule;
         let matches = (rule.account == ANY || rule.account == account)
             && (rule.action == ANY || rule.action == action)
-            && (pinned.targets.is_empty() || pinned.targets.iter().any(|one| one == target))
+            && pinned.holds_for(target)
             && rule.until.is_none_or(|until| today <= until);
         if !matches {
             continue;
@@ -204,7 +217,11 @@ mod tests {
     "##;
 
     fn verdict(rules: &[Pinned], target: &str, day: Date, used: bool) -> Option<Verdict> {
-        judge(rules, "studio", "message.post", target, day, |_| Ok(used))
+        let target = Target {
+            id: target.into(),
+            ..Target::default()
+        };
+        judge(rules, "studio", "message.post", &target, day, |_| Ok(used))
             .unwrap()
             .map(|found| found.rule.decision)
     }
@@ -248,6 +265,40 @@ mod tests {
                 verdict(&pinned(&rules), "#proofs", day, false),
                 Some(expected)
             );
+        }
+    }
+
+    #[test]
+    fn what_forbids_holds_within_and_what_allows_does_not() {
+        let day = date(2027, 1, 1);
+        let place = |within: &[&str], unsure| Target {
+            id: "list".into(),
+            within: within.iter().map(|one| (*one).into()).collect(),
+            unsure,
+            ..Target::default()
+        };
+        let decide = |text: &str, target: &Target| {
+            judge(&pinned(text), "studio", "message.post", target, day, |_| {
+                Ok(false)
+            })
+            .unwrap()
+            .map(|found| found.rule.decision)
+        };
+        let never = r##"
+            [[rule]]
+            account = "studio"
+            action = "*"
+            to = ["#proofs"]
+            decision = "never"
+        "##;
+        for (target, forbidden) in [
+            (place(&["folder", "#proofs"], false), true),
+            (place(&["folder"], true), true),
+            (place(&["folder"], false), false),
+        ] {
+            let expected = forbidden.then_some(Verdict::Never);
+            assert_eq!(decide(never, &target), expected, "{target:?}");
+            assert_eq!(decide(ALLOW, &target), None, "{target:?}");
         }
     }
 

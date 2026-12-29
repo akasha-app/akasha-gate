@@ -2,10 +2,11 @@
 //! person opens.
 
 use akasha_gate::service::{
-    Caller, Connector, Facts, Keys, Note, Person, Plan, Reach, Reference, Reworded, Sent, Service,
-    SignedIn, Target, Task,
+    Caller, Connector, Facts, Keys, May, Note, Person, Plan, Reach, Reference, Reworded, Sent,
+    Service, SignedIn, Target, Task,
 };
 use akasha_gate::{GateError, Result};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -79,6 +80,7 @@ impl Board {
             .map(|(name, id)| Target {
                 id: id.clone(),
                 name: name.clone(),
+                ..Target::default()
             })
             .ok_or(GateError::UnknownTarget)
     }
@@ -171,7 +173,7 @@ impl Service for Board {
         })
     }
 
-    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
+    fn read<'a>(&'a self, plan: &'a Plan, _may: &'a May<'a>) -> Task<'a, Result<Value>> {
         Box::pin(async move {
             let state = self.0.lock().unwrap();
             let notes: Vec<_> = state
@@ -238,6 +240,7 @@ impl Service for Board {
         _payload: &'a Value,
         mark: &'a str,
         _taken: &'a [String],
+        _since: Timestamp,
     ) -> Task<'a, Result<Option<Reference>>> {
         Box::pin(async move {
             let state = self.0.lock().unwrap();

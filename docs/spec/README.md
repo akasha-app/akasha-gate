@@ -65,5 +65,8 @@ the reasons live in `docs/adr/`.
   rest, and how a request ends
 - [Talking and listening](conversation.md): whose words count, what arrives
   and what Gate says itself
+- [What changes in other services](changes.md): what arrives from services that are
+  not chats
+- [GitHub](github.md): what Gate reads and does there
 - [Rules and settings](rules.md): the files the person writes
 - [The command](command.md): entrances, operations, answers and error codes

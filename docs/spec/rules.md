@@ -39,8 +39,14 @@ When several rules match, the strictest holds: `never`, then `ask`, then
 `*`. When its number is used up, a request is decided on as if the rule were
 not there.
 
+A rule that says `ask` or `never` for something holds for what lies within it
+too, such as every list of a space. Where Gate cannot find out what a target
+lies in, every such rule for the account that names targets holds for it. A
+rule that allows holds for exactly the targets it names.
+
 Reading cannot wait for an answer, so `ask` refuses it as `never` does. Rules
-that allow change nothing for it.
+that allow change nothing for it. Reading that spans several targets, such as
+a search, leaves out without a word what a rule keeps back.
 
 A channel can be named by its name or its ID. A name is looked up once: the
 rule keeps meaning that channel when it is renamed. To have it looked up

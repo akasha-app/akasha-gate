@@ -9,7 +9,7 @@ use crate::error::{GateError, Result};
 use crate::operation::Asked;
 use crate::request::{Class, Content, Decision, Request, State};
 use crate::rules::Verdict;
-use crate::service::{Caller, Sent};
+use crate::service::{Caller, Sent, Target};
 use crate::store::{By, Queued, Run, Session, Words};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -211,7 +211,7 @@ impl Gate {
             connection: &live.connection,
             account,
             action,
-            target: &plan.target.id,
+            target: &plan.target,
         };
         // Reading cannot wait for an answer, so `ask` keeps it back as well.
         let forbidden = self.0.store.write(|session| {
@@ -232,7 +232,15 @@ impl Gate {
         if forbidden {
             return Err(GateError::Forbidden);
         }
-        let answer = live.service.read(&plan).await?;
+        let may = |target: &Target| {
+            let matched = Matched { target, ..matched };
+            let rule = self
+                .0
+                .store
+                .read(|session| self.judge(session, &rules, &matched, self.now()))?;
+            Ok(rule.is_none_or(|rule| rule.decision == Verdict::Allow))
+        };
+        let answer = live.service.read(&plan, &may).await?;
         let size = answer.to_string().len();
         self.0.store.write(|session| {
             session.record(
@@ -402,7 +410,7 @@ impl Gate {
                 connection: &request.connection,
                 account,
                 action,
-                target: &request.target.id,
+                target: &request.target,
             };
             let rule = self.judge(session, &rules, &matched, now)?;
             let (state, why, decided) = match (rule, refused) {
@@ -626,7 +634,7 @@ impl Gate {
                 connection: &request.connection,
                 account: &request.account,
                 action: &request.action,
-                target: &request.target.id,
+                target: &request.target,
             };
             let rule = self.judge(session, &rules, &matched, now)?;
             match rule {
@@ -704,9 +712,14 @@ impl Gate {
             .read(|session| Ok((session.content(request.id)?, session.taken(request.id)?)))?;
         let found = match (self.live_for(&request)?, content) {
             (Some(live), Some(content)) => {
-                let finding =
-                    live.service
-                        .find(&request.target, &content.payload, &request.mark, &taken);
+                let begun = request.sent_at.unwrap_or(request.created);
+                let finding = live.service.find(
+                    &request.target,
+                    &content.payload,
+                    &request.mark,
+                    &taken,
+                    begun,
+                );
                 match finding.await {
                     Err(GateError::ServiceUnreachable) => {
                         return Err(GateError::ServiceUnreachable);

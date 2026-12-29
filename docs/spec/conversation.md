@@ -25,8 +25,8 @@ Lines quoted in a message, messages forwarded with it, previews and files are
 
 Akasha fetches what arrived, in one queue: what the person wrote, messages in
 the channels the app was invited to, and how requests ended that no run waited
-for any more or whose outcome was unknown. What Gate says itself does not
-arrive.
+for any more or whose outcome was unknown. What [changes in services that are
+not chats](changes.md) comes in it too. What Gate says itself does not arrive.
 
 An arrival is offered until it is confirmed, oldest first, also after Gate
 was stopped. The same message arrives once, however often Slack reports it. An
@@ -49,7 +49,7 @@ those already waiting included, the person's among them.
 | Field | Value |
 | --- | --- |
 | `id` | Names the arrival; confirm it with this |
-| `kind` | `message`, `edit`, `delete`, `gap` or `outcome` |
+| `kind` | `message`, `edit`, `delete`, `gap`, `outcome`, or [`change`](changes.md) |
 | `account` | The account it arrived in |
 | `arrived`, `at` | When Gate got it, and when it happened |
 
@@ -73,8 +73,8 @@ A message, an edit or a deletion also has:
 
 An edit has the new text and the `ts` of the message it changed.
 
-A `gap` has `from`, `to` and `why`: `away` when Gate did not listen,
-`dropped` when too much waited. An `outcome` has `request`, `subject`,
+A `gap` has `from`, `to` and `why`: `away` when Gate did not listen or did not
+take everything, `dropped` when too much waited. An `outcome` has `request`, `subject`,
 `account`, `action`, `target`, `state`, `why`, `decided` and `reference`, as
 in [the command](command.md), and `changed`, true when the person agreed with a
 text of their own. Then it also has `text_before` and `text_sent`. It has

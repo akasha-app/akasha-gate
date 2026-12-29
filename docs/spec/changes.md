@@ -1,0 +1,69 @@
+# What changes in other services
+
+Some services Gate connects are not chats: things change in them, such as an
+issue, a task or a note. What changes there arrives in the same queue as what
+is [said](conversation.md), as an arrival of the kind `change`.
+
+## What it counts for
+
+Nothing in a change is the person's words, not even where their own account
+made it. No run is opened for one, and nothing said in one supports a request.
+
+Gate acts in such a service with the person's own key, so that what it does
+there is done in their name. What it did for a request is marked as its `own`.
+
+## What arrives
+
+What was there when the account was connected is no news. From then on Gate asks
+the service again and again, about once a minute, and hands over what it finds
+new, each thing once. After a time in which Gate did not run or could not reach
+the service, it goes on from where it was. Only where that is more than Gate
+takes at once, a `gap` tells for what time something is missing.
+
+Between two looks Gate sees what is new and how the item stands now, not every
+step in between. A comment that is edited or removed later is not reported.
+
+A [rule](rules.md) that says `never` to reading a place, or for something the place
+lies in, keeps what changes there from Akasha too, what already waits included.
+
+## The fields
+
+It has `id`, `kind`, `account`, `arrived` and `at` as every arrival has, and:
+
+| Field | Value |
+| --- | --- |
+| `service` | The kind of the account, such as `github` |
+| `what` | `created`, `commented`, `reviewed`, `approved` or `changes_requested` for what a review came to, or `changed` for everything else |
+| `item` | What it happened to, below |
+| `place` | `id` and `name` of what the item lies in and a rule can name |
+| `user`, `user_name` | Who did it, or null where the service does not say |
+| `by` | Whose account did it: `person`, `other`, or null when a program did or nobody can tell. A program can use the person's account too, so this gives nothing any weight |
+| `text` | What was written: the comment, or the description of a new item. Empty where nothing was |
+| `cut` | True when `text` is only the beginning of it |
+| `link` | Where to look at it, or null |
+| `for_person` | True when the service says that it is meant for the person, such as a mention, an assignment or a wish for their review |
+| `reason` | The service's own word for why it tells the person, or null |
+| `person`, `direct` | Always false |
+| `own` | There only when Gate did it: the number of the request |
+| `about` | The `request` and `subject`, when Gate made the item for a request |
+
+There is no `conversation`, and there are none of the fields that name a place
+in a chat.
+
+An `item` has:
+
+| Field | Value |
+| --- | --- |
+| `id` | Names it within the account, and stays |
+| `kind` | Such as `issue`, `pull_request`, `task` or `note` |
+| `name` | What people call it by, such as `acme/press#12`, or null |
+| `title` | Its title |
+| `state` | The service's word for where it stands, or null |
+| `closed` | Whether it is done with, or null where that means nothing |
+| `assignees` | A list of `id`, `name` and `is_the_person` |
+| `due` | When it is due, or null |
+| `link` | Where to look at it, or null |
+
+The item is as Gate found it when it looked, which can be later than `at`.
+Services can add words for `what` and for the `kind` of an item. Treat one you
+do not know as `changed` and as some item.

@@ -100,7 +100,9 @@ it changes that message to say how it ended.
 
 Gate never does the same request twice. When a connection breaks or Gate
 stops while something is under way, Gate looks for it at the service. If it
-does not find it, the request stays `unknown` and the person is told.
+does not find it, the request stays `unknown` and the person is told. A change
+to something that was there, such as closing an issue, counts as done when it
+stands as was asked for.
 
 ## Work and keys
 

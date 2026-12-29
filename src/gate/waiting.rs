@@ -473,6 +473,7 @@ mod tests {
             target: Target {
                 id: "C1".into(),
                 name: "#proofs".into(),
+                ..Target::default()
             },
             thread: None,
             reach: None,

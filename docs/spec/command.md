@@ -80,8 +80,9 @@ strings. On the command line `--to` can be repeated, and `--input name=value`
 once for each field. A field the operation does not know is refused.
 
 `connect`, `set-up` and `rekey` ask for the keys on the terminal. With `-` they
-come in the object `keys`, for Slack `bot` and `app`, and for `set-up` only
-`setup`.
+come in the object `keys`: for Slack `bot` and `app`, for GitHub `token`, and for
+`set-up` only `setup`. `kind` is `slack`, which it is without one, or `github`.
+`person` is needed for Slack, and refused where the key says who the person is.
 
 `set-up` connects an account without keys made by hand. For Slack, the `kind`
 without one, `setup` is an app configuration token. Gate makes an app of the
@@ -218,7 +219,7 @@ the command; its `state` says so.
 | `under_way` | The text to erase is still needed, and nothing was erased |
 | `run_ended` | The run was closed |
 | `service_refused` | The service refused; its own code is in the message |
-| `missing_permission` | The app to connect lacks permissions, which the message names |
+| `missing_permission` | The app or key to connect lacks permissions, which the message names |
 | `service_unreachable` | The service could not be reached, and nothing was sent |
 | `account_exists`, `one_account_only` | No such account can be added |
 | `unknown_setup` | No setup waits under this state, or it was used or has lapsed |

@@ -20,8 +20,11 @@ Gate is also the secretary's ear. What you write to it in Slack is kept
 before Slack is told that it arrived, and comes up again until somebody has
 taken care of it.
 
-**First version, experimental.** It was built and tested against a
-stand-in for Slack and tried only briefly with a real workspace; see
+It also works in GitHub, in your name, and hands over what changes there.
+
+**First version, experimental.** It was built and tested against
+stand-ins. Slack was tried only briefly with a real workspace, GitHub not yet
+with a real account; see
 [what is untested](#what-is-untested).
 
 ## Install
@@ -63,7 +66,7 @@ akasha-gate install skills "$HOME/.claude/skills"  # Claude Code
 akasha-gate install skills "$HOME/.agents/skills"  # Codex
 ```
 
-## Connect a workspace
+## Connect Slack
 
 Start with a Slack workspace nobody else is in. Run Gate and leave it running:
 
@@ -124,6 +127,30 @@ To undo it, run `akasha-gate disconnect studio`. The app stays in Slack;
 delete it on <https://api.slack.com/apps>. To connect anew, also in another
 workspace, add `--replace true` to `set-up`. The account goes on working until the
 new connection stands.
+
+## Connect GitHub
+
+1. On <https://github.com/settings/tokens>, generate a *personal access token
+   (classic)* with the scope `repo`. The fine-grained kind does not work: GitHub
+   shows it no notifications. Give it an end date. Where an organization uses
+   single sign-on, authorize the token for it.
+2. The token is asked for and not shown:
+
+   ```sh
+   akasha-gate connect hub --kind github --text
+   ```
+
+What Gate does there appears as done by you. It comments and works on issues, and
+it cannot merge, push, release or delete. What was there before is not handed
+over; what comes from then on is, by your GitHub notifications. Connect it only
+with an Akasha that knows [changes](docs/spec/changes.md): an older one takes
+them for messages without a title or a place.
+
+To keep something from the assistant, name a repository or a whole owner:
+
+```sh
+akasha-gate never hub "*" --to acme/payroll --to someone
+```
 
 ## Live with it
 
@@ -249,6 +276,9 @@ and everything else works the same.
 
 One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
+
+GitHub was built from its documentation and tried only against a stand-in: not
+with a real account, a real token or its limits.
 
 Nor were these tried: workspaces that are shared or have very many members,
 Slack's rate limits in practice, and a confined, signed-in assistant working

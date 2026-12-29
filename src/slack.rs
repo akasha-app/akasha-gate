@@ -8,11 +8,13 @@ mod socket;
 mod words;
 
 use crate::error::{GateError, Result};
+use crate::input::Fields;
 use crate::service::{
-    Caller, Connector, Ear, Facts, Guide, Keys, Note, Person, Place, Plan, Reach, Reference,
+    Caller, Connector, Ear, Facts, Guide, Keys, May, Note, Person, Place, Plan, Reach, Reference,
     Reworded, Sent, Service, SignedIn, Target, Task,
 };
 use client::{Client, Trouble};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -226,6 +228,7 @@ impl Workspace {
         Target {
             id: self.profile.channel.clone(),
             name: PERSON.into(),
+            ..Target::default()
         }
     }
 
@@ -381,9 +384,7 @@ impl Workspace {
 
     async fn plan_post(&self, input: &Value, caller: &Caller) -> Result<Plan> {
         let fields = Fields::of(input, &["to", "text", "thread"])?;
-        let text = fields
-            .get("text")
-            .ok_or_else(|| GateError::malformed("input needs `text`"))?;
+        let text = fields.need("text")?;
         check_length(text)?;
         // A run for a thread of a channel answers there.
         let home = match caller {
@@ -469,9 +470,7 @@ impl Workspace {
     async fn plan_read(&self, action: &str, input: &Value, caller: &Caller) -> Result<Plan> {
         let (target, payload) = if action == "messages.list" {
             let fields = Fields::of(input, &["in", "thread", "before", "limit"])?;
-            let name = fields
-                .get("in")
-                .ok_or_else(|| GateError::malformed("input needs `in`"))?;
+            let name = fields.need("in")?;
             let target = self.find_target(name).await?;
             let mut thread = fields.get("thread").map(str::to_owned);
             if target.id == self.profile.channel && matches!(caller, Caller::Run { .. }) {
@@ -506,6 +505,7 @@ impl Workspace {
             let nowhere = Target {
                 id: String::new(),
                 name: "the workspace".into(),
+                ..Target::default()
             };
             (nowhere, json!({}))
         };
@@ -784,34 +784,9 @@ fn channel_target(channel: &Value) -> Result<Target> {
         (Some(id), Some(name)) => Ok(Target {
             id: id.into(),
             name: format!("#{name}"),
+            ..Target::default()
         }),
         _ => Err(GateError::UnknownTarget),
-    }
-}
-
-/// The named texts of an input, and nothing Gate would have to overlook.
-struct Fields<'a>(&'a Value);
-
-impl<'a> Fields<'a> {
-    fn of(input: &'a Value, known: &[&str]) -> Result<Self> {
-        for (name, value) in input.as_object().into_iter().flatten() {
-            if !known.contains(&name.as_str()) {
-                return Err(GateError::malformed(format!(
-                    "input knows only these fields: {}",
-                    known.join(", ")
-                )));
-            }
-            if value.as_str().is_none_or(|text| text.trim().is_empty()) {
-                return Err(GateError::malformed(
-                    "every field of input must be a string that is not empty",
-                ));
-            }
-        }
-        Ok(Self(input))
-    }
-
-    fn get(&self, name: &str) -> Option<&'a str> {
-        self.0.get(name).and_then(Value::as_str)
     }
 }
 
@@ -852,7 +827,7 @@ impl Service for Workspace {
         })
     }
 
-    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
+    fn read<'a>(&'a self, plan: &'a Plan, _may: &'a May<'a>) -> Task<'a, Result<Value>> {
         Box::pin(async move {
             match plan.action.as_str() {
                 "messages.list" => self.list_messages(&plan.payload).await,
@@ -943,6 +918,7 @@ impl Service for Workspace {
         payload: &'a Value,
         mark: &'a str,
         taken: &'a [String],
+        _since: Timestamp,
     ) -> Task<'a, Result<Option<Reference>>> {
         Box::pin(async move {
             let messages = self.recent(&target.id, payload["thread"].as_str()).await?;
