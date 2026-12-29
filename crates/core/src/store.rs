@@ -7,6 +7,7 @@ use crate::ledger::Entry;
 use crate::names::{AccountId, AiId, CallId, ReceiverName};
 use crate::request::{Content, Kept, KeptEvent, Stage};
 use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::service::Target;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -515,6 +516,7 @@ impl Session<'_> {
         subject: Option<&str>,
         stages: &[Stage],
         key: Option<&str>,
+        but_readings: bool,
         limit: usize,
     ) -> Result<(Vec<Kept>, bool)> {
         let stages: Vec<_> = stages.iter().map(|stage| stage.name()).collect();
@@ -525,9 +527,10 @@ impl Session<'_> {
         self.calls(
             &format!(
                 "{whose} AND (?2 = '[]' OR state IN (SELECT value FROM json_each(?2)))
-                 AND (?3 IS NULL OR id IN (SELECT request FROM keys WHERE key = ?3 AND {whose}))"
+                 AND (?3 IS NULL OR id IN (SELECT request FROM keys WHERE key = ?3 AND {whose}))
+                 AND NOT (?4 AND json_extract(body, '$.known.reads_only') IS TRUE)"
             ),
-            params![subject, json!(stages).to_string(), key],
+            params![subject, json!(stages).to_string(), key, but_readings],
             limit,
         )
     }
@@ -570,6 +573,19 @@ impl Session<'_> {
         let more = found.len() > limit;
         found.truncate(limit);
         Ok((found, more))
+    }
+
+    /// Where calls for this account went, the latest first, each as the last of
+    /// them knew it.
+    pub fn places(&self, connection: &str) -> Result<Vec<Target>> {
+        let mut statement = self.tx.prepare(
+            "SELECT target.value, MAX(calls.id) AS latest
+             FROM calls, json_each(calls.body, '$.known.targets') AS target
+             WHERE connection = ?1 AND target.type = 'object'
+             GROUP BY json_extract(target.value, '$.id') ORDER BY latest DESC",
+        )?;
+        let rows = statement.query_map([connection], |row| row.get::<_, String>(0))?;
+        rows.map(|row| decode(&row?)).collect()
     }
 
     /// References that belong to other calls.

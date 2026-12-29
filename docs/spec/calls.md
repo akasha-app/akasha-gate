@@ -72,4 +72,5 @@ The texts are kept apart from it, for the time the
 [settings](hooks.md#settings) give, and what was read for one day. Erasing
 removes a text at once: first name what holds it, which does not repeat the
 text, then remove it. This works while Gate runs and while it does not, and
-needs no key. What is still under way keeps its text until it ended.
+needs no key. What is still under way keeps its text until it ended,
+and the rest is erased all the same; the answer names what was left.

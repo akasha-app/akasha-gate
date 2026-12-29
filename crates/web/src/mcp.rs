@@ -294,7 +294,12 @@ impl Speaker {
             }
             "gate__calls" => {
                 let Some { state, key, limit } = parse(arguments)?;
-                let filter = Filter { state, key, limit };
+                let filter = Filter {
+                    state,
+                    key,
+                    limit,
+                    ..Filter::default()
+                };
                 json!({ "calls": self.gate.calls(asker, filter)? })
             }
             "gate__withdraw" => {

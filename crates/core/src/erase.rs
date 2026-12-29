@@ -2,7 +2,7 @@
 //! without one. The ledger needs no removing: no text is ever written into it.
 
 use crate::gate::Gate;
-use crate::request::KeptEvent;
+use crate::request::{Kept, KeptEvent};
 use crate::store::{Session, Store};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_vault::root;
@@ -23,6 +23,8 @@ pub struct Found {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Removed {
     pub erased: Vec<String>,
+    /// Gate still needs these, so that they were left as they are.
+    pub under_way: Vec<String>,
     pub unknown: Vec<String>,
 }
 
@@ -34,13 +36,13 @@ pub fn find(dir: impl AsRef<Path>, text: impl AsRef<str>) -> Result<Vec<Found>> 
     }
 }
 
-/// Removes the texts of these, or of none where one of them is under way.
+/// Removes the texts of these, except of those that are still under way.
 pub fn remove(dir: impl AsRef<Path>, ids: &[String]) -> Result<Removed> {
     match Store::beside(&root::data(dir.as_ref()))? {
         Some(store) => remove_from(&store, ids, Timestamp::now()),
         None => Ok(Removed {
-            erased: Vec::new(),
             unknown: ids.to_vec(),
+            ..Removed::default()
         }),
     }
 }
@@ -131,7 +133,7 @@ fn find_in(store: &Store, text: &str) -> Result<Vec<Found>> {
     let sought = Sought::new(text);
     store.read(|session| {
         let mut found = Vec::new();
-        for call in session.list_calls(None, &[], None, usize::MAX)?.0 {
+        for call in session.list_calls(None, &[], None, false, usize::MAX)?.0 {
             let content = session.content(call.id)?;
             let kept = json!([content, call.said.reason]);
             if sought.is_in(&kept) {
@@ -157,15 +159,21 @@ fn remove_from(store: &Store, ids: &[String], now: Timestamp) -> Result<Removed>
     let removed = store.write(|session| {
         let mut removed = Removed::default();
         for id in ids {
-            let found = match id.split_once(':') {
-                Some(("call", number)) => erase_call(session, number)?,
-                Some(("event", name)) => erase_events(session, |event| event.id == name)?,
-                _ => false,
+            let into = match id.split_once(':') {
+                Some(("call", number)) => match number.parse().map(|id| session.call(id)) {
+                    Ok(Ok(call)) if call.is_open() => &mut removed.under_way,
+                    Ok(Ok(call)) => {
+                        erase_call(session, call)?;
+                        &mut removed.erased
+                    }
+                    _ => &mut removed.unknown,
+                },
+                Some(("event", name)) if erase_events(session, |event| event.id == name)? => {
+                    &mut removed.erased
+                }
+                _ => &mut removed.unknown,
             };
-            match found {
-                true => removed.erased.push(id.clone()),
-                false => removed.unknown.push(id.clone()),
-            }
+            into.push(id.clone());
         }
         if !removed.erased.is_empty() {
             let entry = json!({ "items": removed.erased });
@@ -177,20 +185,14 @@ fn remove_from(store: &Store, ids: &[String], now: Timestamp) -> Result<Removed>
     Ok(removed)
 }
 
-fn erase_call(session: &Session, number: &str) -> Result<bool> {
-    let Some(mut call) = number.parse().ok().and_then(|id| session.call(id).ok()) else {
-        return Ok(false);
-    };
-    if call.is_open() {
-        return Err(GateError::UnderWay);
-    }
+fn erase_call(session: &Session, mut call: Kept) -> Result<()> {
     call.said.reason = None;
     session.save_call(&call)?;
     session.remove_content(call.id)?;
     let of_it =
         |event: &KeptEvent| event.kind == crate::EventKind::Outcome && event.call == Some(call.id);
     erase_events(session, of_it)?;
-    Ok(true)
+    Ok(())
 }
 
 fn erase_events(session: &Session, which: impl Fn(&KeptEvent) -> bool) -> Result<bool> {
