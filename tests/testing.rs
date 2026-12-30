@@ -196,6 +196,23 @@ async fn done(gate: &Gate, tool: &str, arguments: serde_json::Value) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_posted_to_a_thread_that_is_not_there() {
+    let (_dir, board, gate) = studio().await;
+    let elsewhere = board.say(Speaker::Other, "#payroll", None, "Paid.");
+    for (thread, code) in [
+        ("one", "malformed_request"),
+        ("1.2", "unknown_target"),
+        (&*elsewhere, "unknown_target"),
+    ] {
+        let post = json!({ "to": "#proofs", "thread": thread, "text": "Dry." });
+        let refused = ask(&gate, "message.post", post).await;
+        assert_eq!(refused.unwrap_err().code(), code, "{thread}");
+    }
+    assert_eq!(board.posted().len(), 0);
+    gate.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_status_stands_in_a_thread_until_it_is_taken_away_or_answered() {
     let (_dir, board, gate) = studio().await;
     let [one, two] = ["one", "two"].map(|text| board.say(Speaker::Other, "#proofs", None, text));

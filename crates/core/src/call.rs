@@ -232,6 +232,8 @@ pub struct Filter {
     pub key: Option<String>,
     /// Leaves out what surely only reads.
     pub but_readings: bool,
+    /// Leaves out the calls of these tools.
+    pub but_tools: Vec<String>,
     /// 50 where it is unset.
     pub limit: Option<usize>,
 }

@@ -552,6 +552,7 @@ impl Session<'_> {
         stages: &[Stage],
         key: Option<&str>,
         but_readings: bool,
+        but_tools: &[String],
         limit: usize,
     ) -> Result<(Vec<Kept>, bool)> {
         let stages: Vec<_> = stages.iter().map(|stage| stage.name()).collect();
@@ -563,9 +564,16 @@ impl Session<'_> {
             &format!(
                 "{whose} AND (?2 = '[]' OR state IN (SELECT value FROM json_each(?2)))
                  AND (?3 IS NULL OR id IN (SELECT request FROM keys WHERE key = ?3 AND {whose}))
-                 AND NOT (?4 AND json_extract(body, '$.known.reads_only') IS TRUE)"
+                 AND NOT (?4 AND json_extract(body, '$.known.reads_only') IS TRUE)
+                 AND json_extract(body, '$.tool') NOT IN (SELECT value FROM json_each(?5))"
             ),
-            params![subject, json!(stages).to_string(), key, but_readings],
+            params![
+                subject,
+                json!(stages).to_string(),
+                key,
+                but_readings,
+                json!(but_tools).to_string(),
+            ],
             limit,
         )
     }
