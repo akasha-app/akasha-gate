@@ -2,7 +2,7 @@
 
 mod support;
 
-use akasha_gate::Gate;
+use akasha_gate_core::{Gate, Request};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use support::shelf::Shelf;
@@ -32,48 +32,38 @@ async fn house() -> (Shelf, Desk, Gate) {
     (shelf, desk, gate)
 }
 
-fn texts(arrivals: &[Value]) -> Vec<&str> {
-    arrivals
-        .iter()
-        .map(|one| one["text"].as_str().unwrap_or("(gap)"))
-        .collect()
-}
-
-fn never(place: &str) -> String {
-    format!(
-        "[[rule]]\naccount = \"shelf\"\naction = \"*\"\nto = [\"{place}\"]\ndecision = \"never\"\n"
-    )
-}
-
 #[tokio::test]
 async fn a_change_arrives_once_and_is_nobodys_words() {
     let (shelf, _desk, gate) = house().await;
     shelf.put("1", "press", "Please print it");
     let change = arrival(&gate, |one| one["kind"] == "change").await;
+    assert_eq!(change["id"], "shelf:note:1");
+    assert_eq!(change["service"], "shelf");
+    assert_eq!(change["account"]["name"], "shelf");
+    let body = &change["body"];
     for (field, expected) in [
-        ("id", json!("shelf:note:1")),
-        ("service", json!("shelf")),
-        ("account", json!("shelf")),
         ("what", json!("commented")),
-        ("place", json!({ "id": "R1", "name": "press" })),
+        (
+            "place",
+            json!({ "id": "R1", "name": "press", "within": ["H"] }),
+        ),
         ("by", json!("person")),
         ("text", json!("Please print it")),
-        ("person", json!(false)),
-        ("direct", json!(false)),
         ("for_person", json!(false)),
     ] {
-        assert_eq!(change[field], expected, "{field}");
+        assert_eq!(body[field], expected, "{field}");
     }
-    assert_eq!(change["item"]["id"], "px17");
-    let fields = change.as_object().unwrap();
+    assert_eq!(body["item"]["id"], "px17");
+    // A program may have used the person's account.
+    assert_eq!(change["provenance"]["who"], "unknown");
+    assert_eq!(change["provenance"]["name"], "rin");
+    let fields = body.as_object().unwrap();
     for absent in ["own", "about", "conversation", "channel", "mentions", "cut"] {
         assert!(!fields.contains_key(absent), "{absent}");
     }
     looked(&shelf).await;
     assert_eq!(arrivals(&gate).await.len(), 1);
-    akasha(&gate, json!({ "op": "confirm", "ids": [change["id"]] }))
-        .await
-        .unwrap();
+    confirm(&gate, &change);
     looked(&shelf).await;
     assert!(arrivals(&gate).await.is_empty());
 }
@@ -89,7 +79,7 @@ async fn what_was_there_before_the_account_was_connected_is_no_news() {
     connect(&gate).await;
     looked(&shelf).await;
     shelf.put("new", "press", "new");
-    arrival(&gate, |one| one["text"] == "new").await;
+    arrival_of(&gate, "new").await;
     assert_eq!(texts(&arrivals(&gate).await), ["new"]);
 }
 
@@ -100,7 +90,7 @@ async fn what_changed_while_gate_was_stopped_is_fetched_and_leaves_no_gap() {
     drop(gate);
     shelf.put("1", "press", "meanwhile");
     let gate = desk.gate().await;
-    arrival(&gate, |one| one["text"] == "meanwhile").await;
+    arrival_of(&gate, "meanwhile").await;
     looked(&shelf).await;
     assert_eq!(texts(&arrivals(&gate).await), ["meanwhile"]);
 }
@@ -108,19 +98,16 @@ async fn what_changed_while_gate_was_stopped_is_fetched_and_leaves_no_gap() {
 #[tokio::test]
 async fn what_changed_while_the_service_was_away_is_fetched_when_it_is_back() {
     let (shelf, _desk, gate) = house().await;
-    let listening = async || {
-        let accounts = akasha(&gate, json!({ "op": "accounts" })).await.unwrap();
-        accounts["accounts"][0]["listening"] == true
-    };
-    assert!(listening().await);
+    let listening = || gate.accounts()[0].listening;
+    assert!(listening());
     shelf.0.lock().unwrap().away = true;
-    eventually("Gate notices", async || (!listening().await).then_some(())).await;
+    eventually("Gate notices", async || (!listening()).then_some(())).await;
     shelf.put("1", "press", "meanwhile");
     looked(&shelf).await;
     assert!(arrivals(&gate).await.is_empty());
     shelf.0.lock().unwrap().away = false;
-    arrival(&gate, |one| one["text"] == "meanwhile").await;
-    assert!(listening().await);
+    arrival_of(&gate, "meanwhile").await;
+    assert!(listening());
     // However often it tried, it began to listen twice.
     let record = person(&gate, json!({ "op": "record", "limit": 500 }))
         .await
@@ -141,77 +128,31 @@ async fn more_than_gate_takes_at_once_leaves_a_gap_that_says_so() {
     let gate = desk.gate().await;
     let gap = arrival(&gate, |one| one["kind"] == "gap").await;
     assert_eq!(
-        (&gap["why"], &gap["account"]),
+        (&gap["body"]["why"], &gap["account"]["name"]),
         (&json!("away"), &json!("shelf"))
     );
     let arrived = arrivals(&gate).await;
-    assert!(arrived.iter().any(|one| one["text"] == "note 4"));
-    assert!(!arrived.iter().any(|one| one["text"] == "note 0"));
+    assert!(arrived.iter().any(|one| one["body"]["text"] == "note 4"));
+    assert!(!arrived.iter().any(|one| one["body"]["text"] == "note 0"));
+}
+
+fn put(key: &str, text: &str) -> Request {
+    let note = json!({ "in": "press", "text": text });
+    request("shelf", "note.put", key, note)
 }
 
 #[tokio::test]
-async fn a_rule_that_forbids_a_place_or_what_it_lies_in_keeps_its_changes_back() {
-    let (shelf, desk, gate) = house().await;
-    shelf.put("1", "press", "waiting");
-    shelf.put("2", "yard", "outside");
-    arrival(&gate, |one| one["text"] == "outside").await;
-    desk.write("rules.toml", &never("house"));
-    eventually("the rule holds", async || {
-        (texts(&arrivals(&gate).await) == ["outside"]).then_some(())
-    })
-    .await;
-    shelf.put("3", "office", "later");
-    shelf.put("4", "yard", "outside again");
-    arrival(&gate, |one| one["text"] == "outside again").await;
-    assert_eq!(texts(&arrivals(&gate).await), ["outside", "outside again"]);
-}
-
-#[tokio::test]
-async fn a_place_nobody_can_locate_is_kept_back_by_every_rule_that_forbids_one() {
-    let (shelf, desk, gate) = house().await;
-    desk.write("rules.toml", &never("press"));
-    shelf.put("1", "attic", "somewhere");
-    shelf.put("2", "yard", "outside");
-    arrival(&gate, |one| one["text"] == "outside").await;
-    eventually("the rule holds", async || {
-        (texts(&arrivals(&gate).await) == ["outside"]).then_some(())
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn reading_across_places_leaves_out_what_a_rule_keeps_back() {
-    let (_shelf, desk, gate) = house().await;
-    let rooms = async || {
-        let search = json!({ "op": "read", "account": "shelf", "action": "search" });
-        akasha(&gate, search).await.unwrap()["result"]["rooms"].clone()
-    };
-    assert_eq!(rooms().await, json!(["press", "office", "yard", "attic"]));
-    desk.write("rules.toml", &never("yard"));
-    assert_eq!(rooms().await, json!(["press", "office"]));
-    desk.write("rules.toml", &never("house"));
-    assert_eq!(rooms().await, json!(["yard"]));
-    let press = json!({ "op": "read", "account": "shelf", "action": "proof.get",
-                        "input": { "in": "press" } });
-    assert_eq!(code(akasha(&gate, press).await), "forbidden");
-}
-
-fn put(key: &str, text: &str) -> Value {
-    json!({ "op": "act", "account": "shelf", "action": "note.put", "key": key,
-            "input": { "in": "press", "text": text } })
-}
-
-#[tokio::test]
-async fn what_gate_did_itself_is_marked_with_its_request() {
+async fn what_gate_did_itself_is_marked_with_its_call() {
     let (shelf, _desk, gate) = house().await;
-    let run = run_for_task(&gate, "12").await;
+    let run = run_for_task(&gate, "12");
     let done = act(&gate, &run, put("a", "printed")).await;
     assert_eq!(done["state"], "done");
     shelf.put("1", "press", "thanks");
-    let own = arrival(&gate, |one| one["text"] == "printed").await;
-    assert_eq!(own["own"], done["id"]);
-    let other = arrival(&gate, |one| one["text"] == "thanks").await;
-    assert!(other.get("own").is_none());
+    let own = arrival_of(&gate, "printed").await;
+    assert_eq!(own["provenance"]["who"], "gate");
+    assert_eq!(own["provenance"]["call"], done["id"]);
+    let other = arrival_of(&gate, "thanks").await;
+    assert_eq!(other["provenance"]["call"], Value::Null);
 }
 
 #[tokio::test]
@@ -222,15 +163,16 @@ async fn a_change_waits_while_it_is_open_whether_gate_made_it() {
         state.breaks = true;
         state.finds_nothing_yet = true;
     }
-    let run = run_for_task(&gate, "12").await;
-    let unknown = act(&gate, &run, put("a", "printed")).await;
-    assert_eq!(unknown["state"], "unknown");
+    let run = run_for_task(&gate, "12");
+    let unknown = begin(&gate, &run, put("a", "printed")).await;
     looked(&shelf).await;
     looked(&shelf).await;
-    assert!(arrivals(&gate).await.is_empty());
+    assert_eq!(shown(&gate, &unknown)["state"], "waiting");
+    let told = arrivals(&gate).await;
+    assert!(told.iter().all(|one| one["kind"] == "outcome"), "{told:?}");
     shelf.0.lock().unwrap().finds_nothing_yet = false;
-    let own = arrival(&gate, |one| one["text"] == "printed").await;
-    assert_eq!(own["own"], unknown["id"]);
+    let own = arrival_of(&gate, "printed").await;
+    assert_eq!(own["provenance"]["call"], unknown["id"]);
 }
 
 #[tokio::test]
@@ -238,8 +180,8 @@ async fn a_long_text_arrives_as_its_beginning_and_says_so() {
     let (shelf, _desk, gate) = house().await;
     shelf.put("1", "press", &"紙".repeat(30_000));
     let change = arrival(&gate, |one| one["kind"] == "change").await;
-    assert_eq!(change["cut"], true);
-    let text = change["text"].as_str().unwrap();
+    assert_eq!(change["body"]["cut"], true);
+    let text = change["body"]["text"].as_str().unwrap();
     assert!(text.chars().count() < 30_000 && text.starts_with('紙'));
 }
 
@@ -251,15 +193,18 @@ async fn a_text_that_arrived_with_a_change_can_be_erased() {
     for sought in ["secret price", "PX-17"] {
         let find = json!({ "op": "erase", "find": sought });
         let found = person(&gate, find).await.unwrap();
-        assert_eq!(found["items"], json!([{ "id": "arrival:shelf:note:1" }]));
+        assert_eq!(
+            found["items"],
+            json!([{ "id": "event:shelf:note:1", "under_way": false }])
+        );
     }
-    let erase = json!({ "op": "erase", "ids": ["arrival:shelf:note:1"] });
+    let erase = json!({ "op": "erase", "ids": ["event:shelf:note:1"] });
     person(&gate, erase).await.unwrap();
     let left = arrivals(&gate).await;
     assert_eq!(
-        (&left[0]["erased"], &left[0]["text"]),
+        (&left[0]["body"]["erased"], &left[0]["body"]["text"]),
         (&json!(true), &json!(""))
     );
-    assert_eq!(left[0]["item"]["id"], "px17");
+    assert_eq!(left[0]["body"]["item"]["id"], "px17");
     assert!(!left[0].to_string().contains("PX-17"));
 }

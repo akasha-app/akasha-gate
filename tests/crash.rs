@@ -1,24 +1,32 @@
 //! Gate is killed between any two steps and started again: nothing the person
-//! said is lost, and nothing is posted twice.
+//! said is lost, nothing is posted twice, and nothing goes past a hook.
 //!
 //! Gate runs in a process of its own here, this same binary, which kills
-//! itself after a given number of commits. Slack and the person are on this
+//! itself after a given number of commits or as a hook answers. Slack and the person are on this
 //! side and outlive it.
 
 mod support;
 
-use akasha_gate::{Entrance, Gate, Settings};
+use akasha_gate_connector_github::GitHub;
+use akasha_gate_connector_slack::Slack;
+use akasha_gate_core::{
+    About, Answer, Asked, Filter, Gate, LedgerFilter, Question, Settings, Subject,
+};
 use jiff::SignedDuration;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use support::github::{Hub, MIKA, TOKEN, ago};
 use support::slack::{APP, BOT, DIRECT, PERSON, Workspace, typed};
-use support::{Desk, Pocket, akasha, judge, say, say_in};
+use support::{
+    Desk, Judge, Pocket, akasha, arrivals, asked_about, confirm, connect, open_run, person,
+    rewrite, say, say_in,
+};
 
 const PATIENCE: Duration = Duration::from_secs(40);
 
@@ -27,31 +35,84 @@ fn kill_myself() {
     unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
 }
 
-/// Gate, with an Akasha that does what the person says and judges what it asks
-/// for.
-#[tokio::test]
+fn number(name: &str) -> usize {
+    std::env::var(name).unwrap().parse().unwrap()
+}
+
+/// Dies after so many of whatever is counted. At 0 it never does.
+fn dying_after(last: usize) -> impl Fn() {
+    let seen = AtomicUsize::new(0);
+    move || {
+        if seen.fetch_add(1, Ordering::SeqCst) + 1 == last {
+            kill_myself();
+        }
+    }
+}
+
+const CORRECTION: &str = ", corrected";
+
+/// A hook that corrects what the second words asked for, and a witness of what
+/// it is asked after it.
+fn hooks(dir: &Path) -> Vec<Arc<dyn akasha_gate_core::Hook>> {
+    let path = dir.join("asked");
+    let die = dying_after(number("CRASH_AS_IT_ANSWERS"));
+    let note = Arc::new(move |hook: &str, question: &Question| {
+        let (about, id) = match &question.about {
+            Asked::Out(call) => ("out", call.id.to_string()),
+            Asked::Result(call, _) => ("result", call.id.to_string()),
+            Asked::Event(event) => ("event", event.id.to_string()),
+            _ => unreachable!(),
+        };
+        let line = json!({ "question": [hook, about, id, question.round],
+                           "holds": asked_about(question) });
+        let mut file = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(format!("{line}\n").as_bytes()).unwrap();
+        die();
+    });
+    let judge = Judge::deciding("judge", &[About::Out], {
+        let note = note.clone();
+        move |question| {
+            note("judge", question);
+            let mut arguments = asked_about(question);
+            Some(match arguments["text"].as_str().unwrap() {
+                "news of second" => {
+                    arguments["text"] = format!("news of second{CORRECTION}").into();
+                    rewrite(arguments)
+                }
+                _ => Answer::Pass,
+            })
+        }
+    });
+    let all = [About::Out, About::Result, About::Event];
+    let witness = Judge::deciding("witness", &all, move |question| {
+        note("witness", question);
+        Some(Answer::Pass)
+    });
+    vec![judge, witness]
+}
+
+/// Gate, with an Akasha that does what the person says.
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "the other tests start it as a process of its own"]
 async fn the_process_that_is_killed() {
     let Ok(dir) = std::env::var("CRASH_DIR") else {
         return;
     };
     let dir = PathBuf::from(dir);
-    let last: usize = std::env::var("CRASH_AT").unwrap().parse().unwrap();
-    let commits = AtomicUsize::new(0);
-    let slack = akasha_gate::slack::Slack::at(
+    let slack = Slack::at(
         std::env::var("CRASH_API").unwrap(),
         Duration::from_secs(5),
         Duration::from_millis(20),
     );
     let settings = Settings {
         pace: Duration::from_millis(20),
-        // Whoever asks here is also the one who decides.
-        patience: Duration::ZERO,
-        watch: Some(Arc::new(move || {
-            if commits.fetch_add(1, Ordering::SeqCst) + 1 == last {
-                kill_myself();
-            }
-        })),
+        hooks: hooks(&dir),
+        receivers: vec![akasha()],
+        watch: Some(Arc::new(dying_after(number("CRASH_AT")))),
         ..Settings::new(
             dir.join("gate"),
             Box::new(Pocket(std::env::var("CRASH_KEY").unwrap())),
@@ -59,61 +120,44 @@ async fn the_process_that_is_killed() {
         )
     };
     let gate = Gate::start(settings).await.unwrap();
-    let person = async |request: Value| gate.call(&Entrance::Person, &request).await;
-    while person(json!({ "op": "accounts" })).await.unwrap()["accounts"] == json!([]) {
+    while gate.accounts().is_empty() {
         let request = json!({ "op": "connect", "account": "studio", "kind": "slack",
                               "person": PERSON, "keys": { "bot": BOT, "app": APP } });
-        let _ = person(request).await;
+        let _ = person(&gate, request).await;
     }
     loop {
-        let arrived = akasha(&gate, json!({ "op": "arrivals" })).await.unwrap();
-        for words in arrived["arrivals"].as_array().unwrap() {
-            if words["person"] == true {
-                answer(&gate, words).await;
+        for words in arrivals(&gate).await {
+            if words["provenance"]["who"] == "person" {
+                answer(&gate, &words).await;
             }
         }
-        decide(&gate).await;
-        let requests = person(json!({ "op": "requests" })).await.unwrap();
-        let arrived = akasha(&gate, json!({ "op": "arrivals" })).await.unwrap();
-        let report = json!({ "requests": requests["requests"], "arrived": arrived["arrivals"] });
-        std::fs::write(dir.join("new"), report.to_string()).unwrap();
-        std::fs::rename(dir.join("new"), dir.join("report")).unwrap();
+        let report = json!({
+            "calls": gate.calls(&gate.person(), Filter::default()).unwrap(),
+            "arrived": arrivals(&gate).await,
+            "ledger": gate.ledger(LedgerFilter { limit: Some(1000), ..Default::default() }).unwrap().0,
+        });
+        write_report(&dir, &report);
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
+fn write_report(dir: &Path, report: &Value) {
+    std::fs::write(dir.join("new"), report.to_string()).unwrap();
+    std::fs::rename(dir.join("new"), dir.join("report")).unwrap();
+}
+
 async fn answer(gate: &Gate, words: &Value) {
-    let open = json!({ "op": "open-run", "conversation": words["conversation"] });
-    let opened = akasha(gate, open).await.unwrap();
-    let run = Entrance::Run(opened["run"]["id"].as_str().unwrap().into());
-    let said = words["text"].as_str().unwrap();
+    let conversation = words["body"]["conversation"].as_str().unwrap();
+    let (_, run) = open_run(gate, Subject::Conversation(conversation.into()));
+    let said = words["body"]["text"].as_str().unwrap();
     for request in [
         say("answer", &format!("answer to {said}")),
         say_in("announce", "#proofs", &format!("news of {said}")),
     ] {
-        gate.call(&run, &request).await.unwrap();
+        gate.call(&run, request, Duration::ZERO).await.unwrap();
     }
-    let confirm = json!({ "op": "confirm", "ids": [words["id"]] });
-    akasha(gate, confirm).await.unwrap();
+    confirm(gate, words);
 }
-
-/// The model lets pass what the first words asked for and leaves the rest to
-/// the person, who agrees to it with a text of their own.
-async fn decide(gate: &Gate) {
-    let pending = akasha(gate, json!({ "op": "pending" })).await.unwrap();
-    // A request can have moved on since, and is then seen at the next turn.
-    for request in pending["judge"].as_array().unwrap() {
-        let passes = request["shows"] == "news of first";
-        let _ = judge(gate, request, if passes { "pass" } else { "ask" }).await;
-    }
-    for request in pending["waiting"].as_array().unwrap() {
-        let text = format!("{}{CORRECTION}", request["shows"].as_str().unwrap());
-        let answer = json!({ "op": "approve", "request": request["ref"], "text": text });
-        let _ = akasha(gate, answer).await;
-    }
-}
-
-const CORRECTION: &str = ", corrected";
 
 struct Process(Child);
 
@@ -124,22 +168,31 @@ impl Drop for Process {
     }
 }
 
-fn start(desk: &Desk, workspace: &Workspace, crash_at: usize) -> Process {
-    start_as(
-        "the_process_that_is_killed",
-        desk,
-        &workspace.api(),
-        crash_at,
-    )
+/// When Gate is to die.
+#[derive(Clone, Copy)]
+enum Death {
+    Never,
+    AfterCommit(usize),
+    AsAHookAnswers(usize),
 }
 
-fn start_as(what: &str, desk: &Desk, api: &str, crash_at: usize) -> Process {
+fn start(desk: &Desk, workspace: &Workspace, death: Death) -> Process {
+    start_as("the_process_that_is_killed", desk, &workspace.api(), death)
+}
+
+fn start_as(what: &str, desk: &Desk, api: &str, death: Death) -> Process {
+    let (commit, answer) = match death {
+        Death::Never => (0, 0),
+        Death::AfterCommit(number) => (number, 0),
+        Death::AsAHookAnswers(number) => (0, number),
+    };
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", what, "--ignored"])
         .env("CRASH_DIR", desk.dir.path())
         .env("CRASH_KEY", &desk.key)
         .env("CRASH_API", api)
-        .env("CRASH_AT", crash_at.to_string())
+        .env("CRASH_AT", commit.to_string())
+        .env("CRASH_AS_IT_ANSWERS", answer.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
@@ -177,16 +230,17 @@ impl Scene {
 
     fn is_over(&self) -> bool {
         let report = self.report();
-        let Some(requests) = report["requests"].as_array() else {
+        let Some(calls) = report["calls"].as_array() else {
             return false;
         };
-        let settled = |request: &Value| {
-            request["state"] == "done"
-                || request["state"] == "unknown" && request["why"] == "not_found"
+        let settled = |call: &Value| match call["state"].as_str().unwrap() {
+            "done" => call["withheld"] == false,
+            "unknown" => !outcomes(&report, call, "unknown").is_empty(),
+            _ => false,
         };
         !self.said.is_empty()
-            && requests.len() == 2 * self.said.len()
-            && requests.iter().all(settled)
+            && calls.len() == 2 * self.said.len()
+            && calls.iter().all(settled)
             && self.workspace.unconfirmed() == 0
     }
 
@@ -213,7 +267,7 @@ impl Scene {
             self.said.push("second");
         }
         let _ = std::fs::remove_file(self.desk.dir.path().join("report"));
-        let mut again = start(&self.desk, &self.workspace, 0);
+        let mut again = start(&self.desk, &self.workspace, Death::Never);
         assert!(self.run(&mut again).await, "{at}: it ended by itself");
         // Whatever would come a second time has its chance.
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -222,11 +276,8 @@ impl Scene {
 
     fn check(&self, at: &str) {
         let report = self.report();
-        let requests = report["requests"].as_array().unwrap();
-        let arrived = report["arrived"].as_array().unwrap();
-        assert_eq!(requests.len(), 2 * self.said.len(), "{at}: {report}");
-        let mut notes = self.workspace.messages(DIRECT);
-        notes.retain(|one| one["blocks"][0]["type"] == "header" && heading(one) != "Akasha Gate");
+        let calls = report["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 2 * self.said.len(), "{at}: {report}");
         let mut contents = BTreeSet::new();
         for (channel, begins) in [(DIRECT, "answer to"), ("C1", "news of")] {
             let texts = self.workspace.texts(channel);
@@ -241,43 +292,77 @@ impl Scene {
             }
         }
         let posted = contents.iter().filter(|(_, posted)| *posted == 1).count();
-        let done = requests.iter().filter(|one| one["state"] == "done").count();
+        let done = calls.iter().filter(|one| one["state"] == "done").count();
         assert_eq!(posted, done, "{at}: {contents:?} {report}");
-        for request in requests {
-            let id = &request["id"];
-            let told = arrived
-                .iter()
-                .filter(|one| one["kind"] == "outcome" && one["request"] == *id)
-                .count();
-            if request["target"]["id"] == "C1" {
-                assert!(told >= 1, "{at}: no outcome of {request} in {arrived:?}");
-            }
-            if request["state"] == "unknown" {
-                let notice = format!("whether request {id} was carried out");
-                let texts = self.workspace.texts(DIRECT);
-                let noticed = texts.iter().any(|text| text.contains(&notice));
-                let unconfirmed = notes.iter().any(|note| heading(note) == "Unconfirmed");
-                assert!(noticed || unconfirmed, "{at}");
-            }
+        for call in calls {
+            let told = outcomes(&report, call, call["state"].as_str().unwrap());
+            assert_eq!(told.len(), 1, "{at}: {call} in {report}");
         }
-        // Gate says that something waits once for each request the person
-        // decided on, however often it was stopped.
-        let asked = requests
-            .iter()
-            .filter(|one| one["decided"]["by"] == "person")
-            .count();
-        assert!(notes.len() <= asked, "{at}: {notes:?}");
-        // The text the person did not want is posted nowhere.
+        // The text the hook corrected is posted nowhere.
         for text in self.workspace.texts("C1") {
             assert_ne!(text, "news of second", "{at}");
         }
+        self.check_hooks(at, &report);
+    }
+
+    fn check_hooks(&self, at: &str, report: &Value) {
+        let path = self.desk.dir.path().join("asked");
+        let mut asked: BTreeMap<String, Value> = BTreeMap::new();
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let one: Value = serde_json::from_str(line).unwrap();
+            let question = one["question"].to_string();
+            let holds = &one["holds"];
+            // Asked again after a stop, it is the same question.
+            let first = asked
+                .entry(question.clone())
+                .or_insert_with(|| holds.clone());
+            assert_eq!(first, holds, "{at}: {question}");
+        }
+        let was_asked = |hook: &str, about: &str, id: &Value| {
+            asked.contains_key(&json!([hook, about, id, 1]).to_string())
+        };
+        for call in report["calls"].as_array().unwrap() {
+            assert!(was_asked("judge", "out", &call["id"]), "{at}: {call}");
+            assert!(was_asked("witness", "out", &call["id"]), "{at}: {call}");
+            let is_done = call["state"] == "done";
+            let was_shown = was_asked("witness", "result", &call["id"]);
+            assert_eq!(was_shown, is_done, "{at}: {call}");
+        }
+        for event in report["arrived"].as_array().unwrap() {
+            let of_slack = event["kind"] != "outcome" && event["kind"] != "gap";
+            assert_eq!(
+                was_asked("witness", "event", &event["id"]),
+                of_slack,
+                "{at}: {event}"
+            );
+        }
+        // An answer counts once, and is asked for no more.
+        let mut answers = BTreeSet::new();
+        for entry in report["ledger"].as_array().unwrap() {
+            if entry["event"] == "answered" {
+                let answer = [
+                    &entry["call"],
+                    &entry["hook"],
+                    &entry["about"],
+                    &entry["round"],
+                ];
+                assert!(answers.insert(json!(answer).to_string()), "{at}: {entry}");
+            }
+        }
+        assert!(!answers.is_empty(), "{at}");
     }
 }
 
-fn heading(note: &Value) -> &str {
-    note["blocks"][0]["text"]["text"]
-        .as_str()
-        .unwrap_or_default()
+/// What the receiver was told of a call that ended this way.
+fn outcomes<'a>(report: &'a Value, call: &Value, state: &str) -> Vec<&'a Value> {
+    let arrived = report["arrived"].as_array().unwrap().iter();
+    arrived
+        .filter(|one| {
+            one["kind"] == "outcome"
+                && one["body"]["call"] == call["id"]
+                && one["body"]["state"] == state
+        })
+        .collect()
 }
 
 /// How many scenes are played side by side.
@@ -285,18 +370,19 @@ fn width() -> usize {
     std::thread::available_parallelism().map_or(2, |cores| cores.get().clamp(2, 12))
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn gate_killed_after_any_commit_loses_nothing_and_repeats_nothing() {
+/// Plays the scene with an ever later death, until Gate outlives it. Returns
+/// how many were tried.
+async fn die_ever_later(what: &'static str, death: fn(usize) -> Death) -> usize {
     let mut first = 1;
     loop {
         let scenes: Vec<_> = (first..first + width())
-            .map(|commit| {
+            .map(|number| {
                 tokio::spawn(async move {
                     let mut scene = Scene::set().await;
-                    let mut process = start(&scene.desk, &scene.workspace, commit);
+                    let mut process = start(&scene.desk, &scene.workspace, death(number));
                     let survived = scene.run(&mut process).await;
                     if !survived {
-                        scene.recover(&format!("after commit {commit}")).await;
+                        scene.recover(&format!("{what} {number}")).await;
                     }
                     survived
                 })
@@ -308,21 +394,33 @@ async fn gate_killed_after_any_commit_loses_nothing_and_repeats_nothing() {
             survived &= scene.await.unwrap();
         }
         if survived {
-            break;
+            return first;
         }
     }
-    eprintln!("killed after each of some {first} commits");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gate_killed_after_any_commit_loses_nothing_and_repeats_nothing() {
+    let tried = die_ever_later("after commit", Death::AfterCommit).await;
     // The scene has more steps than this; fewer mean nothing was killed.
-    assert!(first > 20, "only {first} commits");
+    assert!(tried > 20, "only {tried} commits");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gate_killed_as_a_hook_answers_asks_it_the_same_again() {
+    let tried = die_ever_later("at answer", Death::AsAHookAnswers).await;
+    // Of the one message and the two calls it brings about.
+    assert!(tried > 7, "only {tried} answers");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn gate_killed_around_any_post_loses_nothing_and_repeats_nothing() {
-    let scenes: Vec<_> = (0..12)
+    // Before and after each post the first words bring about.
+    let scenes: Vec<_> = (0..4)
         .map(|n| (n / 2 + 1, n % 2 == 1))
         .map(|(number, after)| async move {
             let mut scene = Scene::set().await;
-            let mut process = start(&scene.desk, &scene.workspace, 0);
+            let mut process = start(&scene.desk, &scene.workspace, Death::Never);
             let pid = Arc::new(AtomicU32::new(process.0.id()));
             let posts = AtomicUsize::new(0);
             scene.workspace.room.lock().unwrap().hook = Some(Arc::new(move |method, done| {
@@ -357,7 +455,7 @@ async fn gate_killed_around_any_post_loses_nothing_and_repeats_nothing() {
     for scene in scenes {
         killed += usize::from(scene.await.unwrap());
     }
-    assert!(killed >= 6, "only {killed} were killed");
+    assert_eq!(killed, 4);
 }
 
 /// Unlike the direct conversation, a channel is not read again later: a
@@ -365,7 +463,7 @@ async fn gate_killed_around_any_post_loses_nothing_and_repeats_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gate_killed_as_it_confirms_an_event_has_kept_it() {
     let mut scene = Scene::set().await;
-    let mut process = start(&scene.desk, &scene.workspace, 0);
+    let mut process = start(&scene.desk, &scene.workspace, Death::Never);
     // Until it caught up: what comes before waits for that.
     assert!(scene.run(&mut process).await);
     let pid = process.0.id();
@@ -390,18 +488,13 @@ async fn the_process_that_looks_for_news() {
         return;
     };
     let dir = PathBuf::from(dir);
-    let last: usize = std::env::var("CRASH_AT").unwrap().parse().unwrap();
-    let commits = AtomicUsize::new(0);
-    let hub = akasha_gate::github::GitHub::at(
+    let hub = GitHub::at(
         std::env::var("CRASH_API").unwrap(),
         Duration::from_millis(20),
     );
     let settings = Settings {
-        watch: Some(Arc::new(move || {
-            if commits.fetch_add(1, Ordering::SeqCst) + 1 == last {
-                kill_myself();
-            }
-        })),
+        receivers: vec![akasha()],
+        watch: Some(Arc::new(dying_after(number("CRASH_AT")))),
         ..Settings::new(
             dir.join("gate"),
             Box::new(Pocket(std::env::var("CRASH_KEY").unwrap())),
@@ -410,18 +503,15 @@ async fn the_process_that_looks_for_news() {
     };
     let gate = Gate::start(settings).await.unwrap();
     loop {
-        let accounts = json!({ "op": "accounts" });
-        let accounts = gate.call(&Entrance::Person, &accounts).await.unwrap();
-        if accounts["accounts"] == json!([]) {
-            let request = json!({ "op": "connect", "account": "hub", "kind": "github",
-                                  "keys": { "token": TOKEN } });
-            let _ = gate.call(&Entrance::Person, &request).await;
+        let accounts = gate.accounts();
+        if accounts.is_empty() {
+            let _ = connect(&gate, "hub", "github", TOKEN).await;
         }
-        let arrived = akasha(&gate, json!({ "op": "arrivals" })).await.unwrap();
-        let report = json!({ "listening": accounts["accounts"][0]["listening"],
-                             "arrived": arrived["arrivals"] });
-        std::fs::write(dir.join("new"), report.to_string()).unwrap();
-        std::fs::rename(dir.join("new"), dir.join("report")).unwrap();
+        let listening = accounts.first().is_some_and(|one| one.listening);
+        write_report(
+            &dir,
+            &json!({ "listening": listening, "arrived": arrivals(&gate).await }),
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -442,14 +532,7 @@ async fn gate_killed_while_it_catches_up_on_news_hands_over_each_once() {
 async fn catch_up_and_die_at(commit: usize) -> bool {
     let hub = Hub::open().await;
     let desk = Desk::new(Vec::new());
-    let start = |crash_at| {
-        start_as(
-            "the_process_that_looks_for_news",
-            &desk,
-            hub.api(),
-            crash_at,
-        )
-    };
+    let start = |death| start_as("the_process_that_looks_for_news", &desk, hub.api(), death);
     let path = desk.dir.path().join("report");
     let report = || {
         let text = std::fs::read_to_string(&path);
@@ -468,7 +551,7 @@ async fn catch_up_and_die_at(commit: usize) -> bool {
     };
 
     hub.room.lock().unwrap().behind = SignedDuration::from_hours(3);
-    let mut process = start(0);
+    let mut process = start(Death::Never);
     assert!(until(&mut process, |report| report["listening"] == true).await);
     drop(process);
     std::fs::remove_file(&path).unwrap();
@@ -482,15 +565,15 @@ async fn catch_up_and_die_at(commit: usize) -> bool {
             .as_array()
             .is_some_and(|one| !one.is_empty())
     };
-    let mut process = start(commit);
+    let mut process = start(Death::AfterCommit(commit));
     let killed = !until(&mut process, arrived).await;
     if killed {
-        process = start(0);
+        process = start(Death::Never);
         assert!(until(&mut process, arrived).await, "it ended by itself");
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     let arrived = report()["arrived"].clone();
     assert_eq!(arrived.as_array().unwrap().len(), 1, "{commit}: {arrived}");
-    assert_eq!(arrived[0]["text"], "It is here", "commit {commit}");
+    assert_eq!(arrived[0]["body"]["text"], "It is here", "commit {commit}");
     killed
 }

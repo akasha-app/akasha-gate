@@ -1,26 +1,28 @@
 //! Accounts, their keys and the connections they hold.
 
+use super::Gate;
 use super::arriving::Hearing;
-use super::{Gate, random};
-use crate::entrance::{Entrance, Role};
-use crate::operation::Asked;
-use crate::request::State;
+use crate::account::{self, Tool};
+use crate::command::Asked;
+use crate::names::{AccountId, Code};
+use crate::request::Stage;
 use crate::store::{Account, Session};
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::{Connector, Keys, Memory, Place, Service};
+use akasha_gate_connector::service::{Connector, Keys, Memory, Place, Service, Target};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::sync::{Arc, PoisonError, Weak};
-use std::time::Duration;
-use tokio::task::AbortHandle;
+use tokio::sync::watch;
 
 /// An account that is signed in.
 #[derive(Clone)]
 pub(super) struct Live {
     pub connection: String,
+    pub kind: String,
     pub service: Arc<dyn Service>,
     pub hearing: Arc<Hearing>,
-    listener: Option<AbortHandle>,
+    /// Says that another connection took its place, or none.
+    left: Arc<watch::Sender<bool>>,
 }
 
 /// What the service of one connection remembers.
@@ -81,33 +83,21 @@ impl Gate {
             .ok_or(GateError::UnknownAccount)
     }
 
-    pub(super) fn connections(&self) -> Vec<(String, Arc<dyn Service>)> {
+    /// The account of this id, unless it rests or waits for its keys.
+    fn live_by(&self, id: &AccountId) -> Result<Live> {
         self.0
             .live
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .map(|live| (live.connection.clone(), Arc::clone(&live.service)))
-            .collect()
-    }
-
-    /// The account whose direct conversation the person reads.
-    pub(super) fn person(&self) -> Option<(String, Arc<dyn Service>)> {
-        self.0
-            .live
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|(_, live)| live.service.person().is_some())
-            .map(|(name, live)| (name.clone(), Arc::clone(&live.service)))
+            .find(|live| live.connection == id.as_str())
+            .cloned()
+            .ok_or(GateError::UnknownAccount)
     }
 
     pub(super) fn is_with_person(&self, place: &Place) -> bool {
-        self.live(&place.account).is_ok_and(|live| {
-            live.service
-                .person()
-                .is_some_and(|person| person.channel() == place.channel)
-        })
+        self.live(&place.account)
+            .is_ok_and(|live| live.service.direct() == Some(place.channel.as_str()))
     }
 
     pub(super) fn connector(&self, kind: &str) -> Result<&Arc<dyn Connector>> {
@@ -127,34 +117,10 @@ impl Gate {
 
     /// The accounts whose service this Gate has no code for. They rest until
     /// one that has it runs again, or the person removes them.
-    pub(super) fn resting(&self) -> Result<Vec<Account>> {
-        self.0.store.read(|session| self.resting_in(session))
-    }
-
     pub(super) fn resting_in(&self, session: &Session) -> Result<Vec<Account>> {
         let mut accounts = session.accounts()?;
         accounts.retain(|account| self.connector(&account.kind).is_err());
         Ok(accounts)
-    }
-
-    fn tell_of_resting(&self) -> Result<()> {
-        let now = self.now();
-        for account in self.resting()? {
-            let name = &account.name;
-            let key = format!("gate:rests:{}", account.connection);
-            let text = format!(
-                "The account {name} rests, since this version of Gate has no code for its \
-                 service. It is kept with its keys, but I neither do nor hear anything there. \
-                 You can remove it."
-            );
-            self.0.store.write(|session| {
-                if session.notify(Some(&key), &text, None, &random())? {
-                    session.record(now, "account_rests", None, &json!({ "account": name }))?;
-                }
-                Ok(())
-            })?;
-        }
-        Ok(())
     }
 
     pub(super) fn open_accounts(&self) -> Result<()> {
@@ -176,7 +142,7 @@ impl Gate {
             };
             self.go_live(&account, service);
         }
-        self.tell_of_resting()
+        Ok(())
     }
 
     /// Deletes every key that is not of a connection there is.
@@ -226,14 +192,24 @@ impl Gate {
 
     fn go_live(&self, account: &Account, service: Arc<dyn Service>) {
         let hearing = Arc::new(Hearing::new(self, account));
-        let listener = Arc::clone(&service)
-            .listen(Arc::clone(&hearing) as Arc<dyn akasha_gate_connector::service::Ear>)
-            .map(|listening| tokio::spawn(listening).abort_handle());
+        let left = Arc::new(watch::Sender::new(false));
+        let listening = Arc::clone(&service)
+            .listen(Arc::clone(&hearing) as Arc<dyn akasha_gate_connector::service::Ear>);
+        if let Some(listening) = listening {
+            let mut left = left.subscribe();
+            self.work("listening", async move {
+                tokio::select! {
+                    () = listening => {}
+                    _ = left.wait_for(|left| *left) => {}
+                }
+            });
+        }
         let live = Live {
             connection: account.connection.clone(),
+            kind: account.kind.clone(),
             service,
             hearing,
-            listener,
+            left,
         };
         let before = self
             .0
@@ -241,8 +217,8 @@ impl Gate {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(account.name.clone(), live);
-        if let Some(listener) = before.and_then(|before| before.listener) {
-            listener.abort();
+        if let Some(before) = before {
+            before.left.send_replace(true);
         }
     }
 
@@ -253,46 +229,67 @@ impl Gate {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(account);
-        if let Some(listener) = before.and_then(|before| before.listener) {
-            listener.abort();
+        if let Some(before) = before {
+            before.left.send_replace(true);
         }
     }
 
     pub(super) fn close_accounts(&self) {
         let live =
             std::mem::take(&mut *self.0.live.write().unwrap_or_else(PoisonError::into_inner));
-        for listener in live.into_values().filter_map(|live| live.listener) {
-            listener.abort();
+        for live in live.into_values() {
+            live.left.send_replace(true);
         }
     }
 
-    pub(super) fn list_accounts(&self, entrance: &Entrance) -> Result<Value> {
-        let accounts = self.0.store.read(|session| session.accounts())?;
-        let shown = accounts.into_iter().map(|account| {
-            let live = self.live(&account.name).ok();
-            let mut shown = json!({
-                "name": account.name,
-                "kind": account.kind,
-                "listening": live.as_ref().is_some_and(|live| live.hearing.is_on()),
-                "actions": live
-                    .map(|live| {
-                        live.service
-                            .actions()
-                            .iter()
-                            .map(|(name, reads)| json!({ "name": name, "only_reads": reads }))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-            });
-            if *entrance == Entrance::Person {
-                shown["connected"] = account.connected.to_string().into();
+    /// Everything that is connected, and what keeps one of them from working.
+    pub fn accounts(&self) -> Vec<account::Account> {
+        let kept = self.0.store.read(|session| session.accounts());
+        kept.unwrap_or_default()
+            .into_iter()
+            .map(|account| {
+                let live = self.live(&account.name).ok();
+                let connector = self.connector(&account.kind).ok();
+                let trouble = match (&connector, &live) {
+                    (None, _) => Some("service_unsupported"),
+                    (Some(_), None) => Some("keys_missing"),
+                    _ => None,
+                };
+                account::Account {
+                    id: account.connection.into(),
+                    name: account.name,
+                    service: account.kind,
+                    signed_in: serde_json::from_value(account.shows).unwrap_or_default(),
+                    listening: live.is_some_and(|live| live.hearing.is_on()),
+                    trouble: trouble.map(Code::bare),
+                    reading: connector.map(|connector| connector.reading().into()),
+                }
+            })
+            .collect()
+    }
+
+    /// What a name stands for at the service, as a call would find it.
+    pub async fn target(&self, account: &AccountId, name: &str) -> Result<Option<Target>> {
+        let live = self.live_by(account)?;
+        let name = name.to_owned();
+        self.over(async move {
+            match live.service.target(&name).await {
+                Err(GateError::UnknownTarget) => Ok(None),
+                target => target.map(Some),
             }
-            if entrance.role() != Role::Run {
-                shown["signed_in"] = account.shows;
-            }
-            shown
+        })
+        .await
+    }
+
+    pub fn tools(&self, account: &AccountId) -> Result<Vec<Tool>> {
+        self.running()?;
+        let service = self.live_by(account)?.service;
+        let tools = service.actions().iter().map(|(name, reads)| Tool {
+            name: (*name).into(),
+            reads_only: Some(*reads),
+            schema: service.schema(name),
         });
-        Ok(json!({ "accounts": shown.collect::<Vec<_>>() }))
+        Ok(tools.collect())
     }
 
     pub(super) fn keys_for(&self, names: &[&str], asked: &Asked) -> Result<Keys> {
@@ -312,7 +309,7 @@ impl Gate {
         Ok(keys)
     }
 
-    pub(super) async fn connect(&self, asked: &Asked) -> Result<Value> {
+    pub(crate) async fn connect(&self, asked: &Asked) -> Result<Value> {
         let name = asked.need("account")?;
         check_name(name)?;
         let connector = Arc::clone(self.connector(asked.need("kind")?)?);
@@ -353,15 +350,10 @@ impl Gate {
         person: &str,
     ) -> Result<Value> {
         let signed_in = connector.sign_in(&keys, person).await?;
-        let connection = random();
+        let connection = crate::random::<10>();
         let service = {
             let memory = self.memory(&connection);
             connector.open(name, &signed_in.profile, keys.clone(), memory)?
-        };
-        let caught_up = match service.person() {
-            // What the person says from here on is for the secretary.
-            Some(person) => Some(person.tell(&GREETING.into(), None, &random()).await?),
-            None => None,
         };
         let now = self.now();
         let account = Account {
@@ -372,10 +364,9 @@ impl Gate {
             profile: signed_in.profile,
             shows: signed_in.shows,
             connected: now,
-            caught_up,
+            caught_up: signed_in.position,
             heard: None,
         };
-        let before = self.live(name).ok();
         let kept = keys
             .0
             .iter()
@@ -384,8 +375,6 @@ impl Gate {
                 self.0.store.write(|session| {
                     let accounts = session.accounts()?;
                     if let Some(old) = accounts.iter().find(|one| one.name == name) {
-                        // They would be handed over as the new one's.
-                        session.drop_arrivals_of(name)?;
                         self.end_connection(session, old, now)?;
                         let entry = json!({ "account": name, "replaced": true });
                         session.record(now, "account_removed", None, &entry)?;
@@ -404,36 +393,22 @@ impl Gate {
         // account is connected does not depend on it.
         let _ = self.drop_stray_keys();
         kept?;
-        if let Some(before) = before {
-            let text = format!("The account {name} was replaced by a new connection.");
-            part_with(&before, &text).await;
-        }
         Ok(json!({ "account": { "name": name, "signed_in": account.shows } }))
     }
 
     /// Takes the account out, and ends what was asked for over it.
     fn end_connection(&self, session: &Session, account: &Account, now: Timestamp) -> Result<()> {
         session.remove_account(account)?;
-        for mut request in session.open_requests()? {
-            if request.connection == account.connection
-                && matches!(
-                    request.state,
-                    State::Judging | State::Waiting | State::Approved
-                )
-            {
-                self.change(
-                    session,
-                    &mut request,
-                    State::Failed,
-                    Some("account_removed"),
-                    now,
-                )?;
+        for mut call in session.open_calls()? {
+            if call.account.id.as_str() == account.connection && call.stage == Stage::Asking {
+                call.code = Some("account_removed".into());
+                self.change(session, &mut call, Stage::Failed, now)?;
             }
         }
         Ok(())
     }
 
-    pub(super) async fn rekey(&self, asked: &Asked) -> Result<Value> {
+    pub(crate) async fn rekey(&self, asked: &Asked) -> Result<Value> {
         let name = asked.need("account")?;
         let _changing = self.0.changing.lock().await;
         let account = self.0.store.read(|session| session.account(name))?;
@@ -460,64 +435,27 @@ impl Gate {
                 None,
                 &json!({ "account": name, "keys": names }),
             )?;
-            session.notify(
-                None,
-                &format!("The keys of the account {name} were replaced."),
-                None,
-                &random(),
-            )?;
             session.account(name)
         })?;
         self.go_live(&account, service);
         // Those under an old name are when Gate starts again, if not now.
         let _ = self.drop_stray_keys();
-        self.0.posts.notify_one();
         Ok(json!({ "account": { "name": name, "signed_in": account.shows } }))
     }
 
-    pub(super) async fn disconnect(&self, asked: &Asked) -> Result<Value> {
+    pub(crate) async fn disconnect(&self, asked: &Asked) -> Result<Value> {
         let name = asked.need("account")?;
         let _changing = self.0.changing.lock().await;
         let account = self.0.store.read(|session| session.account(name))?;
-        let text = format!("The account {name} was removed from Gate.");
-        let told = match self.live(name) {
-            // The last chance to say so.
-            Ok(live) => part_with(&live, &text).await,
-            Err(_) => false,
-        };
         let now = self.now();
         self.0.store.write(|session| {
             self.end_connection(session, &account, now)?;
-            session.record(
-                now,
-                "account_removed",
-                None,
-                &json!({ "account": name, "person_told": told }),
-            )?;
-            if !told {
-                session.notify(None, &text, None, &random())?;
-            }
-            Ok(())
+            session.record(now, "account_removed", None, &json!({ "account": name }))
         })?;
         self.leave(name);
         self.drop_stray_keys()?;
-        self.0.posts.notify_one();
         Ok(json!({ "removed": name }))
     }
-}
-
-/// Says something in a conversation Gate leaves, and whether that was
-/// possible. A service that does not answer keeps nobody from leaving it.
-async fn part_with(live: &Live, text: &str) -> bool {
-    let Some(person) = live.service.person() else {
-        return false;
-    };
-    let note = text.into();
-    let telling = person.tell(&note, None, &live.connection);
-    matches!(
-        tokio::time::timeout(Duration::from_secs(10), telling).await,
-        Ok(Ok(_))
-    )
 }
 
 pub(super) fn check_name(name: &str) -> Result<()> {
@@ -529,6 +467,3 @@ pub(super) fn check_name(name: &str) -> Result<()> {
         GateError::malformed("an account's name is up to 32 lower-case letters, digits and -")
     })
 }
-
-const GREETING: &str = "Akasha Gate is connected to this workspace. \
-    What you write to me here from now on is for your secretary.";

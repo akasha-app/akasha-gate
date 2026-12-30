@@ -1,16 +1,21 @@
-//! What Gate keeps: accounts, entrances, requests, arrivals and the record.
+//! What Gate keeps: accounts, runs, calls, events and the record.
 
-use crate::request::{Content, Request, State};
+use crate::call::AccountRef;
+use crate::convert;
+use crate::ledger::Entry;
+use crate::names::{AccountId, CallId, ReceiverName};
+use crate::request::{Content, Kept, KeptEvent, Stage};
 use akasha_gate_connector::error::{GateError, Result};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const FORMAT: i64 = 5;
+const FORMAT: i64 = 6;
 
 /// Called after each commit. Tests stop the process there, to see that Gate
 /// can be stopped between any two steps.
@@ -23,7 +28,7 @@ pub(crate) struct Store {
 
 /// What one transaction can read and write.
 pub(crate) struct Session<'a> {
-    tx: Transaction<'a>,
+    pub(crate) tx: Transaction<'a>,
 }
 
 /// An account as Gate keeps it. Its keys are in the vault.
@@ -31,8 +36,8 @@ pub(crate) struct Session<'a> {
 pub(crate) struct Account {
     pub name: String,
     pub kind: String,
-    /// New with every connecting, so that an approval for one account never
-    /// counts for another that took its name.
+    /// New with every connecting, so that a pass for one account never counts
+    /// for another that took its name.
     pub connection: String,
     pub identity: String,
     pub profile: Value,
@@ -44,6 +49,24 @@ pub(crate) struct Account {
     pub heard: Option<Timestamp>,
 }
 
+impl Account {
+    pub fn named(&self) -> AccountRef {
+        AccountRef {
+            id: self.connection.as_str().into(),
+            name: self.name.clone(),
+        }
+    }
+}
+
+/// What one account lost, for one receiver.
+pub(crate) struct Lost {
+    pub receiver: String,
+    pub service: String,
+    pub account: AccountRef,
+    pub from: Timestamp,
+    pub to: Timestamp,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Run {
     pub id: String,
@@ -52,101 +75,46 @@ pub(crate) struct Run {
     pub closed: Option<Timestamp>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct Queued {
-    pub id: String,
-    pub at: Timestamp,
-    pub account: Option<String>,
-    /// Where it came from, when the rules decide whether it is handed over.
-    pub target: Option<String>,
-    pub body: Value,
-}
-
-/// Something said in a conversation: by the person, or by others, whose
-/// words are only ever shown as quoted material.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Words {
-    /// The message it was said in.
-    pub source: String,
-    /// Where it was said, unless no rule can keep it from the secretary.
-    pub target: Option<String>,
-    pub at: Timestamp,
-    pub text: String,
-    /// Whether it named the secretary, or was said where only it reads.
-    pub named: bool,
-    pub by: By,
-    /// The member who wrote it, unless it was the person.
-    pub user: Option<String>,
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum By {
-    Person,
-    /// Another member typed it.
-    Other,
-    /// A program, or Slack itself, may have written it.
-    Program,
-    /// The secretary posted it through Gate.
-    Secretary,
-}
-
-impl By {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Person => "person",
-            Self::Other => "other",
-            Self::Program => "program",
-            Self::Secretary => "secretary",
-        }
-    }
-
-    fn parse(name: &str) -> Self {
-        match name {
-            "person" => Self::Person,
-            "other" => Self::Other,
-            "secretary" => Self::Secretary,
-            _ => Self::Program,
-        }
-    }
-}
-
-/// A message of Gate's own to the person.
-#[derive(Debug, Clone)]
-pub(crate) struct Notice {
-    pub n: i64,
-    pub text: String,
-    pub thread: Option<String>,
-    pub mark: String,
-    pub tried: bool,
-}
-
 impl Store {
-    pub fn open(dir: &Path, watch: Option<Watch>) -> Result<Self> {
-        let mut db = Connection::open(dir.join("gate.sqlite3"))?;
-        db.busy_timeout(Duration::from_secs(20))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        // What was recorded must outlive a power failure: the action that
-        // follows it does.
-        db.pragma_update(None, "synchronous", "FULL")?;
-        db.pragma_update(None, "fullfsync", true)?;
-        db.pragma_update(None, "secure_delete", true)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
-        for (from, upgrade) in [(0, SCHEMA), (2, WITHOUT_SIGNS), (3, WHOSE_WORDS), (4, LEFT)] {
-            if version == from {
-                tx.execute_batch(upgrade)?;
-                version = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    /// Opens what is kept in `data`, and carries over what an earlier version
+    /// left there. What only somebody else still needs of it goes to `home`.
+    pub fn open(data: &Path, home: &Path, now: Timestamp, watch: Option<Watch>) -> Result<Self> {
+        let mut db = connect(data)?;
+        {
+            let session = Session {
+                tx: db.transaction_with_behavior(TransactionBehavior::Immediate)?,
+            };
+            match format(&session.tx)? {
+                0 => {
+                    session.tx.execute_batch(SCHEMA)?;
+                    session.tx.execute_batch(CALLS_AND_EVENTS)?;
+                }
+                FORMAT => {}
+                older => convert::from(&session, older, home, now)?,
             }
+            session.tx.pragma_update(None, "user_version", FORMAT)?;
+            session.tx.commit()?;
         }
-        if version != FORMAT {
-            return Err(GateError::UnsupportedData);
-        }
-        tx.commit()?;
         Ok(Self {
             db: Mutex::new(db),
             watch,
         })
+    }
+
+    /// Opens what a Gate keeps, whether it runs or not, and carries nothing
+    /// over. Nothing where there is nothing yet.
+    pub fn beside(data: &Path) -> Result<Option<Self>> {
+        if !data.join(FILE).try_exists()? {
+            return Ok(None);
+        }
+        let db = connect(data)?;
+        match format(&db)? {
+            FORMAT => Ok(Some(Self {
+                db: Mutex::new(db),
+                watch: None,
+            })),
+            _ => Err(GateError::UnsupportedData),
+        }
     }
 
     pub fn read<T>(&self, work: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
@@ -159,8 +127,12 @@ impl Store {
     /// Takes what was removed out of the log beside the database as well.
     pub fn flush(&self) -> Result<()> {
         let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        Ok(())
+        // It reports only in its answer that somebody kept it from finishing.
+        let busy: bool = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        match busy {
+            true => Err(GateError::Storage("the log could not be emptied".into())),
+            false => Ok(()),
+        }
     }
 
     /// Runs `work` alone and keeps what it wrote only if it succeeds.
@@ -178,38 +150,41 @@ impl Store {
     }
 }
 
+const FILE: &str = "gate.sqlite3";
+
+fn connect(data: &Path) -> Result<Connection> {
+    let db = Connection::open(data.join(FILE))?;
+    db.busy_timeout(Duration::from_secs(20))?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    // What was recorded must outlive a power failure: the action that
+    // follows it does.
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "fullfsync", true)?;
+    db.pragma_update(None, "secure_delete", true)?;
+    Ok(db)
+}
+
+fn format(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+}
+
 const SCHEMA: &str = "
 CREATE TABLE settled (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE accounts (name TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE pins (
-    connection TEXT NOT NULL, name TEXT NOT NULL, target TEXT NOT NULL,
-    PRIMARY KEY (connection, name));
 CREATE TABLE runs (
-    id TEXT PRIMARY KEY, subject TEXT NOT NULL, opened INTEGER NOT NULL, closed INTEGER);
-CREATE TABLE requests (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, state TEXT NOT NULL,
-    digest TEXT NOT NULL, connection TEXT NOT NULL, target TEXT NOT NULL,
-    reference TEXT, sent_at INTEGER, open INTEGER NOT NULL, body TEXT NOT NULL);
-CREATE INDEX requests_of_subject ON requests (subject, digest);
-CREATE INDEX open_requests ON requests (open) WHERE open;
-CREATE INDEX sent_requests ON requests (connection, sent_at);
+    id TEXT PRIMARY KEY, subject TEXT NOT NULL, opened INTEGER NOT NULL, closed INTEGER,
+    token TEXT);
 CREATE TABLE keys (
     subject TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, request INTEGER NOT NULL,
     PRIMARY KEY (subject, key));
-CREATE TABLE contents (request INTEGER PRIMARY KEY, created INTEGER NOT NULL, body TEXT NOT NULL);
-CREATE TABLE arrivals (
-    n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL,
-    at INTEGER NOT NULL, account TEXT, target TEXT, body TEXT NOT NULL,
-    droppable INTEGER NOT NULL);
-CREATE TABLE words (
-    subject TEXT NOT NULL, source TEXT NOT NULL, target TEXT, at INTEGER NOT NULL,
-    kept INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (subject, source));
-CREATE INDEX words_of_source ON words (source);
+CREATE TABLE contents (
+    request INTEGER PRIMARY KEY, created INTEGER NOT NULL, body TEXT NOT NULL,
+    reads INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE seen (
     id TEXT PRIMARY KEY, at INTEGER NOT NULL, account TEXT NOT NULL, position TEXT);
-CREATE TABLE notices (
-    n INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, text TEXT NOT NULL, thread TEXT,
-    mark TEXT NOT NULL, tried INTEGER NOT NULL, sent TEXT);
+CREATE TABLE left_as (
+    connection TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY (connection, item));
 CREATE TABLE record (
     n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, event TEXT NOT NULL,
     request INTEGER, entry TEXT NOT NULL);
@@ -217,49 +192,43 @@ CREATE INDEX record_of_request ON record (request, n);
 CREATE TRIGGER record_is_only_added_to BEFORE UPDATE ON record
 BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;
 CREATE TRIGGER record_is_never_removed BEFORE DELETE ON record
-BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;
-PRAGMA user_version = 3;";
+BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;";
 
-/// Format 2 kept which messages had a reaction.
-const WITHOUT_SIGNS: &str = "
-DROP TABLE signs;
-DROP TABLE latest;
-PRAGMA user_version = 3;";
+/// What the format before did not have.
+pub(crate) const CALLS_AND_EVENTS: &str = "
+CREATE TABLE calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, state TEXT NOT NULL,
+    digest TEXT NOT NULL, asked_as TEXT, connection TEXT NOT NULL, reference TEXT,
+    open INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE INDEX calls_of_subject ON calls (subject);
+CREATE INDEX calls_by_digest ON calls (subject, digest);
+CREATE INDEX calls_asked_as ON calls (subject, asked_as);
+CREATE INDEX open_calls ON calls (open) WHERE open;
+CREATE INDEX calls_by_reference ON calls (connection, reference);
+CREATE TABLE events (
+    n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, at INTEGER NOT NULL,
+    account TEXT NOT NULL, place TEXT, ready INTEGER NOT NULL, droppable INTEGER NOT NULL,
+    body TEXT NOT NULL);
+CREATE INDEX events_by_id ON events (id);
+CREATE INDEX unready_events ON events (place, n) WHERE NOT ready;
+CREATE TABLE receivers (name TEXT PRIMARY KEY);
+CREATE TABLE awaiting (
+    receiver TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (receiver, n)) WITHOUT ROWID;
+CREATE INDEX awaiting_event ON awaiting (n);";
 
-/// Format 3 kept only what the person said, and only what named the
-/// secretary.
-const WHOSE_WORDS: &str = "
-ALTER TABLE words ADD COLUMN named INTEGER NOT NULL DEFAULT 1;
-ALTER TABLE words ADD COLUMN whose TEXT NOT NULL DEFAULT 'person';
-ALTER TABLE words ADD COLUMN user TEXT;
-ALTER TABLE words ADD COLUMN name TEXT;
-PRAGMA user_version = 4;";
+/// Stands for whoever is named first, as long as no receiver ever was.
+const NOBODY: &str = "";
 
-/// Format 4 did not know how Gate left what it changed.
-const LEFT: &str = "
-CREATE TABLE left_as (
-    connection TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL,
-    PRIMARY KEY (connection, item));
-PRAGMA user_version = 5;";
-
-fn decode<T: DeserializeOwned>(text: &str) -> Result<T> {
+pub(crate) fn decode<T: DeserializeOwned>(text: &str) -> Result<T> {
     serde_json::from_str(text).map_err(|_| GateError::Storage("unreadable entry".into()))
 }
 
-fn encode(value: &impl Serialize) -> Result<String> {
+pub(crate) fn encode(value: &impl Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|_| GateError::Storage("unwritable entry".into()))
 }
 
-fn time(at: i64) -> Timestamp {
+pub(crate) fn time(at: i64) -> Timestamp {
     Timestamp::from_millisecond(at).unwrap_or(Timestamp::UNIX_EPOCH)
-}
-
-/// Whether Gate still has something to do for the request.
-fn open(request: &Request) -> bool {
-    matches!(
-        request.state,
-        State::Judging | State::Waiting | State::Approved | State::Sending
-    ) || request.state == State::Unknown && !request.looked
 }
 
 impl Session<'_> {
@@ -301,7 +270,7 @@ impl Session<'_> {
         request: Option<i64>,
         before: Option<i64>,
         limit: usize,
-    ) -> Result<(Vec<Value>, bool)> {
+    ) -> Result<(Vec<Entry>, bool)> {
         let mut statement = self.tx.prepare(
             "SELECT n, at, event, request, entry FROM record
              WHERE (?1 IS NULL OR request = ?1) AND (?2 IS NULL OR n < ?2)
@@ -319,16 +288,13 @@ impl Session<'_> {
         let mut entries = Vec::new();
         for row in rows {
             let (n, at, event, request, entry) = row?;
-            let mut body = json!({ "n": n, "at": time(at), "event": event });
-            if let Some(request) = request {
-                body["request"] = request.into();
-            }
-            if let Value::Object(entry) = decode(&entry)? {
-                for (name, value) in entry {
-                    body[name] = value;
-                }
-            }
-            entries.push(body);
+            entries.push(Entry {
+                n: n.unsigned_abs(),
+                at: time(at),
+                event,
+                call: request.map(CallId::from),
+                detail: decode(&entry)?,
+            });
         }
         let more = entries.len() > limit;
         entries.truncate(limit);
@@ -365,58 +331,25 @@ impl Session<'_> {
         self.tx
             .execute("DELETE FROM accounts WHERE name = ?1", [&account.name])?;
         self.tx.execute(
-            "DELETE FROM pins WHERE connection = ?1",
-            [&account.connection],
-        )?;
-        self.tx.execute(
             "DELETE FROM left_as WHERE connection = ?1",
             [&account.connection],
         )?;
         Ok(())
     }
 
-    pub fn pin(&self, connection: &str, name: &str) -> Result<Option<String>> {
-        Ok(self
-            .tx
-            .query_row(
-                "SELECT target FROM pins WHERE connection = ?1 AND name = ?2",
-                [connection, name],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
-    pub fn set_pin(&self, connection: &str, name: &str, target: &str) -> Result<()> {
+    pub fn open_run(&self, run: &Run, token: &str) -> Result<()> {
         self.tx.execute(
-            "INSERT OR REPLACE INTO pins (connection, name, target) VALUES (?1, ?2, ?3)",
-            [connection, name, target],
+            "INSERT INTO runs (id, subject, opened, token) VALUES (?1, ?2, ?3, ?4)",
+            params![run.id, run.subject, run.opened.as_millisecond(), token],
         )?;
         Ok(())
     }
 
-    /// Forgets the names no rule uses any more.
-    pub fn keep_pins(&self, kept: &[(String, String)]) -> Result<()> {
-        let mut statement = self.tx.prepare("SELECT connection, name FROM pins")?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        for row in rows.collect::<Result<Vec<_>, _>>()? {
-            if !kept.contains(&row) {
-                self.tx.execute(
-                    "DELETE FROM pins WHERE connection = ?1 AND name = ?2",
-                    [row.0, row.1],
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn open_run(&self, run: &Run) -> Result<()> {
-        self.tx.execute(
-            "INSERT INTO runs (id, subject, opened) VALUES (?1, ?2, ?3)",
-            params![run.id, run.subject, run.opened.as_millisecond()],
-        )?;
-        Ok(())
+    /// The run a token was made for, by the hash of the token.
+    pub fn run_by(&self, token: &str) -> Result<Run> {
+        self.runs("token = ?1", [token])?
+            .pop()
+            .ok_or(GateError::UnknownRun)
     }
 
     pub fn close_run(&self, id: &str, at: Timestamp) -> Result<bool> {
@@ -451,113 +384,114 @@ impl Session<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn add_request(&self, request: &mut Request, content: Option<&Content>) -> Result<()> {
+    pub fn add_call(&self, call: &mut Kept, content: &Content) -> Result<()> {
         self.tx.execute(
-            "INSERT INTO requests (subject, state, digest, connection, target, open, body)
-             VALUES (?1, '', ?2, ?3, ?4, 1, '')",
+            "INSERT INTO calls (subject, state, digest, connection, open, body)
+             VALUES (?1, '', '', ?2, 1, '')",
+            params![call.subject, call.account.id.as_str()],
+        )?;
+        call.id = self.tx.last_insert_rowid();
+        self.tx.execute(
+            "INSERT INTO contents (request, created, reads, body) VALUES (?1, ?2, ?3, ?4)",
             params![
-                request.subject,
-                request.digest,
-                request.connection,
-                request.target.id
+                call.id,
+                call.created.as_millisecond(),
+                call.known.only_reads(),
+                encode(content)?
             ],
         )?;
-        request.id = self.tx.last_insert_rowid();
-        if let Some(content) = content {
-            self.tx.execute(
-                "INSERT INTO contents (request, created, body) VALUES (?1, ?2, ?3)",
-                params![
-                    request.id,
-                    request.created.as_millisecond(),
-                    encode(content)?
-                ],
-            )?;
-        }
-        self.save_request(request)
+        self.save_call(call)
     }
 
-    pub fn save_request(&self, request: &Request) -> Result<()> {
+    pub fn save_call(&self, call: &Kept) -> Result<()> {
         self.tx.execute(
-            "UPDATE requests SET state = ?2, reference = ?3, sent_at = ?4, open = ?5, body = ?6,
-             digest = ?7
-             WHERE id = ?1",
+            "UPDATE calls SET state = ?2, reference = ?3, open = ?4, body = ?5, digest = ?6,
+             asked_as = ?7 WHERE id = ?1",
             params![
-                request.id,
-                request.state.name(),
-                request.outcome.as_ref().map(|outcome| &outcome.id),
-                request.sent_at.map(Timestamp::as_millisecond),
-                open(request),
-                encode(request)?,
-                request.digest
+                call.id,
+                call.stage.name(),
+                call.reference.as_ref().map(|reference| &reference.id),
+                call.is_open(),
+                encode(call)?,
+                call.digest,
+                call.asked_as,
             ],
         )?;
         Ok(())
     }
 
-    pub fn request(&self, id: i64) -> Result<Request> {
-        self.requests("id = ?1", [id], 1)?
+    pub fn call(&self, id: i64) -> Result<Kept> {
+        self.calls("id = ?1", [id], 1)?
             .0
             .pop()
             .ok_or(GateError::UnknownRequest)
     }
 
-    /// The requests Gate still has something to do for, oldest first.
-    pub fn open_requests(&self) -> Result<Vec<Request>> {
-        let mut found = self.requests("open", [], usize::MAX)?.0;
+    /// The calls Gate still has something to do for, oldest first.
+    pub fn open_calls(&self) -> Result<Vec<Kept>> {
+        let mut found = self.calls("open", [], usize::MAX)?.0;
         found.reverse();
         Ok(found)
     }
 
-    /// How many requests nobody has decided on, of one piece of work or of all.
-    pub fn undecided(&self, subject: Option<&str>) -> Result<usize> {
-        let count: i64 = self.tx.query_row(
-            "SELECT count(*) FROM requests WHERE open AND state IN ('judging', 'waiting')
-             AND (?1 IS NULL OR subject = ?1)",
-            [subject],
+    /// Whether something may just have been done over a connection without
+    /// Gate knowing it yet: while it is sent, and where `also` says so, while
+    /// Gate still looks for it.
+    pub fn is_unsettled(&self, connection: &str, also: bool) -> Result<bool> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM calls WHERE open AND connection = ?1
+             AND (state = 'sending' OR ?2 AND state = 'unknown'))",
+            params![connection, also],
             |row| row.get(0),
-        )?;
-        Ok(usize::try_from(count).unwrap_or(usize::MAX))
+        )?)
     }
 
-    /// The latest requests, newest first, and whether there are more.
-    pub fn list_requests(
+    /// The latest calls, newest first, and whether there are more.
+    pub fn list_calls(
         &self,
         subject: Option<&str>,
-        state: Option<State>,
+        stages: &[Stage],
+        key: Option<&str>,
         limit: usize,
-    ) -> Result<(Vec<Request>, bool)> {
-        self.requests(
-            "(?1 IS NULL OR subject = ?1) AND (?2 IS NULL OR state = ?2)",
-            params![subject, state.map(State::name)],
+    ) -> Result<(Vec<Kept>, bool)> {
+        let stages: Vec<_> = stages.iter().map(|stage| stage.name()).collect();
+        let whose = match subject {
+            Some(_) => "subject = ?1",
+            None => "?1 IS NULL",
+        };
+        self.calls(
+            &format!(
+                "{whose} AND (?2 = '[]' OR state IN (SELECT value FROM json_each(?2)))
+                 AND (?3 IS NULL OR id IN (SELECT request FROM keys WHERE key = ?3 AND {whose}))"
+            ),
+            params![subject, json!(stages).to_string(), key],
             limit,
         )
     }
 
-    /// The latest request for the same resolved action and the same work that
-    /// was or may yet be carried out.
-    pub fn same_request(&self, subject: &str, digest: &str) -> Result<Option<Request>> {
-        let which = "subject = ?1 AND digest = ?2
-             AND state NOT IN ('refused', 'expired', 'withdrawn', 'failed')";
-        Ok(self.requests(which, [subject, digest], 1)?.0.pop())
+    /// The latest call for the same resolved action and the same work that was
+    /// or may yet be carried out.
+    pub fn same_call(&self, subject: &str, digest: &str) -> Result<Option<Kept>> {
+        // With OR in place of UNION all that a subject ever asked for is read.
+        let which = "id IN (SELECT id FROM calls WHERE subject = ?1 AND digest = ?2
+                    UNION SELECT id FROM calls WHERE subject = ?1 AND asked_as = ?2)
+             AND state NOT IN ('stopped', 'expired', 'withdrawn', 'failed')";
+        // A later one that ended would hide the one that still waits.
+        let open = format!("open AND {which}");
+        if let Some(call) = self.calls(&open, [subject, digest], 1)?.0.pop() {
+            return Ok(Some(call));
+        }
+        Ok(self.calls(which, [subject, digest], 1)?.0.pop())
     }
 
-    /// The request in which the person refused the same, unless they took
-    /// that back.
-    pub fn refusal(&self, subject: &str, digest: &str) -> Result<Option<Request>> {
-        let which = "subject = ?1 AND digest = ?2 AND state = 'refused'
-             AND json_extract(body, '$.decided.by') = 'person'
-             AND NOT json_extract(body, '$.lifted')";
-        Ok(self.requests(which, [subject, digest], 1)?.0.pop())
-    }
-
-    fn requests(
+    fn calls(
         &self,
         which: &str,
         values: impl rusqlite::Params,
         limit: usize,
-    ) -> Result<(Vec<Request>, bool)> {
+    ) -> Result<(Vec<Kept>, bool)> {
         let mut statement = self.tx.prepare(&format!(
-            "SELECT id, body FROM requests WHERE {which} ORDER BY id DESC LIMIT {}",
+            "SELECT id, body FROM calls WHERE {which} ORDER BY id DESC LIMIT {}",
             most(limit)
         ))?;
         let rows = statement.query_map(values, |row| {
@@ -566,60 +500,30 @@ impl Session<'_> {
         let mut found = Vec::new();
         for row in rows {
             let (id, body) = row?;
-            let mut request: Request = decode(&body)?;
-            request.id = id;
-            found.push(request);
+            let mut call: Kept = decode(&body)?;
+            call.id = id;
+            found.push(call);
         }
         let more = found.len() > limit;
         found.truncate(limit);
         Ok((found, more))
     }
 
-    /// How many actions a rule let through for these targets since then.
-    pub fn allowed_since(
-        &self,
-        connection: &str,
-        action: &str,
-        targets: &[String],
-        since: Timestamp,
-    ) -> Result<usize> {
-        let mut statement = self.tx.prepare(
-            "SELECT target, body FROM requests WHERE connection = ?1 AND sent_at > ?2
-             AND state <> 'failed'",
-        )?;
-        let rows = statement.query_map(params![connection, since.as_millisecond()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let mut count = 0;
-        for row in rows {
-            let (target, body) = row?;
-            let request: Request = decode(&body)?;
-            if request.action == action
-                && targets.contains(&target)
-                && matches!(request.decided, Some(crate::request::Decision::Rule { .. }))
-            {
-                count += 1;
-            }
-        }
-        Ok(count)
-    }
-
-    /// References that belong to other requests.
+    /// References that belong to other calls.
     pub fn taken(&self, not: i64) -> Result<Vec<String>> {
-        let mut statement = self.tx.prepare(
-            "SELECT reference FROM requests
-             WHERE id <> ?1 AND reference IS NOT NULL",
-        )?;
+        let mut statement = self
+            .tx
+            .prepare("SELECT reference FROM calls WHERE id <> ?1 AND reference IS NOT NULL")?;
         let rows = statement.query_map([not], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The request whose action the service knows under this reference.
-    pub fn request_of(&self, connection: &str, reference: &str) -> Result<Option<i64>> {
+    /// The call whose action the service knows under this reference.
+    pub fn call_of(&self, connection: &str, reference: &str) -> Result<Option<i64>> {
         Ok(self
             .tx
             .query_row(
-                "SELECT id FROM requests WHERE connection = ?1 AND reference = ?2",
+                "SELECT id FROM calls WHERE connection = ?1 AND reference = ?2",
                 [connection, reference],
                 |row| row.get(0),
             )
@@ -653,16 +557,22 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// Removes what was written before then, for requests that are settled.
-    pub fn remove_contents(&self, before: Timestamp) -> Result<usize> {
+    /// Removes what was written before then, for calls that are settled. What
+    /// was read can be read again, so that it goes sooner. Returns how many
+    /// others there were.
+    pub fn remove_contents(&self, before: Timestamp, read: Timestamp) -> Result<usize> {
+        const SETTLED: &str = "request NOT IN (SELECT id FROM calls WHERE open)";
+        self.tx.execute(
+            &format!("DELETE FROM contents WHERE reads AND created < ?1 AND {SETTLED}"),
+            [read.as_millisecond()],
+        )?;
         Ok(self.tx.execute(
-            "DELETE FROM contents WHERE created < ?1
-             AND request NOT IN (SELECT id FROM requests WHERE open)",
+            &format!("DELETE FROM contents WHERE NOT reads AND created < ?1 AND {SETTLED}"),
             [before.as_millisecond()],
         )?)
     }
 
-    /// The request this key stands for, with the digest it was used for.
+    /// The call this key stands for, with the digest it was used for.
     pub fn key(&self, subject: &str, key: &str) -> Result<Option<(String, i64)>> {
         Ok(self
             .tx
@@ -748,355 +658,290 @@ impl Session<'_> {
         Ok(())
     }
 
-    pub fn queue(&self, arrival: &Queued, droppable: bool) -> Result<()> {
-        self.tx.execute(
-            "INSERT INTO arrivals (id, at, account, target, body, droppable)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                arrival.id,
-                arrival.at.as_millisecond(),
-                arrival.account,
-                arrival.target,
-                encode(&arrival.body)?,
-                droppable
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// The oldest arrivals nobody confirmed, and whether there are more.
-    /// `all` is false to leave out those the rules decide about.
-    pub fn arrivals(&self, all: bool, limit: usize) -> Result<(Vec<Queued>, bool)> {
-        let mut statement = self.tx.prepare(
-            "SELECT id, at, account, target, body FROM arrivals
-             WHERE ?1 OR target IS NULL ORDER BY n LIMIT ?2",
-        )?;
-        let rows = statement.query_map(params![all, most(limit)], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })?;
-        let mut found = Vec::new();
-        for row in rows {
-            let (id, at, account, target, body) = row?;
-            found.push(Queued {
-                id,
-                at: time(at),
-                account,
-                target,
-                body: decode(&body)?,
-            });
-        }
-        let more = found.len() > limit;
-        found.truncate(limit);
-        Ok((found, more))
-    }
-
-    pub fn set_arrival(&self, id: &str, body: &Value) -> Result<()> {
-        self.tx.execute(
-            "UPDATE arrivals SET body = ?2 WHERE id = ?1",
-            params![id, encode(body)?],
-        )?;
-        Ok(())
-    }
-
-    /// Takes a confirmed arrival out. False when it was not there.
-    pub fn confirm(&self, id: &str) -> Result<bool> {
-        Ok(self
+    /// Who is offered what arrives.
+    pub fn receivers(&self) -> Result<Vec<String>> {
+        let mut statement = self
             .tx
-            .execute("DELETE FROM arrivals WHERE id = ?1", [id])?
-            > 0)
+            .prepare("SELECT name FROM receivers ORDER BY name")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Drops the oldest droppable arrivals beyond `most`, those of the accounts
-    /// in `spared` aside. Returns, for each account, from when to when they came.
-    pub fn drop_arrivals(
-        &self,
-        most: usize,
-        spared: &[&str],
-    ) -> Result<Vec<(String, Timestamp, Timestamp)>> {
-        let may = "droppable AND ifnull(account, '') NOT IN (SELECT value FROM json_each(?2))";
-        let beyond = format!(
-            "{may} AND n NOT IN (SELECT n FROM arrivals WHERE {may} ORDER BY n DESC LIMIT ?1)"
-        );
-        let spared = json!(spared).to_string();
-        let most = i64::try_from(most).unwrap_or(i64::MAX);
-        let mut statement = self.tx.prepare(&format!(
-            "SELECT account, min(at), max(at) FROM arrivals
-             WHERE {beyond} AND account IS NOT NULL GROUP BY account"
-        ))?;
-        let rows = statement.query_map(params![most, spared], |row| {
-            Ok((row.get(0)?, time(row.get(1)?), time(row.get(2)?)))
-        })?;
-        let dropped = rows.collect::<Result<Vec<_>, _>>()?;
-        self.tx.execute(
-            &format!("DELETE FROM arrivals WHERE {beyond}"),
-            params![most, spared],
-        )?;
-        Ok(dropped)
-    }
-
-    /// Drops everything that arrived over an account and nobody confirmed.
-    pub fn drop_arrivals_of(&self, account: &str) -> Result<()> {
-        self.tx
-            .execute("DELETE FROM arrivals WHERE account = ?1", [account])?;
-        Ok(())
-    }
-
-    /// Takes out the account's gap of dropped arrivals and returns its start.
-    pub fn take_gap(&self, account: &str) -> Result<Option<Timestamp>> {
-        let body: Option<String> = self
-            .tx
-            .query_row(
-                "DELETE FROM arrivals WHERE account = ?1
-                 AND NOT droppable AND json_extract(body, '$.why') = 'dropped'
-                 AND json_extract(body, '$.kind') = 'gap' RETURNING body",
-                [account],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(body) = body else { return Ok(None) };
-        let body: Value = decode(&body)?;
-        Ok(body["from"].as_str().and_then(|from| from.parse().ok()))
-    }
-
-    /// Keeps something said for a conversation, a run, a task or a request,
-    /// which `subject` names. Of what others said, only the latest stays.
-    pub fn add_words(&self, subject: &str, words: &Words, now: Timestamp) -> Result<()> {
-        self.tx.execute(
-            "INSERT OR REPLACE INTO words
-             (subject, source, target, at, kept, text, named, whose, user, name)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                subject,
-                words.source,
-                words.target,
-                words.at.as_millisecond(),
-                now.as_millisecond(),
-                words.text,
-                words.named,
-                words.by.name(),
-                words.user,
-                words.name,
-            ],
-        )?;
-        if words.by != By::Person {
+    /// Adds receivers. The first ones get what arrived before there was any,
+    /// later ones what arrives from now on.
+    pub fn register(&self, names: &[ReceiverName]) -> Result<()> {
+        let first = self.receivers()?.is_empty();
+        for name in names {
             self.tx.execute(
-                "DELETE FROM words WHERE subject = ?1 AND whose != 'person' AND source NOT IN
-                 (SELECT source FROM words WHERE subject = ?1 AND whose != 'person'
-                  ORDER BY at DESC, source DESC LIMIT ?2)",
-                params![subject, MOST_WORDS],
+                "INSERT OR IGNORE INTO receivers (name) VALUES (?1)",
+                [name.as_str()],
+            )?;
+            if first {
+                self.tx.execute(
+                    "INSERT OR IGNORE INTO awaiting (receiver, n)
+                     SELECT ?1, n FROM awaiting WHERE receiver = ?2",
+                    [name.as_str(), NOBODY],
+                )?;
+            }
+        }
+        if first && !names.is_empty() {
+            self.tx
+                .execute("DELETE FROM awaiting WHERE receiver = ?1", [NOBODY])?;
+        }
+        Ok(())
+    }
+
+    /// Keeps something that arrived for every receiver, or for the one named.
+    pub fn queue(&self, event: &KeptEvent, droppable: bool, only: Option<&str>) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO events (id, at, account, place, ready, droppable, body)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                event.id,
+                event.arrived.as_millisecond(),
+                event.account.id.as_str(),
+                event.place,
+                event.ready,
+                droppable,
+                encode(event)?,
+            ],
+        )?;
+        let n = self.tx.last_insert_rowid();
+        let mut receivers = match only {
+            Some(only) => vec![only.to_owned()],
+            None => self.receivers()?,
+        };
+        if receivers.is_empty() {
+            receivers.push(NOBODY.into());
+        }
+        for receiver in receivers {
+            self.tx.execute(
+                "INSERT INTO awaiting (receiver, n) VALUES (?1, ?2)",
+                params![receiver, n],
             )?;
         }
         Ok(())
     }
 
-    /// What the person said for this subject, oldest first. Of very much, the
-    /// latest.
-    pub fn words(&self, subject: &str) -> Result<Vec<Words>> {
-        self.said(subject, "whose = 'person'")
+    pub fn save_event(&self, event: &KeptEvent) -> Result<()> {
+        self.tx.execute(
+            "UPDATE events SET ready = ?2, body = ?3 WHERE n = ?1",
+            params![event.n, event.ready, encode(event)?],
+        )?;
+        Ok(())
     }
 
-    /// What others said for this subject, the secretary included, oldest
-    /// first. Of very much, the latest.
-    pub fn others(&self, subject: &str) -> Result<Vec<Words>> {
-        self.said(subject, "whose != 'person'")
+    pub fn event(&self, n: i64) -> Result<Option<KeptEvent>> {
+        Ok(self.events("n = ?1", [n], 1)?.pop())
     }
 
-    fn said(&self, subject: &str, whose: &str) -> Result<Vec<Words>> {
-        let mut statement = self.tx.prepare(&format!(
-            "SELECT {WORDS} FROM words WHERE subject = ?1 AND {whose}
-             ORDER BY at DESC, source DESC LIMIT ?2"
-        ))?;
-        let rows = statement.query_map(params![subject, MOST_WORDS], words_of)?;
-        let mut found = Vec::new();
-        let mut length = 0;
-        for words in rows {
-            let words = words?;
-            length += words.text.chars().count();
-            // The latest always stays whole: half an instruction can say
-            // something else.
-            if length > LONGEST_WORDS && !found.is_empty() {
-                break;
-            }
-            found.push(words);
-        }
-        found.reverse();
-        Ok(found)
+    /// Everything that waits for somebody, oldest first.
+    pub fn all_events(&self) -> Result<Vec<KeptEvent>> {
+        self.events("TRUE", [], usize::MAX)
     }
 
-    /// Every message whose words are kept, whoever said them.
-    pub fn all_words(&self) -> Result<Vec<Words>> {
-        let mut statement = self.tx.prepare(&format!(
-            "SELECT {WORDS} FROM words GROUP BY source ORDER BY at, source"
-        ))?;
-        let rows = statement.query_map([], words_of)?;
+    /// The oldest events this receiver has not confirmed, out of those that
+    /// were let through.
+    pub fn offered(&self, receiver: &str, limit: usize) -> Result<Vec<KeptEvent>> {
+        self.events(
+            "ready AND n IN (SELECT n FROM awaiting WHERE receiver = ?1)",
+            [receiver],
+            limit,
+        )
+    }
+
+    /// Whether this receiver has yet to confirm something up to `mark` that
+    /// it could.
+    pub fn owes(&self, receiver: &str, mark: u64) -> Result<bool> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM awaiting JOIN events USING (n)
+             WHERE receiver = ?1 AND ready AND n <= ?2)",
+            params![receiver, i64::try_from(mark).unwrap_or(i64::MAX)],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// What is kept back from this receiver up to `mark`.
+    pub fn held(&self, receiver: &str, mark: u64) -> Result<Vec<KeptEvent>> {
+        self.events(
+            "NOT ready AND n <= ?2 AND n IN (SELECT n FROM awaiting WHERE receiver = ?1)",
+            params![receiver, i64::try_from(mark).unwrap_or(i64::MAX)],
+            usize::MAX,
+        )
+    }
+
+    /// The oldest event of each place that was not let through yet.
+    pub fn unready(&self) -> Result<Vec<i64>> {
+        let mut statement = self.tx.prepare(
+            "SELECT min(n) FROM events WHERE NOT ready GROUP BY ifnull(place, 'n:' || n)",
+        )?;
+        let rows = statement.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Lets `to` rest on what the person said for `from`. Returns how much.
-    pub fn copy_words(&self, from: &str, to: &str, now: Timestamp) -> Result<usize> {
-        let words = self.words(from)?;
-        for one in &words {
-            self.add_words(to, one, now)?;
-        }
-        Ok(words.len())
+    pub fn is_held_up(&self, place: Option<&str>) -> Result<bool> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE NOT ready AND place = ?1)",
+            [place],
+            |row| row.get(0),
+        )?)
     }
 
-    /// Lets `to` see what everybody said for `from`.
-    pub fn copy_said(&self, from: &str, to: &str, now: Timestamp) -> Result<()> {
-        self.copy_words(from, to, now)?;
-        for one in self.others(from)? {
-            self.add_words(to, &one, now)?;
-        }
-        Ok(())
-    }
-
-    /// Whoever said a message wrote it anew; `person` tells whether that was
-    /// the person. Returns every subject whose words changed.
-    pub fn change_words(
-        &self,
-        source: &str,
-        text: &str,
-        named: bool,
-        person: bool,
-    ) -> Result<Vec<String>> {
-        // Words kept as one speaker's never become another's.
-        let other = match person {
-            true => "whose != 'person'",
-            false => "whose = 'person'",
-        };
-        let mut statement = self.tx.prepare(&format!(
-            "SELECT subject FROM words WHERE source = ?1
-             AND ({other} OR text IS NOT ?2 OR named IS NOT ?3)"
-        ))?;
-        let rows = statement.query_map(params![source, text, named], |row| row.get(0))?;
-        let subjects = rows.collect::<Result<_, _>>()?;
-        self.tx.execute(
-            &format!("DELETE FROM words WHERE source = ?1 AND {other}"),
-            [source],
-        )?;
-        self.tx.execute(
-            "UPDATE words SET text = ?2, named = ?3 WHERE source = ?1",
-            params![source, text, named],
-        )?;
-        Ok(subjects)
-    }
-
-    /// A message is gone. Returns every subject that rested on it.
-    pub fn drop_words(&self, source: &str) -> Result<Vec<String>> {
-        let mut statement = self
-            .tx
-            .prepare("SELECT subject FROM words WHERE source = ?1")?;
-        let rows = statement.query_map([source], |row| row.get(0))?;
-        let subjects = rows.collect::<Result<_, _>>()?;
-        self.tx
-            .execute("DELETE FROM words WHERE source = ?1", [source])?;
-        Ok(subjects)
-    }
-
-    pub fn remove_words(&self, subject: &str) -> Result<()> {
-        self.tx
-            .execute("DELETE FROM words WHERE subject = ?1", [subject])?;
-        Ok(())
-    }
-
-    pub fn forget_words(&self, before: Timestamp) -> Result<()> {
-        self.tx.execute(
-            "DELETE FROM words WHERE kept < ?1",
-            [before.as_millisecond()],
-        )?;
-        Ok(())
-    }
-
-    /// Queues a message to the person. False when the key was used before.
-    pub fn notify(
-        &self,
-        key: Option<&str>,
-        text: &str,
-        thread: Option<&str>,
-        mark: &str,
-    ) -> Result<bool> {
-        Ok(self.tx.execute(
-            "INSERT OR IGNORE INTO notices (key, text, thread, mark, tried)
-             VALUES (?1, ?2, ?3, ?4, 0)",
-            params![key, text, thread, mark],
-        )? > 0)
-    }
-
-    /// The first unsent message after the one numbered.
-    pub fn next_notice(&self, after: i64) -> Result<Option<Notice>> {
-        Ok(self
+    /// The number of the last event there ever was.
+    pub fn mark(&self) -> Result<u64> {
+        let last: Option<i64> = self
             .tx
             .query_row(
-                "SELECT n, text, thread, mark, tried FROM notices
-                 WHERE sent IS NULL AND n > ?1 ORDER BY n LIMIT 1",
-                [after],
-                |row| {
-                    Ok(Notice {
-                        n: row.get(0)?,
-                        text: row.get(1)?,
-                        thread: row.get(2)?,
-                        mark: row.get(3)?,
-                        tried: row.get(4)?,
-                    })
-                },
+                "SELECT seq FROM sqlite_sequence WHERE name = 'events'",
+                [],
+                |row| row.get(0),
             )
-            .optional()?)
+            .optional()?;
+        Ok(last.unwrap_or_default().unsigned_abs())
     }
 
-    pub fn tried_notice(&self, n: i64) -> Result<()> {
-        self.tx
-            .execute("UPDATE notices SET tried = 1 WHERE n = ?1", [n])?;
+    fn events(
+        &self,
+        which: &str,
+        values: impl rusqlite::Params,
+        limit: usize,
+    ) -> Result<Vec<KeptEvent>> {
+        let mut statement = self.tx.prepare(&format!(
+            "SELECT n, id, at, place, ready, body FROM events WHERE {which} ORDER BY n LIMIT {}",
+            i64::try_from(limit).unwrap_or(i64::MAX)
+        ))?;
+        let rows = statement.query_map(values, |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (n, id, arrived, place, ready, body) = row?;
+            found.push(KeptEvent {
+                n,
+                id,
+                arrived: time(arrived),
+                place,
+                ready,
+                ..decode(&body)?
+            });
+        }
+        Ok(found)
+    }
+
+    /// Notes that a receiver has an event. False where it was not offered it.
+    pub fn confirm(&self, receiver: &str, id: &str) -> Result<bool> {
+        let confirmed = self.tx.execute(
+            "DELETE FROM awaiting WHERE receiver = ?1
+             AND n IN (SELECT n FROM events WHERE id = ?2 AND ready)",
+            [receiver, id],
+        )? > 0;
+        if confirmed {
+            self.tx.execute(
+                "DELETE FROM events WHERE id = ?1 AND n NOT IN (SELECT n FROM awaiting)",
+                [id],
+            )?;
+        }
+        Ok(confirmed)
+    }
+
+    /// Takes an event out for everybody.
+    pub fn remove_event(&self, n: i64) -> Result<()> {
+        self.tx.execute("DELETE FROM awaiting WHERE n = ?1", [n])?;
+        self.tx.execute("DELETE FROM events WHERE n = ?1", [n])?;
         Ok(())
     }
 
-    pub fn sent_notice(&self, n: i64, at: &str) -> Result<()> {
-        self.tx
-            .execute("UPDATE notices SET sent = ?2 WHERE n = ?1", params![n, at])?;
+    /// Drops, for each receiver, the oldest droppable events beyond `most`,
+    /// those of the accounts in `spared` aside.
+    pub fn drop_events(&self, most: usize, spared: &[&str]) -> Result<Vec<Lost>> {
+        let mut receivers = self.receivers()?;
+        if receivers.is_empty() {
+            receivers.push(NOBODY.into());
+        }
+        let spared = json!(spared).to_string();
+        let most = i64::try_from(most).unwrap_or(i64::MAX);
+        let mut lost = Vec::new();
+        for receiver in receivers {
+            let mut statement = self.tx.prepare(
+                "SELECT n, at, body FROM awaiting JOIN events USING (n)
+                 WHERE receiver = ?1 AND droppable
+                 AND account NOT IN (SELECT value FROM json_each(?2))
+                 ORDER BY n DESC LIMIT -1 OFFSET ?3",
+            )?;
+            let rows = statement.query_map(params![receiver, spared, most], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+            })?;
+            let mut by_account: BTreeMap<AccountId, Lost> = BTreeMap::new();
+            for row in rows {
+                let (n, at, body): (i64, i64, String) = row?;
+                let event: KeptEvent = decode(&body)?;
+                let at = time(at);
+                let one = by_account
+                    .entry(event.account.id.clone())
+                    .or_insert_with(|| Lost {
+                        receiver: receiver.clone(),
+                        service: event.service,
+                        account: event.account,
+                        from: at,
+                        to: at,
+                    });
+                one.from = one.from.min(at);
+                one.to = one.to.max(at);
+                self.tx.execute(
+                    "DELETE FROM awaiting WHERE receiver = ?1 AND n = ?2",
+                    params![receiver, n],
+                )?;
+            }
+            lost.extend(by_account.into_values());
+        }
+        if !lost.is_empty() {
+            self.remove_unawaited()?;
+        }
+        Ok(lost)
+    }
+
+    /// Takes out the gap of dropped events a receiver has not confirmed, and
+    /// returns its start.
+    pub fn take_gap(&self, receiver: &str, account: &AccountId) -> Result<Option<Timestamp>> {
+        let found = self.events(
+            "account = ?2 AND NOT droppable AND json_extract(body, '$.kind') = 'gap'
+             AND json_extract(body, '$.body.why') = 'dropped'
+             AND n IN (SELECT n FROM awaiting WHERE receiver = ?1)",
+            [receiver, account.as_str()],
+            1,
+        )?;
+        let Some(gap) = found.into_iter().next() else {
+            return Ok(None);
+        };
+        self.tx.execute(
+            "DELETE FROM awaiting WHERE receiver = ?1 AND n = ?2",
+            params![receiver, gap.n],
+        )?;
+        self.remove_unawaited()?;
+        Ok(gap.body["from"].as_str().and_then(|from| from.parse().ok()))
+    }
+
+    fn remove_unawaited(&self) -> Result<()> {
+        self.tx.execute(
+            "DELETE FROM events WHERE n NOT IN (SELECT n FROM awaiting)",
+            [],
+        )?;
         Ok(())
     }
-
-    /// The text of the notice used under this key.
-    pub fn noticed(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .tx
-            .query_row("SELECT text FROM notices WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()?)
-    }
 }
-
-const WORDS: &str = "source, target, at, text, named, whose, user, name";
-
-fn words_of(row: &rusqlite::Row) -> rusqlite::Result<Words> {
-    Ok(Words {
-        source: row.get(0)?,
-        target: row.get(1)?,
-        at: time(row.get(2)?),
-        text: row.get(3)?,
-        named: row.get(4)?,
-        by: By::parse(&row.get::<_, String>(5)?),
-        user: row.get(6)?,
-        name: row.get(7)?,
-    })
-}
-
-/// How much of what the person said is taken along: enough to understand an
-/// instruction, and little enough for a model to read with every request.
-const MOST_WORDS: i64 = 20;
-const LONGEST_WORDS: usize = 20_000;
 
 fn most(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1)
 }
 
-/// How long the identities of confirmed arrivals are kept.
+/// How long the identities of confirmed events are kept.
 pub(crate) const SEEN_KEPT: SignedDuration = SignedDuration::from_hours(90 * 24);
 
 #[cfg(test)]
@@ -1104,58 +949,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_the_version_before_wrote_is_taken_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let before = Connection::open(dir.path().join("gate.sqlite3")).unwrap();
-        before.execute_batch(SCHEMA).unwrap();
-        before
-            .execute_batch(
-                "CREATE TABLE latest (conversation TEXT);
-                 CREATE TABLE signs (conversation TEXT);
-                 INSERT INTO settled VALUES ('tally', 'kept');
-                 PRAGMA user_version = 2;",
-            )
-            .unwrap();
-        drop(before);
-        for _ in 0..2 {
-            let store = Store::open(dir.path(), None).unwrap();
-            let kept = store.read(|session| session.settled("tally")).unwrap();
-            assert_eq!(kept.as_deref(), Some("kept"));
-        }
-    }
-
-    #[test]
-    fn the_words_kept_before_named_the_secretary_and_were_the_persons() {
-        let dir = tempfile::tempdir().unwrap();
-        let before = Connection::open(dir.path().join("gate.sqlite3")).unwrap();
-        before.execute_batch(SCHEMA).unwrap();
-        before
-            .execute(
-                "INSERT INTO words VALUES ('conversation:s/C1/1.5', 's:C1:1.5', 'C1', 1, 1, 'Go')",
-                [],
-            )
-            .unwrap();
-        drop(before);
-        let store = Store::open(dir.path(), None).unwrap();
-        let subject = "conversation:s/C1/1.5";
-        let (words, others) = store
-            .read(|session| Ok((session.words(subject)?, session.others(subject)?)))
-            .unwrap();
-        assert_eq!(
-            words
-                .iter()
-                .map(|one| (one.text.as_str(), one.named, &one.by))
-                .collect::<Vec<_>>(),
-            [("Go", true, &By::Person)]
-        );
-        assert!(others.is_empty());
-    }
-
-    #[test]
     fn the_record_can_be_added_to_but_neither_changed_nor_emptied() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path(), None).unwrap();
         let at = Timestamp::UNIX_EPOCH;
+        let store = Store::open(dir.path(), dir.path(), at, None).unwrap();
         store
             .write(|session| session.record(at, "started", None, &json!({})))
             .unwrap();

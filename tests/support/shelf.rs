@@ -1,12 +1,13 @@
 //! A made-up service that is no chat: a shelf of proofs, in rooms of a house.
 //! Nothing calls Gate from there; it has to look.
 
-use akasha_gate::polling::{self, Look, Source, Window};
-use akasha_gate::service::{
-    ActsAs, Caller, Change, Connector, Ear, Facts, Item, Keys, May, Memory, Plan, Reach, Reference,
-    Sent, Service, SignedIn, Target, Task, Who,
+use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::input;
+use akasha_gate_connector::polling::{self, Look, Source, Window};
+use akasha_gate_connector::service::{
+    ActsAs, Caller, Change, Connector, Ear, Facts, Item, Keys, Memory, Plan, Reference, Sent,
+    Service, Side, SignedIn, Target, Task,
 };
-use akasha_gate::{GateError, Result};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -19,7 +20,7 @@ pub struct Event {
     pub at: Timestamp,
     pub room: &'static str,
     pub proof: &'static str,
-    pub by: Option<Who>,
+    pub by: Option<Side>,
     pub text: String,
 }
 
@@ -45,12 +46,23 @@ impl Shelf {
     }
 
     pub fn put_at(&self, at: Timestamp, id: &str, room: &'static str, text: &str) {
+        self.put_on("px17", at, id, room, text);
+    }
+
+    pub fn put_on(
+        &self,
+        proof: &'static str,
+        at: Timestamp,
+        id: &str,
+        room: &'static str,
+        text: &str,
+    ) {
         self.0.lock().unwrap().events.push(Event {
             id: id.into(),
             at,
             room,
-            proof: "px17",
-            by: Some(Who::Person),
+            proof,
+            by: Some(Side::Person),
             text: text.into(),
         });
     }
@@ -74,6 +86,7 @@ impl Shelf {
             name: name.into(),
             within,
             unsure,
+            thread: None,
         })
     }
 }
@@ -94,6 +107,7 @@ impl Connector for Shelf {
                 identity: "rin".into(),
                 profile: json!({}),
                 shows: json!({}),
+                position: None,
             })
         })
     }
@@ -166,7 +180,14 @@ impl Source for Shelf {
 
 impl Service for Shelf {
     fn actions(&self) -> &'static [(&'static str, bool)] {
-        &[("note.put", false), ("proof.get", true), ("search", true)]
+        &[("note.put", false), ("proof.get", true)]
+    }
+
+    fn schema(&self, action: &str) -> Value {
+        match action {
+            "note.put" => input::schema(&["in", "text"], &["in", "text"]),
+            _ => input::schema(&["in"], &["in"]),
+        }
     }
 
     fn acts_as(&self) -> ActsAs {
@@ -184,18 +205,11 @@ impl Service for Shelf {
         _caller: &'a Caller,
     ) -> Task<'a, Result<Plan>> {
         Box::pin(async move {
-            let target = match action {
-                "search" => Target {
-                    name: "the house".into(),
-                    ..Target::default()
-                },
-                _ => Self::room(input["in"].as_str().unwrap_or_default())?,
-            };
+            let target = Self::room(input["in"].as_str().unwrap_or_default())?;
             let text = input["text"].as_str().unwrap_or_default();
             Ok(Plan {
                 action: action.into(),
                 target,
-                thread: None,
                 reach: None,
                 facts: Facts {
                     only_reads: action != "note.put",
@@ -206,28 +220,13 @@ impl Service for Shelf {
                 notifies: Vec::new(),
                 shows: text.into(),
                 payload: json!({ "text": text }),
-                editable: false,
+                text_at: None,
             })
         })
     }
 
-    fn reach<'a>(&'a self, _target: &'a Target) -> Task<'a, Result<Option<Reach>>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn read<'a>(&'a self, plan: &'a Plan, may: &'a May<'a>) -> Task<'a, Result<Value>> {
-        Box::pin(async move {
-            if plan.action != "search" {
-                return Ok(json!({ "room": plan.target.name }));
-            }
-            let mut rooms = Vec::new();
-            for name in ["press", "office", "yard", "attic"] {
-                if may(&Self::room(name)?)? {
-                    rooms.push(name);
-                }
-            }
-            Ok(json!({ "rooms": rooms }))
-        })
+    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
+        Box::pin(async move { Ok(json!({ "room": plan.target.name })) })
     }
 
     fn perform<'a>(

@@ -1,281 +1,167 @@
-//! Requests that wait for a decision: what the model says, what the person
-//! answers, and what happens when neither does.
+//! Putting a question to a hook.
 
-use super::acting::{describe_whole, is_undecided, said_for, with_said};
-use super::limits::hash;
-use super::{Gate, number, request_words};
-use crate::entrance::Entrance;
-use crate::operation::Asked;
-use crate::request::{Decision, Judged, Request, State};
-use crate::store::Session;
+use super::Gate;
+use crate::config::Line;
+use crate::hook::{About, Answer, Ended, Hook, Question, Waiting};
+use crate::program::Program;
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::Reworded;
-use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::AbortHandle;
 
-/// How long a request waits for the model before the person is asked.
-const JUDGING: SignedDuration = SignedDuration::from_mins(2);
+/// How long a hook has to take back what it began, once its question ended.
+const PARTING: Duration = Duration::from_secs(1);
 
-const LONGEST_WHY: usize = 1_000;
+/// A hook in its place among the others.
+pub(super) struct Placed {
+    pub name: String,
+    pub about: Vec<About>,
+    by: By,
+}
+
+#[derive(Clone)]
+enum By {
+    Program(Arc<Program>),
+    Given(Arc<dyn Hook>),
+}
+
+impl Placed {
+    /// What makes it another hook when it changes.
+    pub fn describe(&self) -> Value {
+        let about: Vec<_> = self.about.iter().map(|one| format!("{one:?}")).collect();
+        let run = match &self.by {
+            By::Program(program) => json!([program.program, program.arguments]),
+            By::Given(_) => Value::Null,
+        };
+        json!([self.name, about, run])
+    }
+}
+
+/// Puts the programs of the person before the hooks of whoever starts Gate.
+pub(super) fn placed(lines: Vec<Line>, given: Vec<Arc<dyn Hook>>) -> Result<Vec<Placed>> {
+    let mut placed = Vec::new();
+    for line in lines {
+        let program = Program::try_from(line)?;
+        placed.push(Placed {
+            name: program.name.clone(),
+            about: program.about.clone(),
+            by: By::Program(Arc::new(program)),
+        });
+    }
+    placed.extend(given.into_iter().map(|hook| Placed {
+        name: hook.name().into(),
+        about: hook.about().to_vec(),
+        by: By::Given(hook),
+    }));
+    let mut names = BTreeSet::new();
+    for hook in &placed {
+        let plain = (1..=64).contains(&hook.name.len()) && !hook.name.chars().any(char::is_control);
+        if !plain || !names.insert(&hook.name) {
+            return Err(GateError::Configuration(
+                "every hook needs a short name of its own",
+            ));
+        }
+    }
+    Ok(placed)
+}
+
+/// What came of a question.
+pub(super) enum Heard {
+    Said(Answer),
+    /// The hook broke down or said nothing that can be understood. It has not
+    /// agreed.
+    Failed,
+    /// It ended without the hook.
+    Over,
+}
+
+struct Asking(AbortHandle);
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 impl Gate {
-    /// Shows what waits to be decided on, once it is not what the caller has
-    /// seen.
-    pub(super) async fn show_pending(&self, asked: &Asked) -> Result<Value> {
-        let seen = asked.number("seen");
-        let wait = Duration::from_secs(asked.number("wait").unwrap_or(0).min(300));
-        let until = tokio::time::Instant::now() + wait;
-        let mut news = self.0.pending.subscribe();
+    /// Asks one hook, for as long as `over` says that nothing else ended the
+    /// question. `put_off` is called once the hook said that it takes long.
+    pub(super) async fn put(
+        &self,
+        hook: &Placed,
+        question: Question,
+        over: impl Fn() -> Option<Ended>,
+        put_off: impl Fn(),
+    ) -> Heard {
+        // The hook has to hear of a stop, which waits for this.
+        let _finishing = self.not_to_be_cut_off();
+        let wait = Arc::new(Waiting::default());
+        let (mut told, mut moved) = (wait.told(), self.0.moved.subscribe());
+        let mut stopping = self.0.stopping.subscribe();
+        if *stopping.borrow_and_update() {
+            return Heard::Over;
+        }
+        // A task of its own, so that a hook that panics or blocks takes
+        // nothing of Gate's with it.
+        let mut asking = {
+            let (gate, by, wait) = (self.clone(), hook.by.clone(), Arc::clone(&wait));
+            self.0.runtime.spawn(async move {
+                match by {
+                    By::Program(program) => {
+                        let _place = gate.0.programs.acquire().await.ok()?;
+                        program.ask(&question).await
+                    }
+                    By::Given(hook) => Some(hook.ask(&question, &wait).await),
+                }
+            })
+        };
+        let _asking = Asking(asking.abort_handle());
         loop {
-            // Read before the requests: a change in between is then shown
-            // twice, and never missed.
-            let revision = *news.borrow_and_update();
-            if seen != Some(revision) || tokio::time::Instant::now() >= until {
-                // A rule written after something was said holds for it too.
-                let rules = self.usable_rules().await?;
-                let now = self.now();
-                return self.0.store.write(|session| {
-                    if let Some(rules) = &rules {
-                        self.forget_forbidden(session, rules, now)?;
+            tokio::select! {
+                biased;
+                answer = &mut asking => {
+                    if wait.is_later() {
+                        put_off();
                     }
-                    let mut pending = json!({ "revision": revision, "judge": [], "waiting": [] });
-                    for request in session.open_requests()? {
-                        let list = match request.state {
-                            State::Judging => "judge",
-                            State::Waiting => "waiting",
-                            _ => continue,
-                        };
-                        let mut shown = describe_whole(&request);
-                        let content = session.content(request.id)?;
-                        shown["shows"] = json!(content.map(|content| content.shows));
-                        with_said(&mut shown, said_for(session, &request, rules.is_some())?);
-                        if let Some(list) = pending[list].as_array_mut() {
-                            list.push(shown);
-                        }
-                    }
-                    Ok(pending)
-                });
-            }
-            let _ = tokio::time::timeout_at(until, news.changed()).await;
-        }
-    }
-
-    /// The model's verdict. It can let a request pass that nothing forbids, or
-    /// leave it to the person.
-    pub(super) fn take_verdict(&self, asked: &Asked) -> Result<Value> {
-        let (id, round) = named(asked)?;
-        let verdict = asked.need("verdict")?;
-        let (state, reason) = match verdict {
-            "pass" => (State::Approved, None),
-            "ask" => (State::Waiting, Some("model")),
-            // Not put before the person: one consent given in haste could do harm
-            // that cannot be undone.
-            "refuse" => (State::Refused, Some("model")),
-            _ => return Err(GateError::malformed("verdict must be pass, ask or refuse")),
-        };
-        let why: String = asked.need("why")?.chars().take(LONGEST_WHY).collect();
-        let now = self.now();
-        let request = self.0.store.write(|session| {
-            let mut request = session.request(id)?;
-            if request.state != State::Judging {
-                return Err(GateError::NotWaiting);
-            }
-            if request.round != round {
-                return Err(GateError::StaleVersion);
-            }
-            if now >= request.expires {
-                self.change(session, &mut request, State::Expired, None, now)?;
-                return Ok(request);
-            }
-            request.judged = Some(Judged {
-                verdict: verdict.into(),
-                why: Some(why.clone()),
-            });
-            // The record cannot be erased, and the reason can repeat a text.
-            session.record(now, "judged", Some(id), &json!({ "verdict": verdict }))?;
-            if state != State::Waiting {
-                request.decided = Some(Decision::Model { why: Some(why) });
-                request.decided_at = Some(now);
-            }
-            self.change(session, &mut request, state, reason, now)?;
-            Ok(request)
-        })?;
-        self.decided(request)
-    }
-
-    /// The person's answer. It names the version they read, so that a request
-    /// which changed meanwhile is not approved unseen.
-    pub(super) async fn take_answer(
-        &self,
-        entrance: &Entrance,
-        asked: &Asked,
-        yes: bool,
-    ) -> Result<Value> {
-        let (id, round) = match yes {
-            true => named(asked).map(|(id, round)| (id, Some(round)))?,
-            false => asked.request()?,
-        };
-        let open = |session: &Session| {
-            let request = session.request(id)?;
-            if round.is_some_and(|round| round != request.round) {
-                return Err(GateError::StaleVersion);
-            }
-            match is_undecided(request.state) {
-                true => Ok(request),
-                false => Err(GateError::NotWaiting),
-            }
-        };
-        let reworded = match asked.text("text") {
-            Some(text) => {
-                let request = self.0.store.read(open)?;
-                Some(self.reword(&request, text).await?)
-            }
-            None => None,
-        };
-        let via = match entrance {
-            Entrance::Akasha => "desk",
-            _ => "command",
-        };
-        let now = self.now();
-        let request = self.0.store.write(|session| {
-            // Once more, since rendering the new text took a while.
-            let mut request = open(session)?;
-            if now >= request.expires {
-                self.change(session, &mut request, State::Expired, None, now)?;
-                return Ok(request);
-            }
-            let changed = match reworded {
-                Some(reworded) => self.put_text(session, &mut request, reworded)?,
-                None => false,
-            };
-            let answer = if yes { "yes" } else { "no" };
-            request.decided = Some(Decision::Person {
-                answer: answer.into(),
-                via: via.into(),
-                changed,
-            });
-            request.decided_at = Some(now);
-            let entry = json!({ "answer": answer, "via": via, "changed": changed });
-            session.record(now, "answered", Some(id), &entry)?;
-            let (state, why) = match yes {
-                true => (State::Approved, None),
-                false => (State::Refused, Some("person")),
-            };
-            self.change(session, &mut request, state, why, now)?;
-            Ok(request)
-        })?;
-        self.decided(request)
-    }
-
-    fn decided(&self, request: Request) -> Result<Value> {
-        self.0.acts.notify_one();
-        match request.state {
-            State::Expired => Err(GateError::NotWaiting),
-            _ => Ok(json!({ "request": describe_whole(&request) })),
-        }
-    }
-
-    async fn reword(&self, request: &Request, text: &str) -> Result<Reworded> {
-        if !request.editable {
-            return Err(GateError::malformed("the text of this request is fixed"));
-        }
-        let live = self.live(&request.account)?;
-        if live.connection != request.connection {
-            return Err(GateError::NotWaiting);
-        }
-        let content = self.0.store.read(|session| session.content(request.id))?;
-        let content = content.ok_or(GateError::NotWaiting)?;
-        live.service
-            .reword(&request.target, &content.payload, text)
-            .await
-    }
-
-    /// Puts the person's text in the place of the one it was asked with.
-    /// False when it is the same in the end.
-    fn put_text(
-        &self,
-        session: &Session,
-        request: &mut Request,
-        reworded: Reworded,
-    ) -> Result<bool> {
-        let mut content = session.content(request.id)?.ok_or(GateError::NotWaiting)?;
-        if content.shows == reworded.shows {
-            return Ok(content.before.is_some());
-        }
-        // A request asked about twice can have been changed twice. What counts
-        // is the text it was asked with.
-        let shown = std::mem::replace(&mut content.shows, reworded.shows);
-        content.before = Some(content.before.unwrap_or(shown)).filter(|one| *one != content.shows);
-        content.payload = reworded.payload;
-        session.set_content(request.id, &content)?;
-        request.notifies = reworded.notifies;
-        request.digest = request.digest_of(&content.payload);
-        Ok(content.before.is_some())
-    }
-
-    /// The person takes a refusal back, so that the same can be asked again.
-    pub(super) fn lift(&self, asked: &Asked) -> Result<Value> {
-        let (id, _) = asked.request()?;
-        let now = self.now();
-        self.0.store.write(|session| {
-            let request = session.request(id)?;
-            let mut root = session
-                .refusal(&request.subject, &request.digest)?
-                .ok_or(GateError::NotWaiting)?;
-            root.lifted = true;
-            session.save_request(&root)?;
-            session.record(now, "refusal_lifted", Some(root.id), &json!({}))?;
-            Ok(json!({ "lifted": root.id }))
-        })
-    }
-
-    pub(super) fn expire(&self, now: Timestamp) -> Result<()> {
-        self.0.store.write(|session| {
-            for mut request in session.open_requests()? {
-                let undone = is_undecided(request.state) || request.state == State::Approved;
-                if undone && now >= request.expires {
-                    self.change(session, &mut request, State::Expired, None, now)?;
-                } else if request.state == State::Judging && now >= request.updated + JUDGING {
-                    let why = Some("not_judged");
-                    self.change(session, &mut request, State::Waiting, why, now)?;
+                    return match answer {
+                        Ok(Some(answer)) => Heard::Said(answer),
+                        _ => Heard::Failed,
+                    };
                 }
+                Ok(()) = told.changed() => put_off(),
+                _ = moved.changed() => {}
+                _ = stopping.changed() => {}
+                () = tokio::time::sleep(self.0.pace) => {}
             }
-            Ok(())
-        })
-    }
-
-    /// What the person said is no longer what it was. A verdict about a
-    /// request that rested on it is then one about something else, while the
-    /// person knows what they said.
-    pub(super) fn reconsider(&self, session: &Session, subjects: &[String]) -> Result<()> {
-        for mut request in session.open_requests()? {
-            if is_undecided(request.state) && subjects.contains(&request_words(request.id)) {
-                if request.state == State::Judging {
-                    request.round += 1;
-                    session.save_request(&request)?;
+            let ended = match *stopping.borrow_and_update() {
+                true => Some(Ended::Stopping),
+                false => over(),
+            };
+            if let Some(ended) = ended {
+                wait.end(ended);
+                if tokio::time::timeout(PARTING, &mut asking).await.is_err() {
+                    // A program is to be gone before Gate is.
+                    asking.abort();
+                    let _ = tokio::time::timeout(PARTING, &mut asking).await;
                 }
-                self.0.pending.send_modify(|count| *count += 1);
+                return Heard::Over;
             }
         }
-        Ok(())
+    }
+
+    /// Lets a stop wait, for a while, for whoever holds what this returns.
+    pub(super) fn not_to_be_cut_off(&self) -> Finishing {
+        self.0.sending.send_modify(|count| *count += 1);
+        Finishing(self.clone())
     }
 }
 
-impl Request {
-    /// Names an action with this payload, to notice the same one asked again.
-    pub(super) fn digest_of(&self, payload: &Value) -> String {
-        hash(&json!([self.connection, self.action, self.target.id, payload]).to_string())
-    }
-}
+pub(super) struct Finishing(Gate);
 
-/// The request with the version that was read.
-fn named(asked: &Asked) -> Result<(i64, u32)> {
-    match asked.request()? {
-        (id, Some(round)) => Ok((id, round)),
-        (id, None) => Err(GateError::malformed(format!(
-            "name the request with its version, as `request {}` shows it in `ref`",
-            number(id.unsigned_abs())
-        ))),
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        self.0.0.sending.send_modify(|count| *count -= 1);
     }
 }

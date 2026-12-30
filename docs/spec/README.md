@@ -61,12 +61,14 @@ the reasons live in `docs/adr/`.
 
 ## Topics
 
-- [Requests and consent](requests.md): what is done at once, who decides on the
-  rest, and how a request ends
-- [Talking and listening](conversation.md): whose words count, what arrives
-  and what Gate says itself
-- [What changes in other services](changes.md): what arrives from services that are
-  not chats
+- [Calls](calls.md): what happens to something an assistant wants done, and how
+  it ends
+- [Hooks](hooks.md): who decides on it, the settings and the programs the person
+  can name in them
+- [Events](events.md): what arrives, whose words count, and what can be done in
+  Slack
+- [What changes in other services](changes.md): what arrives from services that
+  are not chats
 - [GitHub](github.md): what Gate reads and does there
-- [Rules and settings](rules.md): the files the person writes
-- [The command](command.md): entrances, operations, answers and error codes
+- [The command](command.md): what the person asks of a running Gate, answers
+  and error codes

@@ -3,7 +3,8 @@
 
 mod support;
 
-use akasha_gate::{Gate, Result};
+use akasha_gate_connector::error::Result;
+use akasha_gate_core::{About, Gate, Settings};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -22,18 +23,18 @@ async fn empty_office() -> (Workspace, Desk, Gate) {
     (workspace, desk, gate)
 }
 
-fn request() -> Value {
+fn asked() -> Value {
     json!({ "op": "set-up", "account": "studio", "back": BACK,
             "keys": { "setup": CONFIGURATION } })
 }
 
 async fn set_up(gate: &Gate) -> String {
-    let begun = akasha(gate, request()).await.unwrap();
+    let begun = person(gate, asked()).await.unwrap();
     begun["link"].as_str().unwrap().into()
 }
 
 async fn done(gate: &Gate, state: &str, code: &str) -> Result<Value> {
-    akasha(
+    person(
         gate,
         json!({ "op": "set-up-done", "state": state, "code": code }),
     )
@@ -41,7 +42,7 @@ async fn done(gate: &Gate, state: &str, code: &str) -> Result<Value> {
 }
 
 async fn refuse(gate: &Gate, state: &str) -> Result<Value> {
-    akasha(
+    person(
         gate,
         json!({ "op": "set-up-done", "state": state, "refused": "access_denied" }),
     )
@@ -72,7 +73,7 @@ fn made(workspace: &Workspace) -> bool {
 async fn one_token_and_one_click_connect_the_account_like_keys_made_by_hand() {
     let (workspace, desk, gate) = empty_office().await;
     let before = desk.watch.now();
-    let begun = akasha(&gate, request()).await.unwrap();
+    let begun = person(&gate, asked()).await.unwrap();
     let until: Timestamp = begun["until"].as_str().unwrap().parse().unwrap();
     let lasts = until.duration_since(before).as_secs();
     assert!((14 * 60..=15 * 60 + 5).contains(&lasts), "{lasts}");
@@ -86,7 +87,8 @@ async fn one_token_and_one_click_connect_the_account_like_keys_made_by_hand() {
     };
     assert_eq!(connected, by_hand);
     assert_eq!(workspace.apps(), ["A1"]);
-    assert!(workspace.texts(DIRECT)[0].contains("connected"));
+    // Gate itself has nothing to say there.
+    assert!(workspace.texts(DIRECT).is_empty());
     eventually("Gate listens", async || {
         workspace.is_listened_to().then_some(())
     })
@@ -97,9 +99,8 @@ async fn one_token_and_one_click_connect_the_account_like_keys_made_by_hand() {
     drop(gate);
     assert_eq!(workspace.apps(), ["A1"]);
     let gate = desk.gate().await;
-    let accounts = akasha(&gate, json!({ "op": "accounts" })).await.unwrap();
-    assert_eq!(accounts["accounts"][0]["name"], "studio");
-    assert_ne!(accounts["accounts"][0]["actions"], json!([]));
+    let account = gate.accounts().remove(0);
+    assert_eq!((account.name.as_str(), account.trouble), ("studio", None));
     for (path, bytes) in files(desk.dir.path()) {
         for secret in [
             CONFIGURATION,
@@ -135,16 +136,16 @@ async fn what_could_not_be_connected_makes_no_app() {
         ("back", json!("ftp://localhost/slack")),
         ("back", json!("slack")),
     ] {
-        let mut request = request();
+        let mut request = asked();
         request[field] = value.clone();
-        let refused = akasha(&gate, request).await;
+        let refused = person(&gate, request).await;
         assert_eq!(code(refused), "malformed_request", "{field}: {value}");
     }
     connect_by_hand(&gate).await;
-    assert_eq!(code(akasha(&gate, request()).await), "one_account_only");
-    let mut same = request();
+    assert_eq!(code(person(&gate, asked()).await), "one_account_only");
+    let mut same = asked();
     same["account"] = "by-hand".into();
-    assert_eq!(code(akasha(&gate, same).await), "account_exists");
+    assert_eq!(code(person(&gate, same).await), "account_exists");
     assert!(!made(&workspace));
 }
 
@@ -153,18 +154,18 @@ async fn a_kind_without_a_guided_way_says_so() {
     let desk = Desk::new(vec![Arc::new(Board::new())]);
     let gate = desk.gate().await;
     for kind in [None, Some("board")] {
-        let mut request = request();
+        let mut request = asked();
         if let Some(kind) = kind {
             request["kind"] = kind.into();
         }
-        assert_eq!(code(akasha(&gate, request).await), "malformed_request");
+        assert_eq!(code(person(&gate, request).await), "malformed_request");
     }
 }
 
 #[tokio::test]
 async fn the_browser_can_be_sent_back_to_a_site_of_its_own() {
     let (workspace, _desk, gate) = empty_office().await;
-    let mut request = request();
+    let mut request = asked();
     request["back"] = "https://akasha.example/slack?from=gate".into();
     let begun = person(&gate, request).await.unwrap();
     let (state, code) = workspace.allow(begun["link"].as_str().unwrap());
@@ -181,7 +182,7 @@ async fn a_state_works_once_and_only_while_it_holds() {
         json!({ "op": "set-up-done", "state": state }),
         json!({ "op": "set-up-done", "state": state, "code": one, "refused": "access_denied" }),
     ] {
-        assert_eq!(code(akasha(&gate, wrong).await), "malformed_request");
+        assert_eq!(code(person(&gate, wrong).await), "malformed_request");
     }
     done(&gate, &state, &one).await.unwrap();
     assert_eq!(code(done(&gate, &state, &one).await), "unknown_setup");
@@ -238,7 +239,7 @@ async fn a_setup_that_fails_after_the_click_leaves_no_app_and_no_account() {
             "service_refused",
         ),
         (
-            "chat.postMessage",
+            "conversations.open",
             Fault::Error("restricted_action"),
             "service_refused",
         ),
@@ -249,8 +250,7 @@ async fn a_setup_that_fails_after_the_click_leaves_no_app_and_no_account() {
         assert_eq!(workspace.apps(), Vec::<String>::new(), "{method}");
         assert_eq!(code(done(&gate, &state, &one).await), "unknown_setup");
     }
-    let accounts = akasha(&gate, json!({ "op": "accounts" })).await.unwrap();
-    assert_eq!(accounts["accounts"], json!([]));
+    assert!(gate.accounts().is_empty());
     assert_eq!(files(&desk.dir.path().join("local/vault")).len(), 1);
 }
 
@@ -259,7 +259,7 @@ async fn a_new_setup_replaces_the_one_before_and_a_failed_one_does_not() {
     let (workspace, _desk, gate) = empty_office().await;
     let (first, one) = workspace.allow(&set_up(&gate).await);
     workspace.fault("apps.manifest.create", Fault::Error("invalid_auth"));
-    assert_eq!(code(akasha(&gate, request()).await), "service_refused");
+    assert_eq!(code(person(&gate, asked()).await), "service_refused");
     assert_eq!(workspace.apps(), ["A1"]);
 
     let link = set_up(&gate).await;
@@ -307,9 +307,9 @@ async fn an_app_that_was_connected_by_hand_meanwhile_is_never_removed() {
 async fn what_slack_refuses_is_told_in_its_word_and_without_the_token() {
     let (workspace, _desk, gate) = empty_office().await;
     let wrong = "xoxe.xoxp-somebody-elses";
-    let mut request = request();
+    let mut request = asked();
     request["keys"]["setup"] = wrong.into();
-    let refused = akasha(&gate, request.clone()).await.unwrap_err();
+    let refused = person(&gate, request.clone()).await.unwrap_err();
     assert_eq!(refused.code(), "service_refused");
     let message = refused.to_string();
     assert!(message.contains("invalid_auth"), "{message}");
@@ -318,7 +318,7 @@ async fn what_slack_refuses_is_told_in_its_word_and_without_the_token() {
     // Slack lets one app a minute be made.
     workspace.fault("apps.manifest.create", Fault::LimitedForLong);
     request["keys"]["setup"] = CONFIGURATION.into();
-    let refused = akasha(&gate, request).await.unwrap_err();
+    let refused = person(&gate, request).await.unwrap_err();
     assert_eq!(refused.code(), "service_refused");
     assert!(refused.to_string().contains("ratelimited"), "{refused}");
     assert!(!json!(events(&gate).await).to_string().contains("xoxe"));
@@ -328,7 +328,7 @@ async fn what_slack_refuses_is_told_in_its_word_and_without_the_token() {
 async fn an_app_that_came_without_all_its_keys_is_removed_at_once() {
     let (workspace, _desk, gate) = empty_office().await;
     workspace.room.lock().unwrap().no_app_token = true;
-    let refused = akasha(&gate, request()).await.unwrap_err();
+    let refused = person(&gate, asked()).await.unwrap_err();
     assert!(refused.to_string().contains("incomplete_answer"));
     assert!(made(&workspace));
     assert_eq!(workspace.apps(), Vec::<String>::new());
@@ -361,7 +361,7 @@ async fn the_record_says_that_an_app_is_about_to_be_made_before_it_is() {
     let (mut is_reached, go_on) = hold(&workspace, "apps.manifest.create");
     let setting_up = tokio::spawn({
         let gate = gate.clone();
-        async move { akasha(&gate, request()).await }
+        async move { person(&gate, asked()).await }
     });
     is_reached.recv().await.unwrap();
     let begun = events(&gate).await.pop().unwrap();
@@ -379,9 +379,9 @@ async fn an_app_slack_is_slow_to_make_keeps_no_other_from_being_removed_at_a_sto
     let (mut is_reached, go_on) = hold(&workspace, "apps.manifest.create");
     let setting_up = tokio::spawn({
         let gate = gate.clone();
-        let mut request = request();
+        let mut request = asked();
         request["account"] = "other".into();
-        async move { akasha(&gate, request).await }
+        async move { person(&gate, request).await }
     });
     is_reached.recv().await.unwrap();
     let stopping = tokio::spawn({
@@ -406,7 +406,7 @@ const ELSEWHERE: Site = Site {
 };
 
 fn again() -> Value {
-    let mut request = request();
+    let mut request = asked();
     request["replace"] = true.into();
     request
 }
@@ -414,13 +414,19 @@ fn again() -> Value {
 /// Begins to connect the account again, elsewhere.
 async fn set_up_again(workspace: &Workspace, gate: &Gate) -> (String, String) {
     workspace.room.lock().unwrap().lands = Some(ELSEWHERE);
-    let begun = akasha(gate, again()).await.unwrap();
+    let begun = person(gate, again()).await.unwrap();
     workspace.allow(begun["link"].as_str().unwrap())
 }
 
 /// An account that was set up and listens.
 async fn connected_office() -> (Workspace, Desk, Gate) {
-    let (workspace, desk, gate) = empty_office().await;
+    connected_office_with(|desk| desk).await
+}
+
+async fn connected_office_with(made: impl FnOnce(Desk) -> Desk) -> (Workspace, Desk, Gate) {
+    let workspace = Workspace::open().await;
+    let desk = made(Desk::new(vec![workspace.connector()]));
+    let gate = desk.gate().await;
     let (state, one) = workspace.allow(&set_up(&gate).await);
     done(&gate, &state, &one).await.unwrap();
     until_heard(&workspace, "").await;
@@ -435,65 +441,51 @@ async fn until_heard(workspace: &Workspace, app: &str) {
     .await;
 }
 
-async fn until_arrived(gate: &Gate, text: &str) -> Value {
-    eventually(&format!("{text} arrives"), async || {
-        let all = arrivals(gate).await;
-        all.into_iter().find(|one| one["text"] == text)
-    })
-    .await
-}
-
-async fn person_of(gate: &Gate) -> Value {
-    let accounts = akasha(gate, json!({ "op": "accounts" })).await.unwrap();
-    assert_eq!(accounts["accounts"].as_array().unwrap().len(), 1);
-    accounts["accounts"][0]["signed_in"]["person"]["id"].clone()
+fn person_of(gate: &Gate) -> String {
+    let accounts = gate.accounts();
+    assert_eq!(accounts.len(), 1);
+    accounts[0].signed_in.person.clone().unwrap().id
 }
 
 #[tokio::test]
 async fn a_new_connection_takes_the_place_of_the_old_one_wherever_it_is() {
-    let (workspace, desk, gate) = connected_office().await;
-    let run = run_for_task(&gate, "12").await;
-    let request = asked(&gate, &run, say_in("a", "#proofs", "hello")).await;
+    let judge = Judge::open("judge", &[About::Out]);
+    let (workspace, desk, gate) = connected_office_with(|desk| desk.with(&judge)).await;
+    let run = run_for_task(&gate, "12");
+    let waiting = begin(&gate, &run, say_in("a", "#proofs", "hello")).await;
     workspace.says(DIRECT, PERSON, "before");
-    let before = until_arrived(&gate, "before").await;
+    let before = arrival_of(&gate, "before").await;
 
     let (state, code) = set_up_again(&workspace, &gate).await;
     // Until it is done the old one goes on.
-    assert_eq!(person_of(&gate).await, PERSON);
+    assert_eq!(person_of(&gate), PERSON);
     workspace.says(DIRECT, PERSON, "meanwhile");
-    until_arrived(&gate, "meanwhile").await;
+    arrival_of(&gate, "meanwhile").await;
 
     let connected = done(&gate, &state, &code).await.unwrap();
     assert_eq!(connected["account"]["name"], "studio");
     assert_eq!(connected["account"]["signed_in"]["person"]["id"], "UMIKA");
-    assert_eq!(person_of(&gate).await, "UMIKA");
+    assert_eq!(person_of(&gate), "UMIKA");
     assert_eq!(workspace.apps(), ["A1", "A2"]);
-    assert!(
-        workspace
-            .texts(DIRECT)
-            .last()
-            .unwrap()
-            .contains("was replaced")
-    );
-    assert!(workspace.texts(ELSEWHERE.direct)[0].contains("connected"));
 
-    let ended = until_state(&gate, &request["id"], "failed").await;
-    assert_eq!(ended["request"]["why"], "account_removed");
+    let ended = until_state(&gate, &waiting, "failed").await;
+    assert_eq!(ended["code"], "account_removed");
 
     until_heard(&workspace, "A2").await;
     workspace.says(DIRECT, PERSON, "too late");
     workspace.says(ELSEWHERE.direct, ELSEWHERE.person, "after");
-    until_arrived(&gate, "after").await;
+    arrival_of(&gate, "after").await;
     a_while().await;
     let words: Vec<Value> = arrivals(&gate)
         .await
         .into_iter()
         .filter(|one| one["kind"] != "outcome")
-        .map(|one| one["text"].clone())
+        .map(|one| one["body"]["text"].clone())
         .collect();
-    assert_eq!(words, ["after"]);
-    let confirmed = akasha(&gate, json!({ "op": "confirm", "ids": [before["id"]] })).await;
-    assert_eq!(confirmed.unwrap()["unknown"], json!([before["id"]]));
+    // What came over the old one stays until Akasha has it.
+    assert_eq!(words, ["before", "meanwhile", "after"]);
+    let before = [before["id"].as_str().unwrap().into()];
+    assert!(gate.confirm(&akasha(), &before).unwrap().is_empty());
 
     // The index and the two keys of the new one.
     assert_eq!(files(&desk.dir.path().join("local/vault")).len(), 3);
@@ -501,16 +493,15 @@ async fn a_new_connection_takes_the_place_of_the_old_one_wherever_it_is() {
     drop(gate);
     let gate = desk.gate().await;
     until_heard(&workspace, "A2").await;
-    assert_eq!(person_of(&gate).await, "UMIKA");
+    assert_eq!(person_of(&gate), "UMIKA");
 }
 
 #[tokio::test]
 async fn a_replacement_that_comes_to_nothing_leaves_the_connected_account_alone() {
-    let (workspace, desk, gate) = connected_office().await;
-    let run = run_for_task(&gate, "12").await;
-    let request = asked(&gate, &run, say_in("a", "#proofs", "hello")).await;
-    let calls = |workspace: &Workspace| workspace.texts(DIRECT).len();
-    let told = calls(&workspace);
+    let judge = Judge::open("judge", &[About::Out]);
+    let (workspace, desk, gate) = connected_office_with(|desk| desk.with(&judge)).await;
+    let run = run_for_task(&gate, "12");
+    let waiting = begin(&gate, &run, say_in("a", "#proofs", "hello")).await;
 
     let (state, _) = set_up_again(&workspace, &gate).await;
     refuse(&gate, &state).await.unwrap();
@@ -519,7 +510,7 @@ async fn a_replacement_that_comes_to_nothing_leaves_the_connected_account_alone(
     for (method, fault) in [
         ("oauth.v2.access", Fault::Error("invalid_code")),
         ("apps.connections.open", Fault::Error("missing_scope")),
-        ("chat.postMessage", Fault::Error("restricted_action")),
+        ("conversations.open", Fault::Error("restricted_action")),
     ] {
         let (state, code) = set_up_again(&workspace, &gate).await;
         workspace.fault(method, fault);
@@ -534,19 +525,11 @@ async fn a_replacement_that_comes_to_nothing_leaves_the_connected_account_alone(
     })
     .await;
 
-    assert_eq!(person_of(&gate).await, PERSON);
+    assert_eq!(person_of(&gate), PERSON);
     until_heard(&workspace, "").await;
     workspace.says(DIRECT, PERSON, "still here");
-    until_arrived(&gate, "still here").await;
-    let shown = person(&gate, json!({ "op": "request", "request": request["id"] }))
-        .await
-        .unwrap();
-    assert_eq!(shown["request"]["state"], "waiting");
-    let texts = workspace.texts(DIRECT);
-    assert!(
-        !texts[told..].iter().any(|text| text.contains("replaced")),
-        "{texts:?}"
-    );
+    arrival_of(&gate, "still here").await;
+    assert_eq!(shown(&gate, &waiting)["state"], "waiting");
 }
 
 #[tokio::test]
@@ -562,13 +545,13 @@ async fn the_new_app_is_removed_although_the_key_of_the_old_one_is_dead() {
 async fn only_the_account_of_that_name_is_replaced() {
     let (workspace, _desk, gate) = empty_office().await;
     connect_by_hand(&gate).await;
-    assert_eq!(code(akasha(&gate, again()).await), "one_account_only");
+    assert_eq!(code(person(&gate, again()).await), "one_account_only");
     let mut same = again();
     same["account"] = "by-hand".into();
     same["replace"] = false.into();
-    assert_eq!(code(akasha(&gate, same).await), "account_exists");
+    assert_eq!(code(person(&gate, same).await), "account_exists");
     assert!(!made(&workspace));
-    assert_eq!(person_of(&gate).await, PERSON);
+    assert_eq!(person_of(&gate), PERSON);
 }
 
 #[tokio::test]
@@ -580,12 +563,11 @@ async fn a_replacement_of_nothing_is_a_plain_setup() {
 }
 
 #[tokio::test]
-async fn akasha_removes_an_account_with_its_keys_and_leaves_its_app() {
+async fn the_person_removes_an_account_with_its_keys_and_leaves_its_app() {
     let (workspace, desk, gate) = connected_office().await;
-    let removed = akasha(&gate, json!({ "op": "disconnect", "account": "studio" })).await;
+    let removed = person(&gate, json!({ "op": "disconnect", "account": "studio" })).await;
     assert_eq!(removed.unwrap(), json!({ "removed": "studio" }));
-    let accounts = akasha(&gate, json!({ "op": "accounts" })).await.unwrap();
-    assert_eq!(accounts["accounts"], json!([]));
+    assert!(gate.accounts().is_empty());
     assert_eq!(workspace.apps(), ["A1"]);
     assert_eq!(files(&desk.dir.path().join("local/vault")).len(), 1);
 }
@@ -601,10 +583,10 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// What lies on disk after each commit, taken as Gate goes on.
-fn film(desk: &Desk) -> (akasha_gate::Settings, tempfile::TempDir, Arc<AtomicUsize>) {
+fn film(desk: &Desk) -> (Settings, tempfile::TempDir, Arc<AtomicUsize>) {
     let films = tempfile::tempdir().unwrap();
     let shots = Arc::new(AtomicUsize::new(0));
-    let settings = akasha_gate::Settings {
+    let settings = Settings {
         watch: Some(Arc::new({
             let (from, to) = (desk.dir.path().to_owned(), films.path().to_owned());
             let shots = Arc::clone(&shots);
@@ -651,7 +633,7 @@ async fn gate_stopped_anywhere_in_a_replacement_has_one_of_the_two_and_its_keys(
                 &desk.dir.path().join("local/vault"),
             );
             let gate = desk.gate().await;
-            let who = person_of(&gate).await;
+            let who = person_of(&gate);
             until_heard(&workspace, if who == PERSON { "" } else { "A2" }).await;
             // The keys of the other are gone.
             let left: Vec<_> = files(&desk.dir.path().join("local/vault"))
@@ -664,7 +646,8 @@ async fn gate_stopped_anywhere_in_a_replacement_has_one_of_the_two_and_its_keys(
             gate.stop().await;
         }
     }
-    assert!(met.contains(&json!(PERSON)) && met.contains(&json!("UMIKA")));
+    let met_one = |who: &str| met.iter().any(|one| one == who);
+    assert!(met_one(PERSON) && met_one("UMIKA"));
 }
 
 #[tokio::test]
@@ -709,29 +692,32 @@ async fn keys_an_earlier_version_kept_still_work_and_can_be_replaced() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_begun_over_the_old_connection_neither_reads_nor_asks_after_it() {
-    for op in ["read", "act"] {
-        let (workspace, _desk, gate) = connected_office().await;
-        let run = run_for_task(&gate, "12").await;
+    for reads in [true, false] {
+        let judge = Judge::open("judge", &[About::Out]);
+        let (workspace, _desk, gate) = connected_office_with(|desk| desk.with(&judge)).await;
+        let run = run_for_task(&gate, "12");
         let (state, code) = set_up_again(&workspace, &gate).await;
         let (mut is_reached, go_on) = hold(&workspace, "conversations.list");
         let begun = tokio::spawn({
             let gate = gate.clone();
-            let request = match op {
-                "act" => say_in("a", "#proofs", "hello"),
-                _ => json!({ "op": "read", "account": "studio", "action": "messages.list",
-                             "input": { "in": "#proofs" } }),
+            let request = match reads {
+                false => say_in("a", "#proofs", "hello"),
+                true => request("studio", "messages.list", "a", json!({ "in": "#proofs" })),
             };
-            async move { gate.call(&run, &request).await }
+            async move { refused(&gate, &run, request).await }
         });
         is_reached.recv().await.unwrap();
         done(&gate, &state, &code).await.unwrap();
-        // The rules are looked up over the new connection by now.
         workspace.room.lock().unwrap().hook = None;
         go_on.send(()).unwrap();
-        assert_eq!(support::code(begun.await.unwrap()), "unknown_account");
+        assert_eq!(begun.await.unwrap(), "unknown_account");
+        assert!(judge.asked().is_empty());
         let events = events(&gate).await;
         assert!(!events.iter().any(|one| one["event"] == "read"));
-        let requests = person(&gate, json!({ "op": "requests" })).await.unwrap();
-        assert_eq!(requests["requests"], json!([]));
+        assert!(
+            gate.calls(&gate.akasha(), Default::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! A stand-in for GitHub. It knows only what its documentation says, and none
 //! of it was compared with the real one.
 
-use akasha_gate::github::GitHub;
+use akasha_gate_connector_github::GitHub;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};

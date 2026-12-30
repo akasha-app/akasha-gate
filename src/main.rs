@@ -1,30 +1,30 @@
-mod install;
+mod root;
+mod services;
 
-use akasha_gate::github::GitHub;
-use akasha_gate::service::Connector;
-use akasha_gate::slack::{MANIFEST, Slack};
-use akasha_gate::{
-    Gate, GateError, MasterKey, Result, SOCKET_VARIABLE, Settings, ask, directory, harden, keys,
-    parse, socket, text,
-};
+use akasha_gate::{GateError, MasterKey, Result, harden};
+use akasha_gate_connector::text;
+use akasha_gate_connector_slack::MANIFEST;
+use akasha_gate_core::{Gate, Settings, ask, parse, socket};
+use akasha_gate_vault::keys;
+use root::directory;
 use serde_json::{Value, json};
 use std::io::{IsTerminal, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 const HELP: &str = "\
-The only way from an assistant to outside services, within your limits.
+The only way from an assistant to outside services. What may happen is decided
+by the hooks in config.toml. Without any, everything passes.
 
 usage: akasha-gate serve
        akasha-gate <operation> [<argument>...] [--<option> <value>...]
        akasha-gate <operation> - < request.json
 
 Run it:
-  serve                    hold accounts and entrances until stopped
+  serve                    hold the accounts until stopped
   key                      print a new master key, for AKASHA_GATE_KEY on a server
   manifest                 print the definition of the Slack app to create
-  status                   whether it runs, what is connected, what waits
+  status                   whether it runs, what is connected, which hooks are asked
 
 You:
   connect ACCOUNT          sign in; asks for the keys. --person MEMBER for Slack,
@@ -36,55 +36,15 @@ You:
   rekey ACCOUNT            replace its keys
   disconnect ACCOUNT       remove it with its keys
   accounts
-  requests                 what was asked [--state waiting|done|refused|...] [--limit N]
-  pending                  what nobody has decided on yet
-  request REQUEST          one request with its whole text and its record
-  approve REQUEST          do it once; name it with its version, such as 12@1
-                           [--text=TEXT] with your own text instead
-  refuse REQUEST           do not
-  lift REQUEST             let the same be asked again after you refused it
-  rules                    the rules in force
-  allow ACCOUNT ACTION     --to TARGET --per-day N [--to TARGET...] [--until DAY]
-  ask ACCOUNT ACTION       [--to TARGET...] [--until DAY]
-  never ACCOUNT ACTION     [--to TARGET...] [--until DAY]
-  drop-rule NUMBER
-  policy                   the sentences by which the model judges
+  requests                 what was called [--state waiting|done|stopped|failed|unknown]
+                           [--limit N]
+  request REQUEST          one call with its whole text and its record
   erase                    --find TEXT names what holds it; --ids ID [--ids ID...] removes it
   record                   everything that happened [--request N] [--before N] [--limit N]
-  runs                     the runs that have an entrance now
+  runs                     the runs of the assistant that are let in now
   close-run RUN
-
-A run of the assistant, at its own entrance:
-  self                     what the run is for
-  read ACCOUNT ACTION      [--input NAME=VALUE...]
-  act ACCOUNT ACTION       --key KEY [--input NAME=VALUE...] [--reason TEXT] [--until TIME]
-  requests, request, withdraw REQUEST
-  pass-on TASK             let a task rest on the words this run rests on
-
-Akasha, with --as akasha, besides most of what you may:
-  arrivals                 [--limit N] [--wait SECONDS]
-  confirm ID...
-  open-run                 --task TASK or --conversation CONVERSATION
-  close-run RUN
-  pending                  [--seen REVISION] [--wait SECONDS]
-  judge REQUEST pass|ask|refuse WHY
-  notify delayed|stopped|stuck|paused --key KEY [--task TASK] [--conversation CONVERSATION]
-  notify waiting           --count N [--link ADDRESS] [--language TAG]
-  notify thinking          --conversation CONVERSATION [--doing WHAT] [--words TEXT]
-                           [--language TAG]
-  read ACCOUNT ACTION
 
 Answers are JSON. Add --text to read them yourself.";
-
-fn connectors() -> Vec<Arc<dyn Connector>> {
-    vec![Arc::new(Slack::default()), Arc::new(GitHub::default())]
-}
-
-/// Options that are not part of a request.
-struct Manner {
-    text: bool,
-    role: Option<String>,
-}
 
 fn main() -> ExitCode {
     harden();
@@ -92,61 +52,44 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|arg| arg.into_string().ok())
         .collect();
-    let mut manner = Manner {
-        text: false,
-        role: None,
-    };
+    let mut as_text = false;
     let answer = args
         .ok_or_else(|| GateError::Malformed("arguments must be UTF-8".into()))
         .and_then(|mut args| {
-            take_manner(&mut args, &mut manner)?;
+            as_text = takes_text(&mut args);
             match args.first().map(String::as_str) {
                 Some("--help" | "-h" | "help") => Ok(Value::from(HELP)),
                 Some("--version" | "-V") => {
                     Ok(concat!("akasha-gate ", env!("CARGO_PKG_VERSION")).into())
                 }
-                _ => answer(&args, &manner),
+                _ => answer(&args),
             }
         });
     match answer {
         // Words for a person, whatever the manner.
         Ok(Value::String(words)) => print(&words),
-        Ok(answer) if answer["error"].is_object() => fail(&answer, &manner),
-        Ok(answer) if manner.text => print(&text::render(&answer)),
+        Ok(answer) if answer["error"].is_object() => fail(&answer, as_text),
+        Ok(answer) if as_text => print(&text::render(&answer)),
         Ok(answer) => print(&answer.to_string()),
-        Err(error) => fail(&error.to_response(), &manner),
+        Err(error) => fail(&error.to_response(), as_text),
     }
 }
 
-fn take_manner(args: &mut Vec<String>, manner: &mut Manner) -> Result<()> {
+/// Takes the option out that is not part of a request.
+fn takes_text(args: &mut Vec<String>) -> bool {
     // Only what precedes `--` can be an option.
-    let options = |args: &[String]| {
-        args.iter()
-            .position(|arg| arg == "--")
-            .unwrap_or(args.len())
-    };
-    if let Some(at) = args[..options(args)].iter().position(|arg| arg == "--text") {
+    let at = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .position(|arg| arg == "--text");
+    if let Some(at) = at {
         args.remove(at);
-        manner.text = true;
     }
-    if let Some(at) = args[..options(args)].iter().position(|arg| arg == "--as") {
-        args.remove(at);
-        if at >= args.len() {
-            return Err(GateError::Malformed("--as needs a role".into()));
-        }
-        manner.role = Some(args.remove(at));
-    }
-    Ok(())
+    at.is_some()
 }
 
-fn answer(args: &[String], manner: &Manner) -> Result<Value> {
+fn answer(args: &[String]) -> Result<Value> {
     match args.first().map(String::as_str) {
-        Some("install") => match args {
-            [_, what, dir] if what == "skills" && !dir.is_empty() => {
-                install::skills(Path::new(dir))
-            }
-            _ => Err(GateError::Malformed("use install skills <dir>".into())),
-        },
         Some("serve" | "key" | "manifest") if args.len() > 1 => {
             Err(GateError::Malformed("it takes no arguments".into()))
         }
@@ -155,7 +98,7 @@ fn answer(args: &[String], manner: &Manner) -> Result<Value> {
         Some("serve") => runtime(tokio::runtime::Builder::new_multi_thread())?.block_on(serve()),
         _ => {
             let mut request = parse(args, stdin)?;
-            let path = entrance(manner)?;
+            let path = socket(&directory()?);
             add_keys(&mut request, &path)?;
             send(&path, &request)
         }
@@ -177,24 +120,6 @@ fn stdin() -> Result<Value> {
         .map_err(|_| GateError::Malformed("stdin must hold one JSON object".into()))
 }
 
-/// The role's own entrance, else the run's, else the person's.
-fn entrance(manner: &Manner) -> Result<PathBuf> {
-    if let Some(role) = &manner.role {
-        return socket(&directory()?, role)
-            .ok_or_else(|| GateError::Malformed("--as takes person or akasha".into()));
-    }
-    if let Some(path) = std::env::var_os(SOCKET_VARIABLE) {
-        let path = PathBuf::from(path);
-        return match path.is_absolute() {
-            true => Ok(path),
-            false => Err(GateError::Configuration(
-                "AKASHA_GATE_SOCKET must be an absolute path",
-            )),
-        };
-    }
-    socket(&directory()?, "person").ok_or(GateError::NotRunning)
-}
-
 /// Asks for keys on the terminal. They are never taken from the command line,
 /// which every program on the machine can read.
 fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
@@ -214,12 +139,12 @@ fn add_keys(request: &mut Value, path: &Path) -> Result<()> {
                 .into_iter()
                 .flatten()
                 .find(|account| account["name"] == request["account"])
-                .and_then(|account| account["kind"].as_str())
+                .and_then(|account| account["service"].as_str())
                 .ok_or(GateError::UnknownAccount)?
                 .to_owned()
         }
     };
-    let connectors = connectors();
+    let connectors = services::connectors();
     let connector = connectors
         .iter()
         .find(|connector| connector.kind() == kind)
@@ -249,7 +174,7 @@ async fn serve() -> Result<Value> {
     use tokio::signal::unix::{SignalKind, signal};
     let dir = directory()?;
     let store = keys::system(&dir)?;
-    let gate = Gate::start(Settings::new(dir.clone(), store, connectors())).await?;
+    let gate = Gate::start(Settings::new(dir.clone(), store, services::connectors())).await?;
     gate.listen()?;
     eprintln!("akasha-gate: listening in {}", dir.display());
     let mut asked_to_stop = signal(SignalKind::terminate())?;
@@ -271,8 +196,8 @@ fn print(text: &str) -> ExitCode {
     }
 }
 
-fn fail(answer: &Value, manner: &Manner) -> ExitCode {
-    if manner.text {
+fn fail(answer: &Value, as_text: bool) -> ExitCode {
+    if as_text {
         let message = answer["error"]["message"].as_str().unwrap_or("it failed");
         eprintln!("{}", text::visible(message));
     } else {

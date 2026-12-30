@@ -3,9 +3,9 @@
 //!
 //! What a setup needs is held in memory alone, and goes with it.
 
+use super::Gate;
 use super::accounts::check_name;
-use super::{Gate, random};
-use crate::operation::Asked;
+use crate::command::Asked;
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::service::{Connector, Keys, Setup};
 use jiff::{SignedDuration, Timestamp};
@@ -59,7 +59,7 @@ fn check_back(back: &str) -> Result<String> {
 }
 
 impl Gate {
-    pub(super) async fn set_up(&self, asked: &Asked) -> Result<Value> {
+    pub(crate) async fn set_up(&self, asked: &Asked) -> Result<Value> {
         let name = asked.need("account")?;
         check_name(name)?;
         let connector = Arc::clone(match asked.text("kind") {
@@ -84,7 +84,7 @@ impl Gate {
             self.check_vacant(name, connector.as_ref(), replace)?;
         }
         self.note("setup_begun", name, connector.as_ref(), &json!({}))?;
-        let state = random() + &random();
+        let state = crate::random::<20>();
         let begun = match guide.begin(&keys, &back, &state).await {
             Ok(begun) => begun,
             Err(error) => {
@@ -108,7 +108,7 @@ impl Gate {
         Ok(json!({ "link": begun.link, "until": until }))
     }
 
-    pub(super) async fn finish_setup(&self, asked: &Asked) -> Result<Value> {
+    pub(crate) async fn finish_setup(&self, asked: &Asked) -> Result<Value> {
         let state = digest(asked.need("state")?);
         let code = match (asked.text("code"), asked.text("refused")) {
             (Some(code), None) => Some(code),

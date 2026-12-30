@@ -1,12 +1,12 @@
 //! What is done on GitHub, in the person's name.
 
 use super::reading::check_repo;
-use super::{Hub, PAGE, Repo, closing_of, id_of, is_pull, parts, string, time, version_at};
+use super::{Hub, PAGE, Repo, closing_of, fields, id_of, is_pull, parts, string, time, version_at};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::input::Fields;
 use akasha_gate_connector::polling::state_without;
 use akasha_gate_connector::rest::Trouble;
-use akasha_gate_connector::service::{Facts, Plan, Reference, Reworded, Sent, Target};
+use akasha_gate_connector::service::{Facts, Plan, Reference, Sent, Target, Who};
 use akasha_gate_connector::twins::{Twin, Twins, same_text};
 use akasha_gate_connector::wording::{check_length, fingerprint};
 use jiff::Timestamp;
@@ -15,16 +15,7 @@ use serde_json::{Value, json};
 
 impl Hub {
     pub(super) async fn plan_doing(&self, action: &str, input: &Value) -> Result<Plan> {
-        let known: &[&str] = match action {
-            "issue.create" => &["in", "title", "text", "labels", "assignees"],
-            "issue.update" => &["in", "number", "title", "text"],
-            "issue.close" => &["in", "number", "reason"],
-            "issue.reopen" => &["in", "number"],
-            "comment.post" => &["in", "number", "text"],
-            "labels.add" => &["in", "number", "labels"],
-            "labels.remove" => &["in", "number", "label"],
-            _ => &["in", "number", "assignees"],
-        };
+        let known = fields(action);
         let fields = Fields::of(input, known)?;
         let name = fields.need("in")?;
         parts(name)?;
@@ -71,7 +62,7 @@ impl Hub {
             (format!("{what} {link} in your name"), shows)
         };
         if action != "assignees.remove" {
-            notifies.extend(assignees.iter().map(|login| format!("@{login}")));
+            notifies.extend(assignees.iter().map(|login| called(login)));
         }
         notifies.sort();
         notifies.dedup();
@@ -89,9 +80,8 @@ impl Hub {
             notifies,
             shows,
             payload,
-            editable: action == "comment.post",
+            text_at: (action == "comment.post").then(|| "/text".into()),
             target: repo.target,
-            thread: None,
         })
     }
 
@@ -490,20 +480,6 @@ fn stands_as_wanted(action: &str, payload: &Value, issue: &Value) -> bool {
     }
 }
 
-pub(super) fn reword(payload: &Value, text: &str) -> Result<Reworded> {
-    check_length(text)?;
-    let mut payload = payload.clone();
-    payload["text"] = text.into();
-    let mut notifies = mentioned(text);
-    notifies.sort();
-    notifies.dedup();
-    Ok(Reworded {
-        notifies,
-        shows: text.into(),
-        payload,
-    })
-}
-
 /// The state an issue was brought to at that time. Without one the change that
 /// is seen there is not only Gate's, and is not claimed.
 fn brought_to(issue: &Value, updated: Option<Timestamp>, mark: &str) -> Reference {
@@ -552,8 +528,16 @@ fn texts_of(issue: &Value) -> String {
     fingerprint(&[&issue["title"], &issue["body"]])
 }
 
+/// A member or a team, by the name GitHub knows them under.
+fn called(name: &str) -> Who {
+    Who {
+        id: name.into(),
+        name: None,
+    }
+}
+
 /// Whom a text calls. One too many is named rather than one too few.
-fn mentioned(text: &str) -> Vec<String> {
+fn mentioned(text: &str) -> Vec<Who> {
     let mut found = Vec::new();
     for (at, _) in text.match_indices('@') {
         let before = text[..at].chars().next_back();
@@ -565,7 +549,7 @@ fn mentioned(text: &str) -> Vec<String> {
             .take_while(|letter| letter.is_ascii_alphanumeric() || "-_/".contains(*letter))
             .collect();
         if !name.is_empty() {
-            found.push(format!("@{name}"));
+            found.push(called(&name));
         }
     }
     found
@@ -578,6 +562,6 @@ mod tests {
     #[test]
     fn a_mention_is_told_from_an_address() {
         let found = mentioned("@mika and @acme/printers, not rin@press.example (@jun)");
-        assert_eq!(found, ["@mika", "@acme/printers", "@jun"]);
+        assert_eq!(found, ["mika", "acme/printers", "jun"].map(called));
     }
 }

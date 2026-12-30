@@ -2,16 +2,16 @@
 
 mod client;
 mod mark;
+mod mention;
 mod setup;
-mod show;
 mod socket;
 mod words;
 
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::input::Fields;
+use akasha_gate_connector::input::{Fields, schema};
 use akasha_gate_connector::service::{
-    ActsAs, Caller, Connector, Ear, Facts, Guide, Keys, May, Memory, Note, Person, Place, Plan,
-    Reach, Reference, Reworded, Sent, Service, SignedIn, Target, Task,
+    ActsAs, Caller, Connector, Ear, Facts, Guide, Keys, Memory, Plan, Reach, Reference, Sent,
+    Service, SignedIn, Target, Task, Who,
 };
 use client::{Client, Trouble};
 use jiff::Timestamp;
@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 
 /// The definition of the app, for the person to create it from.
 pub const MANIFEST: &str = include_str!("app.json");
+
+const POST: &[&str] = &["to", "text", "thread"];
+const LIST: &[&str] = &["in", "thread", "before", "limit"];
 
 /// How the direct conversation is named where a target is named.
 const PERSON: &str = "person";
@@ -133,7 +136,18 @@ impl Connector for Slack {
             {
                 return Err(GateError::refused("incomplete_answer"));
             }
+            let latest = client
+                .call(
+                    "conversations.history",
+                    &[("channel", &profile.channel), ("limit", "1")],
+                )
+                .await?;
             Ok(SignedIn {
+                // What the person writes from here on is for the assistant.
+                position: Some(match latest["messages"][0]["ts"].as_str() {
+                    Some(time) => time.into(),
+                    None => "0.000000".into(),
+                }),
                 identity: format!("{}/{}", profile.team, profile.bot_user),
                 shows: json!({
                     "workspace": own["team"], "app": own["user"],
@@ -348,10 +362,10 @@ impl Workspace {
         Ok(reach)
     }
 
-    /// Whom the text notifies, in words.
-    async fn notified(&self, text: &str) -> Result<Vec<String>> {
+    /// Whom the text notifies.
+    async fn notified(&self, text: &str) -> Result<Vec<Who>> {
         let mut notified = Vec::new();
-        let mut mentions = show::mentions(text);
+        let mut mentions = mention::mentions(text);
         let mut seen = BTreeSet::new();
         mentions.retain(|mention| seen.insert(mention.clone()));
         // Asking for each of many would take minutes.
@@ -360,36 +374,30 @@ impl Workspace {
             false => None,
         };
         for (kind, id) in mentions {
-            let line = match (kind, id.as_str()) {
-                ('!', "channel" | "everyone") => "everyone in the channel".into(),
-                ('!', "here") => "everyone in the channel who is active".into(),
-                ('!', group) => format!("the group {group}"),
+            let name = match (kind, id.as_str()) {
+                ('!', "channel" | "everyone") => Some("everyone in the channel".into()),
+                ('!', "here") => Some("everyone in the channel who is active".into()),
+                ('!', group) => Some(format!("the group {group}")),
                 (_, user) if is_id(user, "UW") && members.is_some() => members
                     .as_ref()
                     .and_then(|members| members.get(user))
-                    .and_then(|member| name_of(member).as_str().map(str::to_owned))
-                    .map_or_else(|| user.into(), |name| format!("{name} ({user})")),
+                    .and_then(|member| name_of(member).as_str().map(str::to_owned)),
                 (_, user) if is_id(user, "UW") => {
                     match self.client.call("users.info", &[("user", user)]).await {
-                        Ok(found) => match name_of(&found["user"]).as_str() {
-                            Some(name) => format!("{name} ({user})"),
-                            None => user.into(),
-                        },
-                        Err(Trouble::Refused(_)) => user.into(),
+                        Ok(found) => name_of(&found["user"]).as_str().map(Into::into),
+                        Err(Trouble::Refused(_)) => None,
                         Err(trouble) => return Err(trouble.into()),
                     }
                 }
-                (_, other) => other.into(),
+                _ => None,
             };
-            if !notified.contains(&line) {
-                notified.push(line);
-            }
+            notified.push(Who { id, name });
         }
         Ok(notified)
     }
 
     async fn plan_post(&self, input: &Value, caller: &Caller) -> Result<Plan> {
-        let fields = Fields::of(input, &["to", "text", "thread"])?;
+        let fields = Fields::of(input, POST)?;
         let text = fields.need("text")?;
         check_length(text)?;
         // A run for a thread of a channel answers there.
@@ -440,9 +448,8 @@ impl Workspace {
             notifies,
             shows: text.into(),
             payload: json!({ "channel": target.id, "thread": thread, "text": text }),
-            editable: true,
-            target,
-            thread,
+            text_at: Some("/text".into()),
+            target: Target { thread, ..target },
         })
     }
 
@@ -475,7 +482,7 @@ impl Workspace {
 
     async fn plan_read(&self, action: &str, input: &Value, caller: &Caller) -> Result<Plan> {
         let (target, payload) = if action == "messages.list" {
-            let fields = Fields::of(input, &["in", "thread", "before", "limit"])?;
+            let fields = Fields::of(input, LIST)?;
             let name = fields.need("in")?;
             let target = self.find_target(name).await?;
             let mut thread = fields.get("thread").map(str::to_owned);
@@ -518,7 +525,6 @@ impl Workspace {
         Ok(Plan {
             action: action.into(),
             target,
-            thread: None,
             reach: None,
             facts: Facts {
                 only_reads: true,
@@ -529,7 +535,7 @@ impl Workspace {
             notifies: Vec::new(),
             shows: String::new(),
             payload,
-            editable: false,
+            text_at: None,
         })
     }
 
@@ -595,10 +601,8 @@ impl Workspace {
         channel: &str,
         thread: Option<&str>,
         text: &str,
-        blocks: Option<&Value>,
         mark: &str,
     ) -> Result<String, Trouble> {
-        let blocks = blocks.map(Value::to_string);
         let metadata = mark::metadata(mark);
         let mut form = vec![
             ("channel", channel),
@@ -607,7 +611,6 @@ impl Workspace {
             ("unfurl_media", "false"),
         ];
         form.extend(thread.map(|thread| ("thread_ts", thread)));
-        form.extend(blocks.as_deref().map(|blocks| ("blocks", blocks)));
         let mut marked = form.clone();
         marked.push(("metadata", &metadata));
         let answer = match self.client.call("chat.postMessage", &marked).await {
@@ -714,7 +717,7 @@ impl Workspace {
                 arrival.body["user_name"] = name.into();
             }
             if !arrival.direct
-                && let Some(name) = self.known_name(&arrival.target.id).await
+                && let Some(name) = self.known_name(&arrival.conversation.channel).await
             {
                 arrival.body["channel_name"] = format!("#{name}").into();
             }
@@ -806,6 +809,14 @@ impl Service for Workspace {
         ]
     }
 
+    fn schema(&self, action: &str) -> Value {
+        match action {
+            "message.post" => schema(POST, &["text"]),
+            "messages.list" => schema(LIST, &["in"]),
+            _ => schema(&[], &[]),
+        }
+    }
+
     fn acts_as(&self) -> ActsAs {
         ActsAs::App
     }
@@ -828,16 +839,7 @@ impl Service for Workspace {
         })
     }
 
-    fn reach<'a>(&'a self, target: &'a Target) -> Task<'a, Result<Option<Reach>>> {
-        Box::pin(async move {
-            if target.id == self.profile.channel {
-                return Ok(None);
-            }
-            self.reach_or_doubt(&target.id).await
-        })
-    }
-
-    fn read<'a>(&'a self, plan: &'a Plan, _may: &'a May<'a>) -> Task<'a, Result<Value>> {
+    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
         Box::pin(async move {
             match plan.action.as_str() {
                 "messages.list" => self.list_messages(&plan.payload).await,
@@ -877,27 +879,6 @@ impl Service for Workspace {
         })
     }
 
-    fn reword<'a>(
-        &'a self,
-        target: &'a Target,
-        payload: &'a Value,
-        text: &'a str,
-    ) -> Task<'a, Result<Reworded>> {
-        Box::pin(async move {
-            check_length(text)?;
-            let mut payload = payload.clone();
-            payload["text"] = text.into();
-            Ok(Reworded {
-                notifies: match target.id == self.profile.channel {
-                    true => Vec::new(),
-                    false => self.notified(text).await?,
-                },
-                shows: text.into(),
-                payload,
-            })
-        })
-    }
-
     fn perform<'a>(
         &'a self,
         target: &'a Target,
@@ -907,7 +888,7 @@ impl Service for Workspace {
         Box::pin(async move {
             let text = payload["text"].as_str().unwrap_or_default();
             let thread = payload["thread"].as_str();
-            match self.post(&target.id, thread, text, None, mark).await {
+            match self.post(&target.id, thread, text, mark).await {
                 Ok(time) => Sent::Done(Reference {
                     link: match target.id == self.profile.channel {
                         true => None,
@@ -932,11 +913,9 @@ impl Service for Workspace {
     ) -> Task<'a, Result<Option<Reference>>> {
         Box::pin(async move {
             let messages = self.recent(&target.id, payload["thread"].as_str()).await?;
-            // What Gate says itself is never what a request sent, even where it
-            // reads the same and carries no mark.
             let own: Vec<&Value> = messages
                 .iter()
-                .filter(|message| self.is_own(message) && !show::is_note(message))
+                .filter(|message| self.is_own(message))
                 .collect();
             let found = own
                 .iter()
@@ -965,109 +944,11 @@ impl Service for Workspace {
         })
     }
 
-    fn status<'a>(&'a self, at: &'a Place, text: Option<&'a str>) -> Task<'a, Result<()>> {
-        Box::pin(async move {
-            // Between these Slack writes links and mentions.
-            let text = text.unwrap_or_default().replace(['<', '>'], "");
-            let loading = json!([text]).to_string();
-            let mut form = vec![
-                ("channel_id", at.channel.as_str()),
-                ("thread_ts", at.thread.as_str()),
-                ("status", text.as_str()),
-            ];
-            // Slack puts a wording of its own in the place of the status, and
-            // shows only a loading message as it stands.
-            if !text.is_empty() {
-                form.push(("loading_messages", &loading));
-            }
-            // The newer agents.sessions.setStatus takes no text of one's own
-            // and needs the agent feature of Slack.
-            self.client
-                .call("assistant.threads.setStatus", &form)
-                .await?;
-            Ok(())
-        })
-    }
-
-    fn person(&self) -> Option<&dyn Person> {
-        Some(self)
+    fn direct(&self) -> Option<&str> {
+        Some(&self.profile.channel)
     }
 
     fn listen(self: Arc<Self>, ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
         Some(Box::pin(socket::listen(self, ear)))
-    }
-}
-
-impl Person for Workspace {
-    fn channel(&self) -> &str {
-        &self.profile.channel
-    }
-
-    fn tell_in<'a>(
-        &'a self,
-        channel: &'a str,
-        note: &'a Note,
-        thread: Option<&'a str>,
-        mark: &'a str,
-    ) -> Task<'a, Result<String>> {
-        Box::pin(async move {
-            let (text, blocks) = show::note(note, mark);
-            Ok(self
-                .post(channel, thread, &text, Some(&blocks), mark)
-                .await?)
-        })
-    }
-
-    fn restate_in<'a>(
-        &'a self,
-        channel: &'a str,
-        at: &'a str,
-        note: &'a Note,
-        mark: &'a str,
-    ) -> Task<'a, Result<()>> {
-        Box::pin(async move {
-            let (text, blocks) = show::note(note, mark);
-            let blocks = blocks.to_string();
-            let form = [
-                ("channel", channel),
-                ("ts", at),
-                ("text", &text),
-                ("blocks", &blocks),
-            ];
-            self.client.call("chat.update", &form).await?;
-            Ok(())
-        })
-    }
-
-    fn take_back<'a>(&'a self, at: &'a str) -> Task<'a, Result<()>> {
-        Box::pin(async move {
-            let form = [("channel", self.profile.channel.as_str()), ("ts", at)];
-            self.client.call("chat.delete", &form).await?;
-            Ok(())
-        })
-    }
-
-    fn told_in<'a>(
-        &'a self,
-        channel: &'a str,
-        thread: Option<&'a str>,
-        mark: &'a str,
-    ) -> Task<'a, Result<Option<String>>> {
-        Box::pin(async move {
-            let messages = self.recent(channel, thread).await?;
-            Ok(messages
-                .iter()
-                .find(|message| {
-                    self.is_own(message)
-                        && (mark::is_in(message, mark)
-                            || message["blocks"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|block| block["block_id"] == mark))
-                })
-                .and_then(|message| message["ts"].as_str())
-                .map(Into::into))
-        })
     }
 }

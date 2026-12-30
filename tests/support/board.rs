@@ -1,11 +1,12 @@
 //! A made-up service: a notice board in a studio, and a drawer only the
 //! person opens.
 
-use akasha_gate::service::{
-    ActsAs, Caller, Connector, Facts, Keys, May, Memory, Note, Person, Plan, Reach, Reference,
-    Reworded, Sent, Service, SignedIn, Target, Task,
+use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::input;
+use akasha_gate_connector::service::{
+    ActsAs, Caller, Connector, Facts, Keys, Memory, Plan, Reach, Reference, Sent, Service,
+    SignedIn, Target, Task, Who,
 };
-use akasha_gate::{GateError, Result};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,7 @@ pub enum Mood {
     /// The connection breaks before the note is pinned.
     Breaks,
     Away,
-    /// Takes an hour to pin a note.
+    /// Takes an hour to pin a note or to read them.
     Slow,
 }
 
@@ -31,12 +32,8 @@ pub struct State {
     pub mood: Mood,
     /// Names of places, which the person can change.
     pub names: Vec<(String, String)>,
-    /// Happens while the next action is being planned or worded anew.
+    /// Happens while the next action is being planned.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
-    /// Whether the board has a corner where Gate talks with the person.
-    pub talks: bool,
-    /// What Gate said there.
-    pub said: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -84,6 +81,27 @@ impl Board {
             })
             .ok_or(GateError::UnknownTarget)
     }
+
+    fn reach(&self, target: &Target) -> Option<Reach> {
+        let state = self.0.lock().unwrap();
+        (target.id != "D1").then(|| Reach {
+            kind: "board".into(),
+            people: state.readers.len(),
+            members: state.readers.clone(),
+            ..Reach::default()
+        })
+    }
+}
+
+/// `@jun` in a note notifies jun.
+fn mentioned(text: &str) -> Vec<Who> {
+    text.split_whitespace()
+        .filter_map(|word| word.strip_prefix('@'))
+        .map(|name| Who {
+            id: name.into(),
+            name: Some(name.into()),
+        })
+        .collect()
 }
 
 impl Connector for Board {
@@ -99,7 +117,8 @@ impl Connector for Board {
                 Some((owner, _)) => Ok(SignedIn {
                     identity: owner.into(),
                     profile: json!({ "person": person }),
-                    shows: json!({ "owner": owner }),
+                    shows: json!({ "person": { "id": owner, "name": owner } }),
+                    position: None,
                 }),
                 None => Err(GateError::refused("wrong_pin")),
             }
@@ -121,12 +140,15 @@ impl Service for Board {
         &[("note.pin", false), ("messages.list", true)]
     }
 
-    fn acts_as(&self) -> ActsAs {
-        ActsAs::App
+    fn schema(&self, action: &str) -> Value {
+        match action {
+            "note.pin" => input::schema(&["to", "text", "ink"], &["text"]),
+            _ => input::schema(&["to"], &[]),
+        }
     }
 
-    fn person(&self) -> Option<&dyn Person> {
-        self.0.lock().unwrap().talks.then_some(self as &dyn Person)
+    fn acts_as(&self) -> ActsAs {
+        ActsAs::App
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {
@@ -150,41 +172,28 @@ impl Service for Board {
             let drawer = target.id == "D1";
             Ok(Plan {
                 action: action.into(),
-                thread: None,
-                reach: self.reach(&target).await?,
+                reach: self.reach(&target),
                 facts: Facts {
                     only_reads: reads,
                     reaches_others: Some(!drawer),
                     can_be_undone: Some(drawer),
                 },
                 summary: "Pin a note".into(),
-                notifies: Vec::new(),
+                notifies: mentioned(&text),
                 shows: text.clone(),
                 payload: json!({ "text": text }),
                 // What is written in ink stays as it is.
-                editable: input["ink"].is_null(),
+                text_at: input["ink"].is_null().then(|| "/text".into()),
                 target,
             })
         })
     }
 
-    fn reach<'a>(&'a self, target: &'a Target) -> Task<'a, Result<Option<Reach>>> {
+    fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
         Box::pin(async move {
-            let state = self.0.lock().unwrap();
-            if state.mood == Mood::Away {
-                return Err(GateError::ServiceUnreachable);
+            if self.0.lock().unwrap().mood == Mood::Slow {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }
-            Ok((target.id != "D1").then(|| Reach {
-                kind: "board".into(),
-                people: state.readers.len(),
-                members: state.readers.clone(),
-                ..Reach::default()
-            }))
-        })
-    }
-
-    fn read<'a>(&'a self, plan: &'a Plan, _may: &'a May<'a>) -> Task<'a, Result<Value>> {
-        Box::pin(async move {
             let state = self.0.lock().unwrap();
             let notes: Vec<_> = state
                 .pinned
@@ -193,25 +202,6 @@ impl Service for Board {
                 .map(|(_, text, _)| text.clone())
                 .collect();
             Ok(json!({ "notes": notes }))
-        })
-    }
-
-    fn reword<'a>(
-        &'a self,
-        _target: &'a Target,
-        _payload: &'a Value,
-        text: &'a str,
-    ) -> Task<'a, Result<Reworded>> {
-        Box::pin(async move {
-            let meanwhile = self.0.lock().unwrap().meanwhile.take();
-            if let Some(meanwhile) = meanwhile {
-                meanwhile();
-            }
-            Ok(Reworded {
-                notifies: vec!["jun".into()],
-                shows: text.into(),
-                payload: json!({ "text": text }),
-            })
         })
     }
 
@@ -263,48 +253,5 @@ impl Service for Board {
                     link: None,
                 }))
         })
-    }
-}
-
-impl Person for Board {
-    fn channel(&self) -> &str {
-        "corner"
-    }
-
-    fn tell_in<'a>(
-        &'a self,
-        _channel: &'a str,
-        note: &'a Note,
-        _thread: Option<&'a str>,
-        _mark: &'a str,
-    ) -> Task<'a, Result<String>> {
-        Box::pin(async move {
-            let mut state = self.0.lock().unwrap();
-            state.said.push(note.text.clone());
-            Ok(state.said.len().to_string())
-        })
-    }
-
-    fn restate_in<'a>(
-        &'a self,
-        _channel: &'a str,
-        _at: &'a str,
-        _note: &'a Note,
-        _mark: &'a str,
-    ) -> Task<'a, Result<()>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn take_back<'a>(&'a self, _at: &'a str) -> Task<'a, Result<()>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn told_in<'a>(
-        &'a self,
-        _channel: &'a str,
-        _thread: Option<&'a str>,
-        _mark: &'a str,
-    ) -> Task<'a, Result<Option<String>>> {
-        Box::pin(async { Ok(None) })
     }
 }

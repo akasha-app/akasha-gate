@@ -2,11 +2,13 @@
 
 mod support;
 
-use akasha_gate::github::GitHub;
-use akasha_gate::service::{Arrival, Change, Connector, Ear, Keys, Memory};
-use akasha_gate::{Gate, GateError};
+use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::service::{Arrival, Change, Connector, Ear, Keys, Memory};
+use akasha_gate_connector_github::GitHub;
+use akasha_gate_core::{About, Asked, Gate};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use support::github::{Fault, Hub, MIKA, RIN, Review, Room, TOKEN, Thread, ago, now};
@@ -14,38 +16,61 @@ use support::*;
 
 /// A Gate that has looked once, so that what happens from now on is news.
 async fn hub() -> (Hub, Desk, Gate) {
+    hub_with(|desk| desk).await
+}
+
+async fn hub_with(made: impl FnOnce(Desk) -> Desk) -> (Hub, Desk, Gate) {
     let hub = Hub::open().await;
-    let desk = Desk::new(vec![hub.connector()]);
+    let desk = made(Desk::new(vec![hub.connector()]));
     let gate = desk.gate().await;
     connect(&gate, "hub", "github", TOKEN).await.unwrap();
     listens(&gate).await;
     (hub, desk, gate)
 }
 
-async fn read(gate: &Gate, action: &str, input: Value) -> akasha_gate::Result<Value> {
-    read_from(gate, "hub", action, input).await
+/// The same, with a hook that leaves every call to the test.
+async fn judged_hub() -> (Arc<Judge>, Hub, Desk, Gate) {
+    let judge = Judge::open("judge", &[About::Out]);
+    let (hub, desk, gate) = hub_with(|desk| desk.with(&judge)).await;
+    (judge, hub, desk, gate)
 }
 
-fn to_do(action: &str, input: Value) -> Value {
-    act_in("hub", action, input)
+async fn read(gate: &Gate, tool: &str, input: Value) -> Result<Value, String> {
+    read_from(gate, "hub", tool, input).await
 }
 
-/// Has it done with the person's leave, and returns the request.
-async fn done(gate: &Gate, action: &str, input: Value) -> Value {
-    let run = run_for_task(gate, "t1").await;
-    let request = asked(gate, &run, to_do(action, input)).await;
-    approve(gate, &request).await;
-    until_state(gate, &request["id"], "done").await["request"].clone()
+/// Each time another call, though it says the same.
+fn to_do(tool: &str, input: Value) -> akasha_gate_core::Request {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let key = CALLS.fetch_add(1, Ordering::Relaxed).to_string();
+    request("hub", tool, &key, input)
 }
 
-async fn refused(gate: &Gate, action: &str, input: Value) -> &'static str {
-    let run = run_for_task(gate, "t1").await;
-    code(gate.call(&run, &to_do(action, input)).await)
+/// Has it done, and returns the call.
+async fn done(gate: &Gate, tool: &str, input: Value) -> Value {
+    let call = act(gate, &run_for_task(gate, "t1"), to_do(tool, input)).await;
+    until_state(gate, &call, "done").await
 }
 
-async fn never(gate: &Gate, target: &str) {
-    let rule = json!({ "op": "never", "account": "hub", "action": "*", "to": [target] });
-    person(gate, rule).await.unwrap();
+/// Begins a call and returns it with the question about it.
+async fn begun(gate: &Gate, judge: &Judge, tool: &str, input: Value) -> (Value, Put) {
+    let call = begin(gate, &run_for_task(gate, "t1"), to_do(tool, input)).await;
+    (call, judge.next().await)
+}
+
+fn known(put: &Put) -> Value {
+    match &put.question.about {
+        Asked::Out(call) => json!(call.known),
+        _ => unreachable!(),
+    }
+}
+
+/// Waits until Gate has looked for what it cannot know about.
+async fn not_found(gate: &Gate, call: &Value) {
+    let told = outcome(gate).await;
+    assert_eq!(told["body"]["call"], call["id"]);
+    assert_eq!(told["body"]["state"], "unknown");
+    assert_eq!(shown(gate, call)["state"], "unknown");
 }
 
 fn at_12(more: Value) -> Value {
@@ -59,8 +84,8 @@ fn at_12(more: Value) -> Value {
 #[tokio::test]
 async fn it_connects_as_the_person_and_says_whom() {
     let (_hub, _desk, gate) = hub().await;
-    let accounts = person(&gate, json!({ "op": "accounts" })).await.unwrap();
-    assert_eq!(accounts["accounts"][0]["signed_in"]["user"], RIN);
+    let signed_in = gate.accounts().remove(0).signed_in;
+    assert_eq!(signed_in.person.unwrap().name.unwrap(), RIN);
 }
 
 #[tokio::test]
@@ -99,25 +124,25 @@ async fn what_was_there_before_is_no_news_and_what_comes_after_is() {
     hub.notify(new, "subscribed", now());
     hub.comment(old, MIKA, "said just now", now());
     hub.notify(old, "mention", now());
-    let made = arrival(&gate, |one| one["what"] == "created").await;
+    let made = arrival(&gate, |one| one["body"]["what"] == "created").await;
     assert_eq!(made["kind"], "change");
     assert_eq!(made["service"], "github");
-    assert_eq!(made["item"]["name"], "acme/press#12");
-    assert_eq!(made["item"]["kind"], "issue");
-    assert_eq!(made["item"]["title"], "New paper");
+    assert_eq!(made["body"]["item"]["name"], "acme/press#12");
+    assert_eq!(made["body"]["item"]["kind"], "issue");
+    assert_eq!(made["body"]["item"]["title"], "New paper");
     assert_eq!(
-        made["place"],
-        json!({ "id": "repo:3", "name": "acme/press" })
+        made["body"]["place"],
+        json!({ "id": "repo:3", "name": "acme/press", "within": ["owner:100"] })
     );
-    assert_eq!(made["text"], "About New paper");
+    assert_eq!(made["body"]["text"], "About New paper");
     ids_tell_nothing(&made, &["paper", MIKA, "acme"]);
-    assert_eq!(made["user_name"], MIKA);
-    assert_eq!(made["by"], "other");
-    assert_eq!(made["for_person"], false);
-    let said = arrival(&gate, |one| one["what"] == "commented").await;
-    assert_eq!(said["text"], "said just now");
-    assert_eq!(said["for_person"], true);
-    assert_eq!(said["reason"], "mention");
+    assert_eq!(made["provenance"]["name"], MIKA);
+    assert_eq!(made["body"]["by"], "other");
+    assert_eq!(made["body"]["for_person"], false);
+    let said = arrival(&gate, |one| one["body"]["what"] == "commented").await;
+    assert_eq!(said["body"]["text"], "said just now");
+    assert_eq!(said["body"]["for_person"], true);
+    assert_eq!(said["body"]["reason"], "mention");
     a_while().await;
     assert_eq!(arrivals(&gate).await.len(), 2);
 }
@@ -128,12 +153,12 @@ async fn nothing_that_arrives_is_the_persons_word_not_even_their_own() {
     let issue = hub.issue("acme/press", 12, RIN, "Paper", now());
     hub.comment(issue, "helper[bot]", "beep", now());
     hub.notify(issue, "author", now());
-    let made = arrival(&gate, |one| one["what"] == "created").await;
-    assert_eq!(made["by"], "person");
-    assert_eq!(made["person"], false);
-    assert!(made.get("conversation").is_none());
-    let said = arrival(&gate, |one| one["what"] == "commented").await;
-    assert_eq!(said["by"], Value::Null);
+    let made = arrival(&gate, |one| one["body"]["what"] == "created").await;
+    assert_eq!(made["body"]["by"], "person");
+    assert_eq!(made["provenance"]["who"], "unknown");
+    assert!(made["body"].get("conversation").is_none());
+    let said = arrival(&gate, |one| one["body"]["what"] == "commented").await;
+    assert_eq!(said["body"]["by"], Value::Null);
 }
 
 #[tokio::test]
@@ -143,10 +168,13 @@ async fn a_change_nothing_else_explains_arrives_as_one() {
     hub.change(issue, |one| one.assignees.push(RIN.into()));
     hub.notify(issue, "assign", now());
     let changed = arrival(&gate, |_| true).await;
-    assert_eq!(changed["what"], "changed");
-    assert_eq!(changed["user"], Value::Null);
-    assert_eq!(changed["for_person"], true);
-    assert_eq!(changed["item"]["assignees"][0]["is_the_person"], true);
+    assert_eq!(changed["body"]["what"], "changed");
+    assert_eq!(changed["provenance"]["user"], Value::Null);
+    assert_eq!(changed["body"]["for_person"], true);
+    assert_eq!(
+        changed["body"]["item"]["assignees"][0]["is_the_person"],
+        true
+    );
 }
 
 #[tokio::test]
@@ -160,8 +188,11 @@ async fn an_assignment_minutes_after_a_comment_is_not_taken_for_it() {
     hub.change(issue, |one| one.assignees.push(RIN.into()));
     hub.notify(issue, "assign", now());
     let gate = desk.gate().await;
-    let changed = arrival(&gate, |one| one["what"] == "changed").await;
-    assert_eq!(changed["item"]["assignees"][0]["is_the_person"], true);
+    let changed = arrival(&gate, |one| one["body"]["what"] == "changed").await;
+    assert_eq!(
+        changed["body"]["item"]["assignees"][0]["is_the_person"],
+        true
+    );
 }
 
 #[tokio::test]
@@ -172,9 +203,9 @@ async fn one_issue_github_fails_on_does_not_hold_up_the_others() {
     hub.notify(broken, "mention", now());
     let other = hub.issue("acme/press", 14, MIKA, "Ink", now());
     hub.notify(other, "subscribed", now());
-    arrival(&gate, |one| one["item"]["title"] == "Ink").await;
-    let unopened = arrival(&gate, |one| one["item"]["title"] == "Paper").await;
-    assert_eq!(unopened["what"], "changed");
+    arrival(&gate, |one| one["body"]["item"]["title"] == "Ink").await;
+    let unopened = arrival(&gate, |one| one["body"]["item"]["title"] == "Paper").await;
+    assert_eq!(unopened["body"]["what"], "changed");
 }
 
 #[tokio::test]
@@ -187,10 +218,10 @@ async fn closing_arrives_beside_the_comment_that_came_with_it() {
         one.closed = Some((now(), MIKA.into()));
     });
     hub.notify(issue, "author", now());
-    arrival(&gate, |one| one["what"] == "commented").await;
-    let closed = arrival(&gate, |one| one["what"] == "changed").await;
-    assert_eq!(closed["item"]["closed"], true);
-    assert_eq!(closed["user_name"], MIKA);
+    arrival(&gate, |one| one["body"]["what"] == "commented").await;
+    let closed = arrival(&gate, |one| one["body"]["what"] == "changed").await;
+    assert_eq!(closed["body"]["item"]["closed"], true);
+    assert_eq!(closed["provenance"]["name"], MIKA);
 }
 
 #[tokio::test]
@@ -211,11 +242,11 @@ async fn a_review_and_a_comment_on_code_arrive_for_a_pull_request() {
     hub.comment(pull, MIKA, "too thick here", now());
     hub.room.lock().unwrap().comments[0].on_code = true;
     hub.notify(pull, "author", now());
-    let approved = arrival(&gate, |one| one["what"] == "approved").await;
-    assert_eq!(approved["item"]["kind"], "pull_request");
-    assert_eq!(approved["reason"], "author");
-    let said = arrival(&gate, |one| one["what"] == "commented").await;
-    assert_eq!(said["text"], "too thick here");
+    let approved = arrival(&gate, |one| one["body"]["what"] == "approved").await;
+    assert_eq!(approved["body"]["item"]["kind"], "pull_request");
+    assert_eq!(approved["body"]["reason"], "author");
+    let said = arrival(&gate, |one| one["body"]["what"] == "commented").await;
+    assert_eq!(said["body"]["text"], "too thick here");
     a_while().await;
     assert_eq!(arrivals(&gate).await.len(), 2);
 }
@@ -233,9 +264,9 @@ async fn what_is_neither_issue_nor_pull_request_arrives_as_the_notice_says_it() 
         updated: now(),
     });
     let found = arrival(&gate, |_| true).await;
-    assert_eq!(found["what"], "changed");
-    assert_eq!(found["item"]["kind"], "release");
-    assert_eq!(found["item"]["title"], "Second edition");
+    assert_eq!(found["body"]["what"], "changed");
+    assert_eq!(found["body"]["item"]["kind"], "release");
+    assert_eq!(found["body"]["item"]["title"], "Second edition");
 }
 
 #[tokio::test]
@@ -249,40 +280,6 @@ async fn an_unchanged_notice_is_not_opened_again() {
     let asked = hub.asked("/issues/12");
     a_while().await;
     assert_eq!(hub.asked("/issues/12"), asked);
-}
-
-#[tokio::test]
-async fn never_for_an_owner_hides_what_changes_and_what_is_read_there() {
-    let (hub, _desk, gate) = hub().await;
-    never(&gate, "acme").await;
-    let hidden = hub.issue("acme/payroll", 1, MIKA, "Paper pay", now());
-    let shown = hub.issue("elsewhere/open", 2, MIKA, "Paper open", now());
-    for issue in [hidden, shown] {
-        hub.change(issue, |one| one.assignees.push(RIN.into()));
-        hub.notify(issue, "mention", now());
-    }
-    arrival(&gate, |_| true).await;
-    a_while().await;
-    let arrived = arrivals(&gate).await;
-    assert!(
-        arrived
-            .iter()
-            .all(|one| one["place"]["name"] == "elsewhere/open")
-    );
-    let one = json!({ "in": "acme/payroll", "number": "1" });
-    for action in ["issue.get", "comments.list"] {
-        assert_eq!(code(read(&gate, action, one.clone()).await), "forbidden");
-    }
-    for (action, input) in [
-        ("issues.search", json!({ "query": "Paper" })),
-        ("issues.list", json!({})),
-        ("notifications.list", json!({})),
-        ("repositories.list", json!({})),
-    ] {
-        let found = read(&gate, action, input).await.unwrap().to_string();
-        assert!(found.contains("elsewhere/open"), "{action}: {found}");
-        assert!(!found.contains("acme"), "{action}: {found}");
-    }
 }
 
 #[tokio::test]
@@ -320,45 +317,42 @@ async fn a_pull_request_tells_where_it_goes_and_who_is_to_review() {
 }
 
 #[tokio::test]
-async fn a_comment_goes_out_in_the_persons_name_once_they_agree() {
-    let (hub, _desk, gate) = hub().await;
+async fn a_comment_goes_out_in_the_persons_name_once_its_hook_agrees() {
+    let (judge, hub, _desk, gate) = judged_hub().await;
     let issue = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Take 90 g, @mika" }));
-    let request = asked(&gate, &run, to_do("comment.post", input)).await;
-    let found = shown(&gate, &request).await;
-    assert_eq!(found["class"], "reaching");
-    assert_eq!(found["target"]["name"], "acme/press");
+    let (call, put) = begun(&gate, &judge, "comment.post", input).await;
+    let found = known(&put);
+    assert_eq!(found["reaches_others"], true);
+    assert_eq!(found["targets"][0]["name"], "acme/press");
     assert_eq!(found["reach"]["people"], 2);
     assert_eq!(found["reach"]["outside"], 1);
     assert_eq!(found["reach"]["public"], false);
-    assert_eq!(found["as"], "person");
-    assert_eq!(found["notifies"], json!(["@mika"]));
+    assert_eq!(found["acts_as"], "person");
+    assert_eq!(found["notifies"], json!([{ "id": "mika", "name": null }]));
     let summary = found["summary"].as_str().unwrap();
     assert!(summary.contains("in your name"), "{summary}");
     assert_eq!(hub.room.lock().unwrap().comments.len(), 0);
-    approve(&gate, &request).await;
-    until_state(&gate, &request["id"], "done").await;
+    put.pass();
+    until_state(&gate, &call, "done").await;
     assert_eq!(
         hub.room.lock().unwrap().comments[0].body,
         "Take 90 g, @mika"
     );
     // It comes back as Gate's own doing.
     hub.notify(issue, "comment", now());
-    let own = arrival(&gate, |one| one["what"] == "commented").await;
-    assert_eq!(own["own"], request["id"]);
+    let own = arrival(&gate, |one| one["body"]["what"] == "commented").await;
+    assert_eq!(own["provenance"]["call"], call["id"]);
 }
 
 #[tokio::test]
-async fn the_person_can_put_their_own_words_in_a_comment() {
-    let (hub, _desk, gate) = hub().await;
+async fn a_hook_can_put_other_words_in_a_comment() {
+    let (judge, hub, _desk, gate) = judged_hub().await;
     hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Take 90 g" }));
-    let request = asked(&gate, &run, to_do("comment.post", input)).await;
-    let answer = json!({ "op": "approve", "request": request["ref"], "text": "Take 80 g" });
-    person(&gate, answer).await.unwrap();
-    until_state(&gate, &request["id"], "done").await;
+    let (call, put) = begun(&gate, &judge, "comment.post", input).await;
+    put.answer(rewrite(at_12(json!({ "text": "Take 80 g" }))));
+    until_state(&gate, &call, "done").await;
     assert_eq!(hub.room.lock().unwrap().comments[0].body, "Take 80 g");
 }
 
@@ -376,10 +370,10 @@ async fn an_issue_is_made_with_labels_and_assignees() {
     // What others do to it later is known to belong to that work.
     hub.comment(made.id, MIKA, "ordered", now());
     hub.notify(made.id, "author", now());
-    let said = arrival(&gate, |one| one["what"] == "commented").await;
-    assert_eq!(said["about"]["request"], request["id"]);
-    let own = arrival(&gate, |one| one["what"] == "created").await;
-    assert_eq!(own["own"], request["id"]);
+    let said = arrival(&gate, |one| one["body"]["what"] == "commented").await;
+    assert_eq!(said["body"]["about"]["call"], request["id"]);
+    let own = arrival(&gate, |one| one["body"]["what"] == "created").await;
+    assert_eq!(own["provenance"]["call"], request["id"]);
 }
 
 #[tokio::test]
@@ -392,7 +386,11 @@ async fn labels_and_assignees_github_would_drop_or_invent_are_refused_before() {
     ] {
         let mut input = json!({ "in": place, "title": "Paper" });
         input[field] = value.into();
-        assert_eq!(refused(&gate, "issue.create", input).await, why);
+        let run = run_for_task(&gate, "t1");
+        assert_eq!(
+            refused(&gate, &run, to_do("issue.create", input)).await,
+            why
+        );
     }
 }
 
@@ -414,8 +412,8 @@ async fn an_issue_is_changed_closed_and_opened_again() {
     assert_eq!(issue().state, "closed");
     assert_eq!(issue().state_reason.as_deref(), Some("not_planned"));
     hub.notify(id, "subscribed", now());
-    let own = arrival(&gate, |one| one["what"] == "changed").await;
-    assert_eq!(own["own"], closed["id"]);
+    let own = arrival(&gate, |one| one["body"]["what"] == "changed").await;
+    assert_eq!(own["provenance"]["call"], closed["id"]);
     done(&gate, "issue.reopen", at_12(json!({}))).await;
     assert_eq!(issue().state, "open");
     done(&gate, "labels.add", at_12(json!({ "labels": "bug" }))).await;
@@ -431,15 +429,14 @@ async fn an_issue_is_changed_closed_and_opened_again() {
 
 #[tokio::test]
 async fn what_somebody_changed_meanwhile_is_not_written_over() {
-    let (hub, _desk, gate) = hub().await;
+    let (judge, hub, _desk, gate) = judged_hub().await;
     let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Shorter" }));
-    let request = asked(&gate, &run, to_do("issue.update", input)).await;
+    let (call, put) = begun(&gate, &judge, "issue.update", input).await;
     hub.change(id, |one| one.body = "Much longer".into());
-    approve(&gate, &request).await;
-    let failed = until_state(&gate, &request["id"], "failed").await;
-    assert_eq!(failed["request"]["why"], "changed_meanwhile");
+    put.pass();
+    let failed = until_state(&gate, &call, "failed").await;
+    assert_eq!(failed["code"], "changed_meanwhile");
     assert_eq!(hub.room.lock().unwrap().issues[0].body, "Much longer");
 }
 
@@ -454,73 +451,70 @@ async fn a_pull_request_is_commented_on_and_never_closed_or_merged() {
         ("pull.merge", "unknown_action"),
         ("issue.delete", "unknown_action"),
     ] {
-        assert_eq!(refused(&gate, action, at_12(json!({}))).await, why);
+        let run = run_for_task(&gate, "t1");
+        assert_eq!(
+            refused(&gate, &run, to_do(action, at_12(json!({})))).await,
+            why
+        );
     }
     done(&gate, "comment.post", at_12(json!({ "text": "Good" }))).await;
 }
 
 #[tokio::test]
 async fn an_answer_that_was_lost_is_looked_for_and_nothing_is_done_twice() {
-    let (hub, _desk, gate) = hub().await;
+    let (judge, hub, _desk, gate) = judged_hub().await;
     let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
     // The same words, said by somebody else and long ago.
     hub.comment(id, RIN, "Take 90 g", ago(60));
     hub.comment(id, MIKA, "Take 90 g", now());
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Take 90 g" }));
-    let request = asked(&gate, &run, to_do("comment.post", input)).await;
+    let (call, put) = begun(&gate, &judge, "comment.post", input).await;
     hub.room.lock().unwrap().fault = Some(Fault::LosesTheAnswer);
-    approve(&gate, &request).await;
-    until_state(&gate, &request["id"], "done").await;
+    put.pass();
+    until_state(&gate, &call, "done").await;
     assert_eq!(hub.room.lock().unwrap().comments.len(), 3);
     hub.notify(id, "comment", now());
-    let own = arrival(&gate, |one| one["by"] == "person").await;
-    assert_eq!(own["own"], request["id"]);
+    let own = arrival(&gate, |one| one["body"]["by"] == "person").await;
+    assert_eq!(own["provenance"]["call"], call["id"]);
 }
 
 #[tokio::test]
 async fn what_was_not_done_is_not_taken_for_done() {
-    let (hub, _desk, gate) = hub().await;
+    let (judge, hub, _desk, gate) = judged_hub().await;
     hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
-    let run = run_for_task(&gate, "t1").await;
-    let request = asked(&gate, &run, to_do("issue.close", at_12(json!({})))).await;
+    let (call, put) = begun(&gate, &judge, "issue.close", at_12(json!({}))).await;
     hub.room.lock().unwrap().fault = Some(Fault::Breaks);
-    approve(&gate, &request).await;
-    eventually("Gate has looked", async || {
-        let found = shown(&gate, &request).await;
-        (found["state"] == "unknown" && found["why"] == "not_found").then_some(())
-    })
-    .await;
+    put.pass();
+    not_found(&gate, &call).await;
     assert_eq!(hub.room.lock().unwrap().issues[0].state, "open");
 }
 
 #[tokio::test]
-async fn a_repository_that_became_another_gets_nothing() {
-    let (hub, _desk, gate) = hub().await;
+async fn a_repository_that_became_another_is_asked_about_anew() {
+    let (judge, hub, desk, gate) = judged_hub().await;
     hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Take 90 g" }));
-    let request = asked(&gate, &run, to_do("comment.post", input)).await;
+    let (call, put) = begun(&gate, &judge, "comment.post", input).await;
     hub.room.lock().unwrap().repos[0].id = 77;
-    approve(&gate, &request).await;
-    let failed = until_state(&gate, &request["id"], "failed").await;
-    assert_eq!(failed["request"]["why"], "target_gone");
+    desk.watch.turn(SignedDuration::from_mins(2));
+    put.pass();
+    let found = known(&judge.next().await);
+    assert_eq!(found["targets"][0]["id"], "repo:77");
+    assert_eq!(shown(&gate, &call)["round"], 2);
+    assert!(hub.room.lock().unwrap().comments.is_empty());
 }
 
 #[tokio::test]
 async fn a_repository_made_public_is_asked_about_again() {
-    let (hub, _desk, gate) = hub().await;
+    let (judge, hub, desk, gate) = judged_hub().await;
     hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Take 90 g" }));
-    let request = asked(&gate, &run, to_do("comment.post", input)).await;
+    let (call, put) = begun(&gate, &judge, "comment.post", input).await;
     hub.room.lock().unwrap().repos[0].private = false;
-    approve(&gate, &request).await;
-    let found = eventually("it is asked again", async || {
-        let found = shown(&gate, &request).await;
-        (found["why"] == "reach_grew").then_some(found)
-    })
-    .await;
+    desk.watch.turn(SignedDuration::from_mins(2));
+    put.pass();
+    let found = known(&judge.next().await);
+    assert_eq!(shown(&gate, &call)["round"], 2);
     assert_eq!(found["reach"]["public"], true);
     let kind = found["reach"]["kind"].as_str().unwrap();
     assert!(kind.contains("everyone on the internet"), "{kind}");
@@ -541,7 +535,7 @@ async fn once_github_wants_rest_it_is_left_alone() {
     a_while().await;
     assert_eq!(hub.asked(""), asked);
     let why = read(&gate, "repositories.list", json!({})).await;
-    assert_eq!(code(why), "service_unreachable");
+    assert_eq!(why.unwrap_err(), "service_unreachable");
 }
 
 #[tokio::test]
@@ -552,7 +546,7 @@ async fn what_happened_while_gate_was_away_arrives_later() {
     let issue = hub.issue("acme/press", 12, MIKA, "Paper", now());
     hub.notify(issue, "subscribed", now());
     let gate = desk.gate().await;
-    arrival(&gate, |one| one["what"] == "created").await;
+    arrival(&gate, |one| one["body"]["what"] == "created").await;
     assert!(arrivals(&gate).await.iter().all(|one| one["kind"] != "gap"));
 }
 
@@ -574,13 +568,11 @@ async fn more_than_gate_takes_at_once_leaves_a_gap() {
             updated: at,
         }));
     let gap = eventually("a gap", async || {
-        let asked = json!({ "op": "arrivals", "limit": 500 });
-        let found = akasha(&gate, asked).await.unwrap()["arrivals"].clone();
-        let mut found = found.as_array().unwrap().clone().into_iter();
+        let mut found = arrivals(&gate).await.into_iter();
         found.find(|one| one["kind"] == "gap")
     })
     .await;
-    let to: Timestamp = gap["to"].as_str().unwrap().parse().unwrap();
+    let to: Timestamp = gap["body"]["to"].as_str().unwrap().parse().unwrap();
     assert!(to >= at);
 }
 
@@ -593,10 +585,13 @@ async fn more_comments_than_gate_takes_at_once_leave_a_gap() {
     }
     hub.notify(id, "subscribed", now());
     eventually("a gap", async || {
-        let all = json!({ "op": "arrivals", "limit": 2000 });
-        let found = akasha(&gate, all).await.unwrap();
-        let mut found = found["arrivals"].as_array().unwrap().iter();
-        found.any(|one| one["kind"] == "gap").then_some(())
+        let (gaps, comments): (Vec<Value>, _) = arrivals(&gate)
+            .await
+            .into_iter()
+            .partition(|one| one["kind"] == "gap");
+        // As many as are shown at once are in front of it.
+        comments.iter().for_each(|one| confirm(&gate, one));
+        (!gaps.is_empty()).then_some(())
     })
     .await;
 }
@@ -609,44 +604,56 @@ async fn a_change_seconds_after_a_comment_that_arrived_arrives_too() {
     hub.comment(id, MIKA, "who takes it?", at);
     hub.change(id, |one| one.updated = at);
     hub.notify(id, "comment", at);
-    arrival(&gate, |one| one["what"] == "commented").await;
+    arrival(&gate, |one| one["body"]["what"] == "commented").await;
     let later = at + SignedDuration::from_secs(5);
     hub.change(id, |one| {
         one.updated = later;
         one.assignees.push(RIN.into());
     });
     hub.notify(id, "assign", later);
-    let changed = arrival(&gate, |one| one["what"] == "changed").await;
-    assert_eq!(changed["item"]["assignees"][0]["is_the_person"], true);
+    let changed = arrival(&gate, |one| one["body"]["what"] == "changed").await;
+    assert_eq!(
+        changed["body"]["item"]["assignees"][0]["is_the_person"],
+        true
+    );
 }
 
 #[tokio::test]
 async fn what_the_person_wrote_just_before_is_not_taken_for_what_was_sent() {
-    let (hub, _desk, gate) = hub().await;
+    let (judge, hub, _desk, gate) = judged_hub().await;
     let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
     hub.comment(id, RIN, "Take 90 g", ago(1));
     hub.comment(id, RIN, "Take 90 g", now());
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Take 90 g" }));
-    let request = asked(&gate, &run, to_do("comment.post", input)).await;
+    let (call, put) = begun(&gate, &judge, "comment.post", input).await;
     hub.room.lock().unwrap().fault = Some(Fault::Breaks);
-    approve(&gate, &request).await;
-    until_state(&gate, &request["id"], "unknown").await;
-    a_while().await;
-    assert_eq!(shown(&gate, &request).await["state"], "unknown");
+    put.pass();
+    not_found(&gate, &call).await;
 }
 
 #[tokio::test]
 async fn what_was_sent_is_found_by_the_clock_of_github() {
-    let (hub, _desk, gate) = hub().await;
+    let (judge, hub, _desk, gate) = judged_hub().await;
     hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
     hub.room.lock().unwrap().behind = SignedDuration::from_mins(20);
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Take 90 g" }));
-    let request = asked(&gate, &run, to_do("comment.post", input)).await;
+    let (call, put) = begun(&gate, &judge, "comment.post", input).await;
     hub.room.lock().unwrap().fault = Some(Fault::LosesTheAnswer);
-    approve(&gate, &request).await;
-    until_state(&gate, &request["id"], "done").await;
+    put.pass();
+    until_state(&gate, &call, "done").await;
+}
+
+#[tokio::test]
+async fn searches_for_other_words_are_other_calls() {
+    let (_judge, _hub, _desk, gate) = judged_hub().await;
+    let run = run_for_task(&gate, "t1");
+    let mut calls = Vec::new();
+    for words in ["ink", "paper", "ink"] {
+        let search = to_do("issues.search", json!({ "query": words }));
+        calls.push(begin(&gate, &run, search).await["id"].clone());
+    }
+    assert_ne!(calls[0], calls[1]);
+    assert_eq!(calls[0], calls[2]);
 }
 
 #[tokio::test]
@@ -656,20 +663,20 @@ async fn what_was_searched_for_is_not_in_the_record() {
     read(&gate, "issues.search", query).await.unwrap();
     let record = person(&gate, json!({ "op": "record" })).await.unwrap();
     let kept = record["record"].as_array().unwrap();
-    assert!(kept.iter().any(|one| one["event"] == "read"));
+    assert!(kept.iter().any(|one| one["tool"] == "issues.search"));
     assert!(!record.to_string().contains("wages"));
 }
 
 struct Nothing;
 
 impl Memory for Nothing {
-    fn recall(&self, _item: &str) -> akasha_gate::Result<Option<String>> {
+    fn recall(&self, _item: &str) -> Result<Option<String>> {
         Ok(None)
     }
-    fn remember(&self, _item: &str, _what: &str) -> akasha_gate::Result<()> {
+    fn remember(&self, _item: &str, _what: &str) -> Result<()> {
         Ok(())
     }
-    fn forget(&self, _item: &str, _what: &str) -> akasha_gate::Result<()> {
+    fn forget(&self, _item: &str, _what: &str) -> Result<()> {
         Ok(())
     }
 }
@@ -683,10 +690,10 @@ struct Forgetful {
 }
 
 impl Ear for Forgetful {
-    fn position(&self) -> akasha_gate::Result<Option<String>> {
+    fn position(&self) -> Result<Option<String>> {
         Ok(self.position.lock().unwrap().clone())
     }
-    fn changed(&self, changes: Vec<Change>) -> akasha_gate::Result<()> {
+    fn changed(&self, changes: Vec<Change>) -> Result<()> {
         if changes.is_empty() {
             return Ok(());
         }
@@ -697,23 +704,23 @@ impl Ear for Forgetful {
         self.kept.lock().unwrap().extend(kept);
         Ok(())
     }
-    fn caught_up(&self, until: &str) -> akasha_gate::Result<()> {
+    fn caught_up(&self, until: &str) -> Result<()> {
         *self.position.lock().unwrap() = Some(until.into());
         Ok(())
     }
-    fn arrived(&self, _: Vec<Arrival>) -> akasha_gate::Result<()> {
+    fn arrived(&self, _: Vec<Arrival>) -> Result<()> {
         Ok(())
     }
-    fn connected(&self) -> akasha_gate::Result<Option<String>> {
+    fn connected(&self) -> Result<Option<String>> {
         self.position()
     }
-    fn resumed(&self) -> akasha_gate::Result<()> {
+    fn resumed(&self) -> Result<()> {
         Ok(())
     }
-    fn skipped(&self, _: Timestamp, _: Timestamp) -> akasha_gate::Result<()> {
+    fn skipped(&self, _: Timestamp, _: Timestamp) -> Result<()> {
         Ok(())
     }
-    fn missed(&self, _: &str) -> akasha_gate::Result<()> {
+    fn missed(&self, _: &str) -> Result<()> {
         Ok(())
     }
     fn heard(&self) {}
@@ -757,20 +764,17 @@ async fn what_could_not_be_kept_is_handed_over_again() {
 
 #[tokio::test]
 async fn where_more_was_said_than_gate_looks_through_nothing_is_taken_for_what_was_sent() {
-    let (hub, _desk, gate) = hub().await;
+    let (judge, hub, _desk, gate) = judged_hub().await;
     let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
     for number in 0..1000 {
         hub.comment(id, MIKA, &format!("word {number}"), ago(10));
     }
     hub.comment(id, RIN, "Take 90 g", now());
-    let run = run_for_task(&gate, "t1").await;
     let input = at_12(json!({ "text": "Take 90 g" }));
-    let request = asked(&gate, &run, to_do("comment.post", input)).await;
+    let (call, put) = begun(&gate, &judge, "comment.post", input).await;
     hub.room.lock().unwrap().fault = Some(Fault::Breaks);
-    approve(&gate, &request).await;
-    until_state(&gate, &request["id"], "unknown").await;
-    a_while().await;
-    assert_eq!(shown(&gate, &request).await["state"], "unknown");
+    put.pass();
+    not_found(&gate, &call).await;
 }
 
 #[tokio::test]
@@ -782,7 +786,7 @@ async fn what_is_said_in_the_second_of_a_look_arrives_with_the_next() {
     for text in ["who takes it?", "never mind"] {
         hub.comment(id, MIKA, text, at);
         hub.notify(id, "comment", at);
-        arrival(&gate, |one| one["text"] == text).await;
+        arrival(&gate, |one| one["body"]["text"] == text).await;
     }
     a_while().await;
     assert_eq!(arrivals(&gate).await.len(), 2);
@@ -798,9 +802,9 @@ async fn a_change_of_somebody_else_is_never_taken_for_gates_own() {
     let input = at_12(json!({ "assignees": MIKA }));
     done(&gate, "assignees.add", input).await;
     hub.notify(id, "subscribed", now());
-    let found = arrival(&gate, |one| one["what"] == "changed").await;
-    assert_eq!(found["item"]["title"], "Thin paper");
-    assert_eq!(found.get("own"), None);
+    let found = arrival(&gate, |one| one["body"]["what"] == "changed").await;
+    assert_eq!(found["body"]["item"]["title"], "Thin paper");
+    assert_eq!(found["provenance"]["call"], Value::Null);
 }
 
 #[tokio::test]
@@ -810,8 +814,8 @@ async fn a_change_only_gate_made_is_marked() {
     let input = at_12(json!({ "assignees": MIKA }));
     let request = done(&gate, "assignees.add", input).await;
     hub.notify(id, "subscribed", now());
-    let own = arrival(&gate, |one| one["what"] == "changed").await;
-    assert_eq!(own["own"], request["id"]);
+    let own = arrival(&gate, |one| one["body"]["what"] == "changed").await;
+    assert_eq!(own["provenance"]["call"], request["id"]);
 }
 
 #[tokio::test]
@@ -830,25 +834,28 @@ async fn what_somebody_changes_while_gate_does_is_not_gates_own() {
         ),
         ("comment.post", json!({ "text": "90 g" }), 4, "commented"),
     ] {
-        let (hub, _desk, gate) = hub().await;
+        let (judge, hub, _desk, gate) = judged_hub().await;
         let id = hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
-        let run = run_for_task(&gate, "t1").await;
-        let request = asked(&gate, &run, to_do(action, at_12(input))).await;
+        let (call, put) = begun(&gate, &judge, action, at_12(input)).await;
         let theirs = move |room: &mut Room| {
             let found = room.issues.iter_mut().find(|one| one.id == id).unwrap();
             found.title = "Thin paper".into();
             found.updated = now();
         };
         hub.room.lock().unwrap().meanwhile = Some(("/issues/12".into(), times, Box::new(theirs)));
-        approve(&gate, &request).await;
-        until_state(&gate, &request["id"], "done").await;
+        put.pass();
+        until_state(&gate, &call, "done").await;
         assert!(hub.room.lock().unwrap().meanwhile.is_none(), "{action}");
         hub.notify(id, "subscribed", now());
-        let unmarked = |one: &Value| one["what"] == "changed" && one.get("own").is_none();
+        let unmarked =
+            |one: &Value| one["body"]["what"] == "changed" && one["provenance"]["call"].is_null();
         arrival(&gate, unmarked).await;
         if action == "comment.post" || action == "issue.close" {
-            let own = arrival(&gate, |one| one["own"] == request["id"]).await;
-            assert_eq!(own["what"], what);
+            let own = arrival(&gate, |one| {
+                one["kind"] == "change" && one["provenance"]["call"] == call["id"]
+            })
+            .await;
+            assert_eq!(own["body"]["what"], what);
         }
     }
 }
@@ -866,6 +873,6 @@ async fn what_others_did_is_not_gates_own_after_a_restart_either() {
     drop(gate);
     hub.notify(id, "subscribed", now());
     let gate = desk.gate().await;
-    let found = arrival(&gate, |one| one["what"] == "changed").await;
-    assert_eq!(found.get("own"), None);
+    let found = arrival(&gate, |one| one["body"]["what"] == "changed").await;
+    assert_eq!(found["provenance"]["call"], Value::Null);
 }

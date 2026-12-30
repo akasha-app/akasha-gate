@@ -7,7 +7,7 @@ target=${2:-$host}
 [[ $tag == v* ]] || { echo "Expected a v-prefixed tag" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp -R Cargo.toml Cargo.lock src crates skills "$work/"
+cp -R Cargo.toml Cargo.lock src crates "$work/"
 perl scripts/stamp-version.pl "${tag#v}" "$work"
 
 name=akasha-gate-$tag-$target
@@ -22,7 +22,7 @@ cargo "${build[@]}" --release --locked --bin akasha-gate \
 dir=$work/$name
 mkdir -p "$dir" dist
 cp "$out/akasha-gate" LICENSE README.md "$dir/"
-cp -R skills docs "$dir/"
+cp -R docs "$dir/"
 # Nothing starts a cross-built binary here, so see at least that it links only
 # what every Mac has, not a library of the shell it was built in, and that it
 # starts on every version of macOS a natively built one does: cargo-zigbuild
