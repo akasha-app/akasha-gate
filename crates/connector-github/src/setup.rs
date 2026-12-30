@@ -72,7 +72,7 @@ impl Guide for GitHub {
                 [
                     ("client_id", client_id),
                     ("redirect_uri", back),
-                    ("scope", "repo"),
+                    ("scope", "repo project"),
                     ("state", state),
                     ("code_challenge", &challenge),
                     ("code_challenge_method", "S256"),

@@ -13,8 +13,9 @@ use akasha_gate_connector::rest::{Answer, Rest, Trouble};
 use akasha_gate_connector::service::{Keys, Memory, Tool};
 use akasha_gate_connector_mcp::{Line, Server};
 use jiff::{SignedDuration, Timestamp};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -26,6 +27,10 @@ pub const TRADE: [&str; 3] = ["login", "oauth", "access_token"];
 pub const ENDED: &str = "sign_in_ended";
 /// How long after it could not be kept a token is put into the vault again.
 const AGAIN: Duration = Duration::from_millis(500);
+/// Where GitHub says what a token may do.
+pub const SCOPES: &str = "x-oauth-scopes";
+/// The token may not do it.
+pub const NOT_IN_SCOPE: &str = "not_in_scope";
 /// GitHub did not renew it now, for a reason that can pass.
 const NOT_RENEWED: &str = "not_renewed";
 
@@ -33,6 +38,12 @@ const NOT_RENEWED: &str = "not_renewed";
 /// of what was asked for.
 pub fn is_about_the_key(trouble: &Trouble) -> bool {
     matches!(trouble, Trouble::Refused(why) if ["unauthorized", ENDED, NOT_RENEWED].contains(why))
+}
+
+/// Whether one of these is among what GitHub granted.
+pub fn has_any(granted: &str, scopes: &[&str]) -> bool {
+    let mut granted = granted.split(',').map(str::trim);
+    granted.any(|one| scopes.contains(&one))
 }
 
 /// How long before its end a token is renewed. What is under way with it then
@@ -106,7 +117,7 @@ impl Held {
 
     fn written(&self) -> String {
         match self.renewal {
-            Some(_) => serde_json::json!(self).to_string(),
+            Some(_) => json!(self).to_string(),
             None => self.token.clone(),
         }
     }
@@ -147,6 +158,23 @@ impl Door {
     }
 }
 
+/// What is asked, so that it can be asked again with another token.
+enum Ask<'a> {
+    For(&'a [&'a str], &'a [(&'a str, &'a str)]),
+    Next(&'a str),
+    Query(&'a Value),
+}
+
+impl Ask<'_> {
+    async fn of(&self, rest: &Rest) -> Result<Answer, Trouble> {
+        match self {
+            Self::For(path, query) => rest.get(path, query).await,
+            Self::Next(address) => rest.follow(address).await,
+            Self::Query(body) => rest.send(Method::POST, &["graphql"], body).await,
+        }
+    }
+}
+
 pub struct Access(Arc<Inner>);
 
 struct Inner {
@@ -161,6 +189,8 @@ struct Inner {
     /// Whether GitHub did not take the token last. It is asked again all the
     /// same, since nothing says that this stays so.
     is_refused: AtomicBool,
+    /// What the token may do, as GitHub said it last with an answer.
+    scopes: Mutex<Option<String>>,
 }
 
 struct Now {
@@ -170,7 +200,12 @@ struct Now {
 }
 
 impl Access {
-    pub fn open(github: &GitHub, keys: &Keys, memory: Arc<dyn Memory>) -> Result<Self> {
+    pub fn open(
+        github: &GitHub,
+        keys: &Keys,
+        scopes: Option<String>,
+        memory: Arc<dyn Memory>,
+    ) -> Result<Self> {
         let door = Arc::new(Door::open(github, Held::of(keys)?, None)?);
         let kept = keys.get(KEY).to_owned();
         Ok(Self(Arc::new(Inner {
@@ -181,6 +216,7 @@ impl Access {
             renewing: tokio::sync::Mutex::default(),
             has_ended: AtomicBool::new(false),
             is_refused: AtomicBool::new(false),
+            scopes: Mutex::new(scopes),
         })))
     }
 
@@ -189,22 +225,44 @@ impl Access {
         self.0.has_ended.load(Ordering::SeqCst) || self.0.is_refused.load(Ordering::SeqCst)
     }
 
+    /// Whether the token may do one of these, unless GitHub has not said yet.
+    pub fn may(&self, scopes: &[&str]) -> Option<bool> {
+        let granted = self.0.scopes();
+        let granted = granted.as_ref()?;
+        Some(has_any(granted, scopes))
+    }
+
     pub async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Answer, Trouble> {
-        let door = self.door().await?;
-        let came = door.rest.get(path, query).await;
-        let came = match self.instead_of(&door, came.as_ref().err()).await? {
-            Some(door) => door.rest.get(path, query).await,
-            None => came,
-        };
-        self.0.note(&came);
-        came
+        self.asked(Ask::For(path, query)).await
     }
 
     pub async fn follow(&self, address: &str) -> Result<Answer, Trouble> {
+        self.asked(Ask::Next(address)).await
+    }
+
+    /// Asks a question over GraphQL. It must not change anything, since it can
+    /// be asked twice.
+    pub async fn query(&self, query: &str, given: Value) -> Result<Value, Trouble> {
+        let body = json!({ "query": query, "variables": given });
+        let mut answer = self.asked(Ask::Query(&body)).await?.body;
+        // It is refused with the status of a success.
+        let errors = answer["errors"].as_array().into_iter().flatten();
+        let mut kinds = errors.map(|error| error["type"].as_str().unwrap_or_default());
+        match kinds.next() {
+            None => Ok(answer["data"].take()),
+            Some("NOT_FOUND") => Err(Trouble::Refused("not_found")),
+            Some("INSUFFICIENT_SCOPES") => Err(Trouble::Refused(NOT_IN_SCOPE)),
+            Some("RATE_LIMITED" | "RATE_LIMIT") => Err(Trouble::Limited),
+            Some("FORBIDDEN") => Err(Trouble::Refused("forbidden")),
+            Some(_) => Err(Trouble::Unclear),
+        }
+    }
+
+    async fn asked(&self, ask: Ask<'_>) -> Result<Answer, Trouble> {
         let door = self.door().await?;
-        let came = door.rest.follow(address).await;
+        let came = ask.of(&door.rest).await;
         let came = match self.instead_of(&door, came.as_ref().err()).await? {
-            Some(door) => door.rest.follow(address).await,
+            Some(door) => ask.of(&door.rest).await,
             None => came,
         };
         self.0.note(&came);
@@ -304,7 +362,15 @@ impl Inner {
         true
     }
 
+    fn scopes(&self) -> MutexGuard<'_, Option<String>> {
+        self.scopes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn note(&self, came: &Result<Answer, Trouble>) {
+        let scopes = came.as_ref().ok().and_then(|came| came.header(SCOPES));
+        if let Some(scopes) = scopes {
+            *self.scopes() = Some(scopes.into());
+        }
         let is_refused = match came {
             Ok(_) => false,
             Err(Trouble::Refused(why)) => *why == "unauthorized",

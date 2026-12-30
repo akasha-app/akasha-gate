@@ -275,7 +275,10 @@ impl Gate {
         let seems_to_read = offered
             .map(|one| one.tool)
             .find(|one| one.name == tool)
-            .ok_or(GateError::UnknownAction)?
+            .ok_or_else(|| match live.service.lacks_for(&tool) {
+                Some(permission) => GateError::MissingPermission(permission.into()),
+                None => GateError::UnknownAction,
+            })?
             .reads_only
             == Some(true);
         let is_limited = matches!(caller, Caller::Run { .. } | Caller::Ai { .. });

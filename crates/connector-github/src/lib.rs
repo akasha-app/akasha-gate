@@ -20,6 +20,9 @@
 //! ends is renewed as [`access`] does it. `docs/try-github.md` tries the first
 //! and the last.
 //!
+//! Nothing about the boards of GitHub Projects was tried either.
+//! `docs/try-github.md` tries them.
+//!
 //! Nothing here relies on what is still open: whether what the person does
 //! themselves comes up in their notifications (within two minutes of making an
 //! issue nothing did), whether a label moves the time an issue was last
@@ -27,12 +30,13 @@
 //! `closed_at`.
 
 mod access;
+mod boards;
 mod calling;
 mod news;
 mod setup;
 mod tools;
 
-use access::{Access, Held};
+use access::{Access, Held, SCOPES, has_any};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::polling::{self, Opened};
 use akasha_gate_connector::rest::{Answer, Rest, Trouble};
@@ -92,7 +96,12 @@ impl GitHub {
 
     fn server(&self, token: &str) -> Result<Server> {
         let key = format!("Bearer {token}");
-        Server::new(&self.mcp, &[("authorization", &key)])
+        // They take the place of the default toolsets, which come first here.
+        let toolsets = (
+            "x-mcp-toolsets",
+            "context,repos,issues,pull_requests,users,copilot,projects",
+        );
+        Server::new(&self.mcp, &[("authorization", &key), toolsets])
     }
 
     /// Where tokens are given out.
@@ -117,6 +126,9 @@ struct Profile {
     /// The tools there were then.
     #[serde(default)]
     tools: Vec<Tool>,
+    /// What the token could do then.
+    #[serde(default)]
+    scopes: Option<String>,
 }
 
 impl Connector for GitHub {
@@ -149,8 +161,8 @@ impl Connector for GitHub {
             }
             let rest = self.rest(&token)?;
             let user = rest.get(&["user"], &[]).await?;
-            let granted = user.header("x-oauth-scopes").unwrap_or_default();
-            if !granted.split(',').any(|scope| scope.trim() == "repo") {
+            let granted = user.header(SCOPES).unwrap_or_default().to_owned();
+            if !has_any(&granted, &["repo"]) {
                 return Err(GateError::MissingPermission("repo".into()));
             }
             rest.get(&["notifications"], &[("per_page", "1")]).await?;
@@ -172,6 +184,7 @@ impl Connector for GitHub {
                     user: id,
                     login: login.into(),
                     tools,
+                    scopes: Some(granted),
                 }),
             })
         })
@@ -189,8 +202,8 @@ impl Connector for GitHub {
         Ok(Arc::new(Hub {
             account: account.into(),
             tools: Mutex::new(std::mem::take(&mut profile.tools)),
+            access: Access::open(self, &keys, profile.scopes.take(), Arc::clone(&memory))?,
             profile,
-            access: Access::open(self, &keys, Arc::clone(&memory))?,
             pace: self.pace,
             opened: Opened::with(memory),
             twins: Twins::default(),
@@ -329,6 +342,11 @@ impl Hub {
     }
 
     async fn find_target(&self, name: &str) -> Result<Target> {
+        if let ["users" | "orgs", owner, "projects", number] =
+            name.split('/').collect::<Vec<_>>()[..]
+        {
+            return Ok(self.board(owner, number).await?.target);
+        }
         if name.contains('/') {
             return Ok(self.repo(name).await?.target);
         }
@@ -493,6 +511,12 @@ impl Service for Hub {
 
     fn trouble(&self) -> Option<&'static str> {
         self.access.has_ended().then_some(access::ENDED)
+    }
+
+    fn lacks_for(&self, tool: &str) -> Option<&'static str> {
+        let needs = tools::needs(tool);
+        let is_missing = !needs.is_empty() && self.access.may(needs) == Some(false);
+        is_missing.then_some(boards::CHANGES)
     }
 
     fn acts_as(&self) -> ActsAs {

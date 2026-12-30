@@ -63,7 +63,7 @@ async fn one_click_connects_the_account_and_nothing_else_is_kept() {
     person(&gate, finish(&state, &code)).await.unwrap();
     let account = gate.accounts().remove(0);
     assert_eq!(account.signed_in.person.unwrap().name.unwrap(), RIN);
-    assert_eq!(gate.tools(&account.id).unwrap().len(), 48);
+    assert_eq!(gate.tools(&account.id).unwrap().len(), 51);
     listens(&gate).await;
 
     let record = person(&gate, json!({ "op": "record" })).await.unwrap();
@@ -444,7 +444,7 @@ async fn a_token_made_by_hand_connects_as_before() {
     let (_hub, _desk, gate) = empty_hub().await;
     connect(&gate, "hub", "github", TOKEN).await.unwrap();
     let account = gate.accounts().remove(0);
-    assert_eq!(gate.tools(&account.id).unwrap().len(), 48);
+    assert_eq!(gate.tools(&account.id).unwrap().len(), 51);
 }
 
 #[tokio::test]

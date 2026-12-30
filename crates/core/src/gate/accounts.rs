@@ -526,7 +526,7 @@ impl Gate {
         }
         let service = {
             let memory = self.memory(&account.connection);
-            connector.open(name, &account.profile, keys.clone(), memory)?
+            connector.open(name, &signed_in.profile, keys.clone(), memory)?
         };
         offer::check(name, service.as_ref())?;
         let now = self.now();
@@ -541,7 +541,11 @@ impl Gate {
                 None,
                 &json!({ "account": name, "keys": names }),
             )?;
-            session.account(name)
+            let mut account = session.account(name)?;
+            account.profile = signed_in.profile;
+            account.shows = signed_in.shows;
+            session.save_account(&account)?;
+            Ok(account)
         })?;
         self.go_live(&account, service);
         // Those under an old name are when Gate starts again, if not now.

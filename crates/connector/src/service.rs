@@ -202,6 +202,12 @@ pub trait Service: Send + Sync {
         None
     }
 
+    /// The permission for want of which there is no such tool. The person can give
+    /// it by signing in again.
+    fn lacks_for(&self, _tool: &str) -> Option<&'static str> {
+        None
+    }
+
     /// In whose name what Gate does appears there.
     fn acts_as(&self) -> ActsAs;
 
