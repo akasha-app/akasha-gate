@@ -459,35 +459,231 @@ async fn a_program_gets_what_is_said_there_and_can_erase_it() {
     assert_eq!(erase::find(dir.path(), "They are wet.").unwrap(), []);
 }
 
+/// The program's site, with the paths of Gate in it.
+struct Site {
+    origin: String,
+    listener: tokio::net::TcpListener,
+}
+
+impl Site {
+    async fn open() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        Self {
+            origin: format!("http://localhost:{port}"),
+            listener,
+        }
+    }
+
+    /// Starts a Gate there, and gives back how to send it a form. That tells
+    /// where the browser goes from there.
+    async fn start(
+        self,
+        mut settings: Settings,
+    ) -> (Gate, impl AsyncFn(&str, &str, &str) -> reqwest::Url) {
+        let Self { origin, listener } = self;
+        settings.web.origin = origin.clone();
+        let gate = Gate::start(settings).await.unwrap();
+        let site = gate.router();
+        tokio::spawn(async move { axum::serve(listener, site).await });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let fill_in = async move |post_to: &str, field: &str, value: &str| {
+            let form = http
+                .post(format!("{origin}{post_to}"))
+                .header("origin", &origin)
+                .form(&[(field, value)]);
+            let sent = form.send().await.unwrap();
+            reqwest::Url::parse(sent.headers()["location"].to_str().unwrap()).unwrap()
+        };
+        (gate, fill_in)
+    }
+}
+
+fn word(url: &reqwest::Url, name: &str) -> Option<String> {
+    let mut words = url.query_pairs();
+    words
+        .find(|(one, _)| one == name)
+        .map(|(_, word)| word.into_owned())
+}
+
+/// The trouble of the account of this name.
+fn trouble(gate: &Gate, name: &str) -> Option<String> {
+    let mut accounts = gate.accounts().into_iter();
+    let account = accounts.find(|one| one.name == name).unwrap();
+    account.trouble.map(|code| code.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_sees_a_sign_in_end_and_has_the_person_sign_in_again() {
+    let (dir, board) = (tempfile::tempdir().unwrap(), Board::new());
+    let master = MasterKey::generate();
+    let key = || KeySource::Given(MasterKey::parse(&master).unwrap());
+    let gate = Gate::start(settings(dir.path(), key(), &board))
+        .await
+        .unwrap();
+    let studio = board.connect(&gate, "studio").await.unwrap();
+    board.connect(&gate, "press").await.unwrap();
+    board.say(Speaker::Other, "#proofs", None, "Are they dry?");
+    let mut told = 0;
+    while told < 2 {
+        told += arrived(&gate).await.len();
+    }
+    assert_eq!(trouble(&gate, "studio"), None);
+
+    board.end_sign_in("studio");
+    assert_eq!(trouble(&gate, "studio").as_deref(), Some("sign_in_ended"));
+    assert_eq!(trouble(&gate, "press"), None);
+    let list = json!({ "in": "#proofs" });
+    for (tool, arguments) in [
+        ("message.post", json!({ "to": "#proofs", "text": "Dry." })),
+        ("messages.list", list.clone()),
+    ] {
+        let refused = ask(&gate, tool, arguments).await.unwrap_err();
+        assert!(refused.to_string().contains("sign_in_ended"), "{refused}");
+    }
+
+    let listens = || {
+        let mut accounts = gate.accounts().into_iter();
+        accounts.any(|one| one.id == studio && one.listening)
+    };
+    tokio::time::timeout(PATIENCE, async {
+        while listens() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it still listens");
+
+    // It does not come back by itself, nor is anything heard of the service.
+    gate.stop().await;
+    let (gate, fill_in) = Site::open()
+        .await
+        .start(settings(dir.path(), key(), &board))
+        .await;
+    assert_eq!(trouble(&gate, "studio").as_deref(), Some("sign_in_ended"));
+    board.say(Speaker::Other, "#proofs", None, "They are wet.");
+    let accounts = |events: &[Event]| {
+        let names = events.iter().map(|one| one.account.name.clone());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(accounts(&arrived(&gate).await), ["press"]);
+
+    let by = Confirmed::by_the_person();
+    let form = gate.begin_sign_in_again(&studio, "/signed-in", by).unwrap();
+    let there = fill_in(&form.post_to, "setup", "4712").await;
+    let state = word(&there, "state").unwrap();
+    let answer = SignInAnswer::Code("allowed".into());
+    let again = gate.finish_sign_in(&state, answer).await.unwrap();
+    assert_eq!(again, Some(studio));
+    assert_eq!(trouble(&gate, "studio"), None);
+    assert_eq!(accounts(&arrived(&gate).await), ["studio"]);
+    let read = ask(&gate, "messages.list", list).await.unwrap();
+    assert!(matches!(read, State::Done { .. }), "{read:?}");
+    // It can end once more.
+    board.end_sign_in("studio");
+    assert_eq!(trouble(&gate, "studio").as_deref(), Some("sign_in_ended"));
+    gate.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_ended_does_not_take_the_place_of_one_that_works() {
+    let (dir, board) = (tempfile::tempdir().unwrap(), Board::new());
+    let site = Site::open().await;
+    let (gate, fill_in) = site.start(settings(dir.path(), given(), &board)).await;
+    let studio = board.connect(&gate, "studio").await.unwrap();
+    let rekey = async |pin: &str| {
+        let form = gate.begin_rekey(&studio, "/accounts", Confirmed::by_the_person());
+        let there = fill_in(&form.unwrap().post_to, "pin", pin).await;
+        word(&there, "failed")
+    };
+    assert_eq!(rekey("first").await, None);
+    board.end_sign_in("studio");
+    assert_eq!(rekey("first").await.as_deref(), Some("service_refused"));
+    assert_eq!(trouble(&gate, "studio").as_deref(), Some("sign_in_ended"));
+    assert_eq!(rekey("second").await, None);
+    assert_eq!(trouble(&gate, "studio"), None);
+    assert_eq!(rekey("first").await.as_deref(), Some("service_refused"));
+    assert_eq!(trouble(&gate, "studio"), None);
+
+    // It ends for every account that uses it.
+    let press = NewAccount {
+        name: "press".into(),
+        service: board.connector().service().into(),
+        person: Some("jun".into()),
+        replace: false,
+    };
+    let form = gate.begin_keys(press, "/accounts", Confirmed::by_the_person());
+    let there = fill_in(&form.unwrap().post_to, "pin", "second").await;
+    assert_eq!(word(&there, "failed"), None);
+    board.end_sign_in("studio");
+    assert_eq!(trouble(&gate, "press").as_deref(), Some("sign_in_ended"));
+    gate.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_ends_where_another_key_could_not_be_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, board) = (tempfile::tempdir().unwrap(), Board::new());
+    let site = Site::open().await;
+    let (gate, fill_in) = site.start(settings(dir.path(), given(), &board)).await;
+    let studio = board.connect(&gate, "studio").await.unwrap();
+    let vault = dir.path().join("local/vault");
+    let allow = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&vault, mode).unwrap();
+    };
+    allow(0o500);
+    let form = gate.begin_rekey(&studio, "/accounts", Confirmed::by_the_person());
+    let there = fill_in(&form.unwrap().post_to, "pin", "second").await;
+    allow(0o700);
+    assert!(word(&there, "failed").is_some(), "{there}");
+    board.end_sign_in("studio");
+    assert_eq!(trouble(&gate, "studio").as_deref(), Some("sign_in_ended"));
+    gate.stop().await;
+}
+
+/// Lets everything pass, by when the sign-in ended.
+struct Late(Board);
+
+impl Hook for Late {
+    fn name(&self) -> &str {
+        "late"
+    }
+
+    fn ask<'a>(&'a self, _question: &'a Question, _wait: &'a Waiting) -> Task<'a, Answer> {
+        self.0.end_sign_in("studio");
+        Box::pin(async { Answer::Pass })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_waited_until_the_sign_in_ended_fails() {
+    let (dir, board) = (tempfile::tempdir().unwrap(), Board::new());
+    let settings = Settings {
+        hooks: vec![Arc::new(Late(board.clone()))],
+        ..settings(dir.path(), given(), &board)
+    };
+    let gate = Gate::start(settings).await.unwrap();
+    board.connect(&gate, "studio").await.unwrap();
+    let failed = post(&gate, "#proofs", "Dry.").await;
+    let State::Failed { code } = &failed else {
+        panic!("{failed:?}");
+    };
+    assert_eq!(code.to_string(), "sign_in_ended");
+    assert_eq!(board.posted(), []);
+    gate.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_connects_an_account_from_its_page_to_the_end() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let origin = format!("http://localhost:{port}");
     let (dir, board) = (tempfile::tempdir().unwrap(), Board::new());
-    let mut settings = settings(dir.path(), given(), &board);
-    settings.web.origin = origin.clone();
-    let gate = Gate::start(settings).await.unwrap();
-    let site = gate.router();
-    tokio::spawn(async move { axum::serve(listener, site).await });
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    let fill_in = async |post_to: &str, field: &str, value: &str| {
-        let form = http
-            .post(format!("{origin}{post_to}"))
-            .header("origin", &origin)
-            .form(&[(field, value)]);
-        let sent = form.send().await.unwrap();
-        reqwest::Url::parse(sent.headers()["location"].to_str().unwrap()).unwrap()
-    };
-    let word = |url: &reqwest::Url, name: &str| {
-        let mut words = url.query_pairs();
-        words
-            .find(|(one, _)| one == name)
-            .map(|(_, word)| word.into_owned())
-    };
+    let site = Site::open().await;
+    let origin = site.origin.clone();
+    let (gate, fill_in) = site.start(settings(dir.path(), given(), &board)).await;
     let new = |name: &str, person: Option<&str>| NewAccount {
         name: name.into(),
         service: board.connector().service().into(),

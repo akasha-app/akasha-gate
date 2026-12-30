@@ -18,7 +18,7 @@ use akasha_gate_connector::service::{
 use akasha_gate_connector::twins::same_text;
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -52,6 +52,7 @@ pub fn end(wait: &Waiting, why: Ended) {
 /// An account of it is connected with any `pin` but `wrong`, or by signing in
 /// with any `setup` but `wrong`. The link for that is not to be opened: its
 /// `state` and `back` are what the service would send the browser back with.
+/// [`Board::end_sign_in`] ends what the account was connected with.
 #[derive(Clone, Default)]
 pub struct Board(Within);
 
@@ -109,7 +110,7 @@ impl Board {
     pub async fn connect(&self, gate: &Gate, name: impl AsRef<str>) -> Result<AccountId> {
         let asked = json!({
             "op": "connect", "account": name.as_ref(), "kind": KIND, "person": PERSON_THERE,
-            "keys": { "pin": "4711" },
+            "keys": { "pin": self.0.state().new_pin() },
         });
         gate.centre().command(&asked).await?;
         let mut accounts = gate.accounts().into_iter();
@@ -141,6 +142,28 @@ impl Board {
     /// other.
     pub fn next(&self, next: Next) {
         self.0.state().next.push_back(next);
+    }
+
+    /// Ends the sign-in of the account of this name, as a service does that takes
+    /// its token no more: the account has the trouble `sign_in_ended`, also once
+    /// Gate runs again, and what is asked of it fails. So does every other that
+    /// uses the same `pin`, which connects nothing any more. It is over when the
+    /// person signed in again, or when the account was given another `pin`. What
+    /// was said meanwhile arrives then.
+    ///
+    /// # Panics
+    ///
+    /// Where no account of this name was connected.
+    pub fn end_sign_in(&self, account: impl AsRef<str>) {
+        let name = account.as_ref();
+        {
+            let mut state = self.0.state();
+            let pin = state.pins.get(name).cloned();
+            let pin = pin.expect("an account of this name uses the board");
+            state.ended.insert(pin);
+        }
+        // Whoever listens is to notice.
+        self.0.news.send_modify(|_| {});
     }
 
     /// Says something in a place, which arrives in every account of this
@@ -201,6 +224,7 @@ const MEMBERS: [&str; 2] = ["mika", "jun"];
 const UPDATE: &[&str] = &["in", "message", "text"];
 const REMOVE: &[&str] = &["in", "message"];
 const STATUS: &[&str] = &["in", "thread", "text"];
+const ENDED: &str = "sign_in_ended";
 const UPDATED: &str = ":update";
 const REMOVED: &str = ":remove";
 
@@ -240,9 +264,27 @@ struct State {
     messages: Vec<Message>,
     shown: Vec<Shown>,
     next: VecDeque<Next>,
+    /// How many pins the board gave out itself.
+    given: usize,
+    /// The pin each account uses, by its name.
+    pins: BTreeMap<String, String>,
+    /// The pins that are taken no more.
+    ended: BTreeSet<String>,
 }
 
 impl State {
+    /// One no account uses or lost.
+    fn new_pin(&mut self) -> String {
+        loop {
+            self.given += 1;
+            let pin = format!("4711-{}", self.given);
+            let is_used = self.pins.values().any(|one| *one == pin);
+            if !is_used && !self.ended.contains(&pin) {
+                return pin;
+            }
+        }
+    }
+
     fn message(&mut self, place: &str, ts: &str) -> Option<&mut Message> {
         let mut messages = self.messages.iter_mut();
         messages.find(|one| one.place.1 == place && one.ts == ts && !one.is_gone)
@@ -386,7 +428,11 @@ impl service::Connector for Within {
 
     fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>> {
         Box::pin(async move {
-            not_wrong(keys.get("pin"))?;
+            let pin = keys.get("pin");
+            not_wrong(pin)?;
+            if self.state().ended.contains(pin) {
+                return Err(GateError::refused("unauthorized"));
+            }
             Ok(SignedIn {
                 identity: format!("board/{person}"),
                 // Asked for again when the keys are replaced.
@@ -404,11 +450,12 @@ impl service::Connector for Within {
         &self,
         account: &str,
         _profile: &Value,
-        _keys: Keys,
+        keys: Keys,
         _memory: Arc<dyn Memory>,
     ) -> Result<Arc<dyn Service>> {
         Ok(Arc::new(Opened {
             account: account.into(),
+            pin: keys.get("pin").to_owned(),
             board: self.clone(),
         }))
     }
@@ -445,19 +492,19 @@ impl Guide for Within {
                 .extend_pairs([("state", state), ("back", back)]);
             Ok(Begun {
                 link: link.into(),
-                setup: Arc::new(Allowed),
+                setup: Arc::new(Allowed(self.clone())),
             })
         })
     }
 }
 
-struct Allowed;
+struct Allowed(Within);
 
 impl Setup for Allowed {
     fn finish<'a>(&'a self, code: &'a str) -> Task<'a, Result<(Keys, String)>> {
         Box::pin(async move {
             not_wrong(code)?;
-            let keys = [("pin".to_owned(), "4711".to_owned())];
+            let keys = [("pin".to_owned(), self.0.state().new_pin())];
             Ok((Keys(keys.into()), PERSON_THERE.into()))
         })
     }
@@ -470,10 +517,22 @@ impl Setup for Allowed {
 /// The board as one account has it.
 struct Opened {
     account: String,
+    pin: String,
     board: Within,
 }
 
 impl Opened {
+    fn has_ended(&self) -> bool {
+        self.board.state().ended.contains(&self.pin)
+    }
+
+    fn is_signed_in(&self) -> Result<()> {
+        match self.has_ended() {
+            true => Err(GateError::refused(ENDED)),
+            false => Ok(()),
+        }
+    }
+
     /// The thread something is to go to, which has to be there.
     fn thread(
         &self,
@@ -704,12 +763,19 @@ impl Service for Opened {
         ]
     }
 
+    fn trouble(&self) -> Option<&'static str> {
+        self.has_ended().then_some(ENDED)
+    }
+
     fn acts_as(&self) -> ActsAs {
         ActsAs::App
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {
-        Box::pin(async move { target_of(name) })
+        Box::pin(async move {
+            self.is_signed_in()?;
+            target_of(name)
+        })
     }
 
     fn plan<'a>(
@@ -719,6 +785,7 @@ impl Service for Opened {
         caller: &'a Caller,
     ) -> Task<'a, Result<Plan>> {
         Box::pin(async move {
+            self.is_signed_in()?;
             match action {
                 "message.update" | "message.remove" => self.plan_change(action, input, caller),
                 "status.show" => self.plan_status(input, caller),
@@ -729,6 +796,7 @@ impl Service for Opened {
 
     fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
         Box::pin(async move {
+            self.is_signed_in()?;
             let state = self.board.state();
             let target = plan.target.clone().unwrap_or_default();
             let there = state.messages.iter().filter(|one| {
@@ -763,6 +831,9 @@ impl Service for Opened {
         mark: &'a str,
     ) -> Task<'a, Sent> {
         Box::pin(async move {
+            if self.has_ended() {
+                return Sent::Failed(ENDED.into());
+            }
             let next = self.board.state().next.pop_front();
             match next {
                 Some(Next::Refused) => return Sent::Failed("board_full".into()),
@@ -818,6 +889,7 @@ impl Service for Opened {
         _since: Timestamp,
     ) -> Task<'a, Result<Option<Reference>>> {
         Box::pin(async move {
+            self.is_signed_in()?;
             let mut state = self.board.state();
             let about = payload["message"].as_str().unwrap_or_default();
             let there = state.message(&target.id, about);
@@ -842,12 +914,20 @@ impl Service for Opened {
     }
 
     fn listen(self: Arc<Self>, ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
+        // One that was only opened can still be given up for the one before.
+        let (name, pin) = (self.account.clone(), self.pin.clone());
+        self.board.state().pins.insert(name, pin);
         Some(Box::pin(async move {
             let mut news = self.board.news.subscribe();
             // Gate knows what it had before.
             let mut given = 0;
             loop {
                 let there = *news.borrow_and_update();
+                if self.has_ended() {
+                    ear.disconnected();
+                    let _ = news.changed().await;
+                    continue;
+                }
                 let arrivals = {
                     let state = self.board.state();
                     let new = state.messages[given..there].iter();
@@ -870,6 +950,15 @@ mod tests {
     use super::*;
     use crate::{KeySource, MasterKey, Request, State, Subject};
     use crate::{Settings, Web};
+
+    #[test]
+    fn a_pin_the_board_gives_out_is_none_that_was_typed() {
+        let mut state = super::State::default();
+        state.pins.insert("studio".into(), "4711-1".into());
+        state.ended.insert("4711-2".into());
+        let pin = state.new_pin();
+        assert!(!["4711-1", "4711-2"].contains(&pin.as_str()), "{pin}");
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_run_has_of_the_direct_conversation_only_what_belongs_to_its_work() {

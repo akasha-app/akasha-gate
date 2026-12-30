@@ -4,17 +4,27 @@
 //! It is done and read with the tools of GitHub's own MCP server. What is new,
 //! and what a call is about, is asked over REST.
 //!
-//! Not tried against GitHub. Nothing here relies on what its documentation
-//! leaves open: whether what the person does themselves comes up in their
-//! notifications, whether a label moves the time an issue was last updated, and
-//! whether one can be closed without its `updated_at` being its `closed_at`.
-//! It does rely on this, which was read in the documentation and the source of
-//! the server and seen nowhere: that the hosted server takes a token of an
-//! OAuth app, that such a token reads notifications, that the default set holds
-//! the tools of [`tools`] as they look there, that what a tool made is named by
-//! the id REST gives it, that a refusal of GitHub's stands in the text of an
-//! error with its status, and that a token that ends is renewed as [`access`]
-//! does it. `docs/try-github.md` tries each of them.
+//! Tried by hand against GitHub on 2026-12-30, in a private repository of an
+//! organization and with an OAuth app whose tokens end. This was seen: the
+//! hosted server takes a token of such an app, and that token reads
+//! notifications. The tools look as in [`tools`], except for
+//! `create_pull_request_with_copilot`, `get_copilot_job_status`,
+//! `run_secret_scanning` and `ui_get`, which are not known there. An issue was
+//! made, commented on, renamed and closed; a new issue is answered with its
+//! link in `url`, a comment with its link in `html_url`. What GitHub refuses
+//! stands in the text of an error with its status.
+//!
+//! Not tried against GitHub, and relied on as its documentation and the source
+//! of the server have it: that what a tool made is named by the id REST gives
+//! it, that a pull request is answered as a comment is, and that a token that
+//! ends is renewed as [`access`] does it. `docs/try-github.md` tries the first
+//! and the last.
+//!
+//! Nothing here relies on what is still open: whether what the person does
+//! themselves comes up in their notifications (within two minutes of making an
+//! issue nothing did), whether a label moves the time an issue was last
+//! updated, and whether one can be closed without its `updated_at` being its
+//! `closed_at`.
 
 mod access;
 mod calling;

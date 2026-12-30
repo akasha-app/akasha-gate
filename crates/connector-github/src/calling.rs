@@ -532,12 +532,12 @@ fn number(given: &Arguments, field: &str) -> Result<String> {
         .ok_or_else(|| GateError::malformed(format!("`{field}` must be a whole number from 1")))
 }
 
-/// What a tool says it made.
+/// What a tool says it made. The tools differ in where they put it and in how
+/// they call its link.
 fn made_in(answer: &Value) -> Option<Reference> {
-    let made = match &answer["comment"] {
-        Value::Null => answer,
-        made => made,
-    };
+    let below = ["comment", "issue"].map(|name| &answer[name]);
+    let made = below.into_iter().find(|made| made.is_object());
+    let made = made.unwrap_or(answer);
     let id = match &made["id"] {
         Value::String(id) => id.clone(),
         id => id.as_u64()?.to_string(),
@@ -545,7 +545,10 @@ fn made_in(answer: &Value) -> Option<Reference> {
     let is_plain = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
     is_plain.then(|| Reference {
         id,
-        link: made["url"].as_str().map(Into::into),
+        link: ["html_url", "url"]
+            .iter()
+            .find_map(|name| made[name].as_str())
+            .map(Into::into),
     })
 }
 
