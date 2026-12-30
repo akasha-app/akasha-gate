@@ -382,6 +382,25 @@ async fn carrying_over_that_does_not_come_to_its_end_leaves_everything_as_it_was
 }
 
 #[tokio::test]
+async fn a_gate_that_forgot_what_was_disconnected_is_carried_over_and_remembers() {
+    let (_workspace, desk, gate) = office().await;
+    let account = gate.accounts().remove(0);
+    gate.stop().await;
+    drop(gate);
+    let db = Connection::open(Old::path(&desk)).unwrap();
+    db.execute_batch("DROP TABLE ended_accounts; PRAGMA user_version = 7;")
+        .unwrap();
+    let gate = desk.gate().await;
+    let connected = gate.accounts().remove(0);
+    assert_eq!((&connected.id, connected.ended), (&account.id, None));
+    let gone = gate.disconnect(&account.id, akasha_gate_core::Confirmed::by_the_person());
+    assert!(gone.await.unwrap());
+    let ended = gate.accounts().remove(0);
+    assert_eq!(ended.id, account.id);
+    assert!(ended.ended.is_some());
+}
+
+#[tokio::test]
 async fn a_gate_that_let_in_only_runs_is_carried_over_and_can_let_an_ai_in() {
     let (workspace, desk, gate) = office().await;
     act(&gate, &run_for_task(&gate, "1"), say("a", "Dry.")).await;
@@ -389,12 +408,12 @@ async fn a_gate_that_let_in_only_runs_is_carried_over_and_can_let_an_ai_in() {
     gate.stop().await;
     drop(gate);
     let db = Connection::open(Old::path(&desk)).unwrap();
-    db.execute_batch("DROP TABLE ais; PRAGMA user_version = 6;")
+    db.execute_batch("DROP TABLE ais; DROP TABLE ended_accounts; PRAGMA user_version = 6;")
         .unwrap();
     let gate = desk.gate().await;
     let version = "PRAGMA user_version";
     let version: i64 = db.query_row(version, [], |row| row.get(0)).unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
     assert_eq!(gate.accounts().remove(0).id, account);
     assert_eq!(call(&gate, 1)["state"], "done");
     assert!(gate.ais().is_empty());

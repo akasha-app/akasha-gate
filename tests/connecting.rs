@@ -4,7 +4,7 @@
 mod support;
 
 use akasha_gate_connector::error::Result;
-use akasha_gate_core::{Confirmed, Gate, NewAccount, SignInAnswer};
+use akasha_gate_core::{Account, Confirmed, Gate, NewAccount, SignInAnswer};
 use akasha_gate_web::KeyForm;
 use jiff::SignedDuration;
 use reqwest::StatusCode;
@@ -253,8 +253,47 @@ async fn an_account_is_removed_once() {
     sent_to(&site.hand_in(&form(&site).post_to, &[("pin", PIN)]).await);
     let id = gate.accounts().remove(0).id;
     assert!(gate.disconnect(&id, yes()).await.unwrap());
-    assert!(gate.accounts().is_empty());
+    assert!(gate.status().accounts.is_empty());
     assert!(!gate.disconnect(&id, yes()).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_account_that_ended_stays_known_by_its_id_and_name() {
+    let (desk, gate, site) = studio().await;
+    sent_to(&site.hand_in(&form(&site).post_to, &[("pin", PIN)]).await);
+    let first = gate.accounts().remove(0);
+    assert_eq!(first.ended, None);
+    let anew = NewAccount {
+        replace: true,
+        ..new("board")
+    };
+    let form = site.entrance.begin_keys(anew, BACK, yes()).unwrap();
+    let before = desk.watch.now();
+    sent_to(&site.hand_in(&form.post_to, &[("pin", "mika-1")]).await);
+    let second = gate.accounts().remove(0).id;
+    desk.watch.turn(SignedDuration::from_hours(1));
+    assert!(gate.disconnect(&second, yes()).await.unwrap());
+
+    let gate = desk.again(gate).await;
+    let ended = gate.accounts();
+    let known: Vec<_> = ended
+        .iter()
+        .map(|one| (&one.id, one.name.as_str(), one.service.as_str()))
+        .collect();
+    assert_eq!(
+        known,
+        [(&first.id, "studio", "board"), (&second, "studio", "board")]
+    );
+    let hours = |one: &Account| one.ended.unwrap().duration_since(before).as_hours();
+    assert_eq!([hours(&ended[0]), hours(&ended[1])], [0, 1]);
+    // Who the person was there is not kept.
+    assert!(ended.iter().all(|one| one.signed_in.person.is_none()));
+    // To the person and to an AI it is gone.
+    let command = json!({ "op": "accounts" });
+    assert_eq!(person(&gate, command).await.unwrap()["accounts"], json!([]));
+    assert!(gate.accounts_for(&gate.akasha()).unwrap().is_empty());
+    assert_eq!(code(gate.places(&second)), "unknown_account");
+    assert_eq!(code(gate.tools(&second)), "unknown_account");
 }
 
 async fn office() -> (Workspace, Desk, Gate, Site) {

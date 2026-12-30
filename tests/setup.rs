@@ -442,7 +442,7 @@ async fn until_heard(workspace: &Workspace, app: &str) {
 }
 
 fn person_of(gate: &Gate) -> String {
-    let accounts = gate.accounts();
+    let accounts = gate.status().accounts;
     assert_eq!(accounts.len(), 1);
     accounts[0].signed_in.person.clone().unwrap().id
 }
@@ -567,7 +567,7 @@ async fn the_person_removes_an_account_with_its_keys_and_leaves_its_app() {
     let (workspace, desk, gate) = connected_office().await;
     let removed = person(&gate, json!({ "op": "disconnect", "account": "studio" })).await;
     assert_eq!(removed.unwrap(), json!({ "removed": "studio" }));
-    assert!(gate.accounts().is_empty());
+    assert!(gate.status().accounts.is_empty());
     assert_eq!(workspace.apps(), ["A1"]);
     assert_eq!(files(&desk.dir.path().join("local/vault")).len(), 1);
 }

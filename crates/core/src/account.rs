@@ -2,6 +2,7 @@
 
 use crate::names::{AccountId, Code, ReceiverName};
 use akasha_gate_connector::service::SignedInAs;
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -19,6 +20,10 @@ pub struct Account {
     pub trouble: Option<Code>,
     /// The tool that reads what is said where things arrive from.
     pub reading: Option<String>,
+    /// When it was disconnected, or another took its place. Only `id`, `name`
+    /// and `service` say something then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

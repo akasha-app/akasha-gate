@@ -4,7 +4,7 @@
 use crate::call::{AccountRef, Author, Caller, Known, Said};
 use crate::event::EventKind;
 use crate::request::{Kept, KeptEvent, Stage, whose};
-use crate::store::{AIS, Account, CALLS_AND_EVENTS, Session, decode, encode, time};
+use crate::store::{AIS, Account, CALLS_AND_EVENTS, ENDED_ACCOUNTS, Session, decode, encode, time};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::service::{ActsAs, Reach, Reference, Target, Who};
 use akasha_gate_vault::root;
@@ -20,10 +20,13 @@ const NAMES: &str = "rules-names.json";
 pub(crate) fn from(session: &Session, format: i64, home: &Path, now: Timestamp) -> Result<()> {
     match format {
         2..=5 => judgements(session, format, home, now)?,
-        6 => {}
+        6 | 7 => {}
         _ => return Err(GateError::UnsupportedData),
     }
-    Ok(session.tx.execute_batch(AIS)?)
+    if format < 7 {
+        session.tx.execute_batch(AIS)?;
+    }
+    Ok(session.tx.execute_batch(ENDED_ACCOUNTS)?)
 }
 
 /// From a Gate that still judged for itself.

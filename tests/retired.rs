@@ -93,7 +93,7 @@ async fn the_person_can_remove_the_account() {
     let gate = without_the_shelf(&mut desk, gate).await;
     let remove = json!({ "op": "disconnect", "account": "shelf" });
     person(&gate, remove).await.unwrap();
-    assert_eq!(gate.accounts().len(), 1);
+    assert_eq!(gate.status().accounts.len(), 1);
     works_on_the_board(&gate).await;
 }
 

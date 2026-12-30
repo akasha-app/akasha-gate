@@ -144,3 +144,8 @@ Gate answers by sending the browser on, never with what was typed:
 A form for new keys leaves the account the same, and refuses the keys of
 another. What [the command](command.md#connecting) says of a setup, of replacing
 and of removing holds here as well.
+
+An account that was disconnected or replaced stays known to the program by its
+id, name and service, with the time it ended, so that what the person said about it
+elsewhere still finds whose it was. This begins with the version that has it:
+what was disconnected before is not known any more.

@@ -9,7 +9,7 @@ use crate::offer::{self, Offered};
 use crate::request::Stage;
 use crate::store::{Account, Session};
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::{Connector, Keys, Memory, Place, Service, Target};
+use akasha_gate_connector::service::{Connector, Keys, Memory, Place, Service, SignedInAs, Target};
 use jiff::Timestamp;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -253,30 +253,53 @@ impl Gate {
         }
     }
 
-    /// Everything that is connected, and what keeps one of them from working.
+    /// Everything that is connected, and behind it what was and is not any more.
     pub fn accounts(&self) -> Vec<account::Account> {
+        // Read at once, so that one that ends meanwhile is in one of the two.
+        let kept = self
+            .0
+            .store
+            .read(|session| Ok((session.accounts()?, session.ended_accounts()?)));
+        let (connected, ended) = kept.unwrap_or_default();
+        let ended = ended.into_iter().map(|one| account::Account {
+            id: one.connection.into(),
+            name: one.name,
+            service: one.kind,
+            signed_in: SignedInAs::default(),
+            listening: false,
+            trouble: None,
+            reading: None,
+            ended: Some(one.ended),
+        });
+        self.shown(connected).chain(ended).collect()
+    }
+
+    /// Everything that is connected, and what keeps one of them from working.
+    pub(crate) fn connected(&self) -> Vec<account::Account> {
         let kept = self.0.store.read(|session| session.accounts());
-        kept.unwrap_or_default()
-            .into_iter()
-            .map(|account| {
-                let live = self.live(&account.name).ok();
-                let connector = self.connector(&account.kind).ok();
-                let trouble = match (&connector, &live) {
-                    (None, _) => Some("service_unsupported"),
-                    (Some(_), None) => Some("keys_missing"),
-                    _ => None,
-                };
-                account::Account {
-                    id: account.connection.into(),
-                    name: account.name,
-                    service: account.kind,
-                    signed_in: serde_json::from_value(account.shows).unwrap_or_default(),
-                    listening: live.is_some_and(|live| live.hearing.is_on()),
-                    trouble: trouble.map(Code::bare),
-                    reading: connector.map(|connector| connector.reading().into()),
-                }
-            })
-            .collect()
+        self.shown(kept.unwrap_or_default()).collect()
+    }
+
+    fn shown(&self, accounts: Vec<Account>) -> impl Iterator<Item = account::Account> {
+        accounts.into_iter().map(|account| {
+            let live = self.live(&account.name).ok();
+            let connector = self.connector(&account.kind).ok();
+            let trouble = match (&connector, &live) {
+                (None, _) => Some("service_unsupported"),
+                (Some(_), None) => Some("keys_missing"),
+                _ => None,
+            };
+            account::Account {
+                id: account.connection.into(),
+                name: account.name,
+                service: account.kind,
+                signed_in: serde_json::from_value(account.shows).unwrap_or_default(),
+                listening: live.is_some_and(|live| live.hearing.is_on()),
+                trouble: trouble.map(Code::bare),
+                reading: connector.map(|connector| connector.reading().into()),
+                ended: None,
+            }
+        })
     }
 
     /// The places calls went to, without asking the service. The latest comes
@@ -425,7 +448,7 @@ impl Gate {
 
     /// Takes the account out, and ends what was asked for over it.
     fn end_connection(&self, session: &Session, account: &Account, now: Timestamp) -> Result<()> {
-        session.remove_account(account)?;
+        session.end_account(account, now)?;
         for mut ai in session.ais()? {
             if ai.is_shown_any_of(&account.connection) {
                 let gone = account.connection.as_str();
