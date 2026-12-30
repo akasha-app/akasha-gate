@@ -43,57 +43,12 @@ impl<'a> Fields<'a> {
         self.get(name)
             .ok_or_else(|| GateError::malformed(format!("input needs `{name}`")))
     }
-
-    /// Several names in one field, with commas between them.
-    pub fn names(&self, name: &str) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        for one in self.get(name).unwrap_or_default().split(',') {
-            let one = one.trim();
-            if !one.is_empty() && !names.iter().any(|known| known == one) {
-                names.push(one.into());
-            }
-        }
-        names
-    }
-
-    /// A whole number from 1, or the default where the field is left out.
-    pub fn number(&self, name: &str, or: u32) -> Result<u32> {
-        let Some(text) = self.get(name) else {
-            return Ok(or);
-        };
-        text.parse()
-            .ok()
-            .filter(|number| *number > 0)
-            .ok_or_else(|| GateError::malformed(format!("{name} must be a whole number from 1")))
-    }
-
-    /// One of a few words, or the first of them where the field is left out.
-    pub fn choice(&self, name: &str, words: &[&'static str]) -> Result<&'static str> {
-        let Some(text) = self.get(name) else {
-            return Ok(words[0]);
-        };
-        words
-            .iter()
-            .find(|word| **word == text)
-            .copied()
-            .ok_or_else(|| {
-                GateError::malformed(format!("{name} must be one of: {}", words.join(", ")))
-            })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn names_are_told_apart_by_commas_and_counted_once() {
-        let input = json!({ "labels": " bug, needs paper ,,bug" });
-        let fields = Fields::of(&input, &["labels"]).unwrap();
-        assert_eq!(fields.names("labels"), ["bug", "needs paper"]);
-        assert!(fields.names("assignees").is_empty());
-    }
 
     #[test]
     fn a_field_nobody_knows_is_refused_without_quoting_it() {

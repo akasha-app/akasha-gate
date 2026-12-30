@@ -111,10 +111,30 @@ name = "akasha-gate-connector-github"
 version = "0.0.0"
 dependencies = [
  "akasha-gate-connector",
+ "akasha-gate-connector-mcp",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
  "jiff",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "akasha-gate-connector-mcp"
+version = "0.0.0"
+dependencies = [
+ "akasha-gate-connector",
+ "axum",
+ "futures-util",
+ "reqwest",
+ "rmcp",
+ "serde_json",
+ "sse-stream",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

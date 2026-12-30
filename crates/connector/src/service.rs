@@ -144,7 +144,7 @@ pub struct SignedInAs {
 }
 
 /// Something that can be done in an account.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     /// Unset where that depends on the arguments or is not known.
@@ -152,7 +152,7 @@ pub struct Tool {
     /// What the arguments have to be, as a JSON schema.
     pub schema: Value,
     /// What the service says about it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 

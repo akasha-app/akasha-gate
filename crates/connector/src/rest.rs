@@ -30,6 +30,25 @@ pub enum Trouble {
     Unclear,
 }
 
+impl Trouble {
+    /// What a status says of a call that did not succeed.
+    pub fn of(status: u16) -> Self {
+        Self::Refused(match status {
+            300..400 => "moved",
+            400 | 422 => "invalid",
+            401 => "unauthorized",
+            403 => "forbidden",
+            404 => "not_found",
+            408 => return Self::Unclear,
+            409 => "conflict",
+            410 => "gone",
+            413 => "too_large",
+            402..500 => "refused",
+            _ => return Self::Unclear,
+        })
+    }
+}
+
 impl From<Trouble> for GateError {
     fn from(trouble: Trouble) -> Self {
         match trouble {
@@ -118,7 +137,18 @@ impl Rest {
         path: &[&str],
         body: &Value,
     ) -> Result<Answer, Trouble> {
+        let body = ("application/json", body.to_string());
         self.call(method, self.url(path, &[]), Some(body)).await
+    }
+
+    /// Sends the fields of a form.
+    pub async fn submit(&self, path: &[&str], fields: &[(&str, &str)]) -> Result<Answer, Trouble> {
+        let mut form = self.base.clone();
+        form.query_pairs_mut().clear().extend_pairs(fields);
+        let body = form.query().unwrap_or_default().to_owned();
+        let body = ("application/x-www-form-urlencoded", body);
+        self.call(Method::POST, self.url(path, &[]), Some(body))
+            .await
     }
 
     /// Reads what an answer pointed to, where that is of the same service.
@@ -161,7 +191,7 @@ impl Rest {
         &self,
         method: Method,
         url: Url,
-        body: Option<&Value>,
+        body: Option<(&'static str, String)>,
     ) -> Result<Answer, Trouble> {
         let mut turns = 0;
         loop {
@@ -169,10 +199,8 @@ impl Rest {
                 return Err(Trouble::Limited);
             }
             let mut call = self.http.request(method.clone(), url.clone());
-            if let Some(body) = body {
-                call = call
-                    .header("content-type", "application/json")
-                    .body(body.to_string());
+            if let Some((kind, body)) = &body {
+                call = call.header("content-type", *kind).body(body.clone());
             }
             let answer = call.send().await.map_err(|error| {
                 match error.is_connect() || error.is_builder() {
@@ -195,7 +223,7 @@ impl Rest {
                 continue;
             }
             if !status.is_success() {
-                return Err(trouble_of(status));
+                return Err(Trouble::of(status.as_u16()));
             }
             let body = answer.bytes().await.map_err(|_| Trouble::Unclear)?;
             let body = match body.is_empty() {
@@ -234,22 +262,6 @@ fn asks_to_wait(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
                 Some(Duration::from_secs(reset.saturating_sub(now) + 1))
             })
             .unwrap_or(REST)
-    })
-}
-
-fn trouble_of(status: StatusCode) -> Trouble {
-    Trouble::Refused(match status.as_u16() {
-        300..400 => "moved",
-        400 | 422 => "invalid",
-        401 => "unauthorized",
-        403 => "forbidden",
-        404 => "not_found",
-        408 => return Trouble::Unclear,
-        409 => "conflict",
-        410 => "gone",
-        413 => "too_large",
-        402..500 => "refused",
-        _ => return Trouble::Unclear,
     })
 }
 
