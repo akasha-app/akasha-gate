@@ -495,7 +495,7 @@ impl Session<'_> {
             params![
                 call.id,
                 call.created.as_millisecond(),
-                call.known.only_reads(),
+                call.only_reads(),
                 encode(content)?
             ],
         )?;

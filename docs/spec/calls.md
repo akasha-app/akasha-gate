@@ -3,7 +3,8 @@
 Whoever wants something done in an account calls a tool of it through Gate.
 Gate works out what the call would do, puts it before the [hooks](hooks.md)
 and then carries it out. It judges nothing itself: **without a hook, every
-call it has code for is carried out.** Whoever calls never learns a key and
+call of a tool there is gets carried out**, also of one Gate knows nothing about.
+Whoever calls never learns a key and
 never reaches the service.
 
 Reading is a call like any other, and goes before the hooks too.
@@ -49,7 +50,8 @@ Gate never does the same call twice where it changes something. When a
 connection breaks or Gate stops while something is under way, Gate looks for it
 at the service. If it does not find it, the call stays `unknown`. A change to
 something that was there, such as closing an issue, counts as done when it
-stands as was asked for. A reading that was cut off by a stop is done again.
+stands as was asked for. A reading that was cut off by a stop is done again. A
+call that is only not known to read is no reading here.
 
 ## The same call again
 

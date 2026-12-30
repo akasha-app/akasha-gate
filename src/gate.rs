@@ -353,6 +353,8 @@ impl Gate {
         self.centre.target(account, name).await
     }
 
+    /// The tools an account has now. A service can come to have others at any
+    /// time.
     pub fn tools(&self, account: &AccountId) -> Result<Vec<Tool>> {
         self.centre.tools(account)
     }

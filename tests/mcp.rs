@@ -2,6 +2,7 @@
 
 mod support;
 
+use akasha_gate_connector::service::Tool;
 use akasha_gate_core::{About, Answer, Asked, Ended, Gate, RunId, Subject};
 use jiff::SignedDuration;
 use reqwest::StatusCode;
@@ -287,6 +288,20 @@ async fn what_an_ai_says_about_a_call_reaches_the_hooks_and_not_the_service() {
     assert_eq!(call.said.reason.as_deref(), Some("they asked"));
     assert!(call.said.goes_on);
     assert_eq!(call.said.until, Some(until));
+}
+
+#[tokio::test]
+async fn the_service_never_gets_what_is_said_to_gate_though_the_tool_only_reads() {
+    let judge = Judge::deciding("judge", &[About::Out], |_| Some(Answer::Pass));
+    let studio = Studio::open(&[&judge]).await;
+    let list = json!({ "to": "#proofs", "gate": { "key": "a" } });
+    let result = studio.line().call(LIST, list).await;
+    assert_eq!(told(&result)["state"], "done", "{result}");
+    let Asked::Out(call) = judge.asked().remove(0).about else {
+        panic!("it is about a call");
+    };
+    assert_eq!(call.arguments, json!({ "to": "#proofs" }));
+    assert_eq!(call.said.key.as_deref(), Some("a"));
 }
 
 #[tokio::test]
@@ -760,11 +775,9 @@ async fn no_two_tools_ever_have_one_name() {
     let set = |tools| studio.board.0.lock().unwrap().tools = tools;
 
     set(ALIKE);
-    // What came later at the service changes nothing for an open account.
+    // In an account that is open neither is offered any more.
     let names = studio.line().names().await;
-    assert_eq!(&names[..2], [PIN, LIST]);
-    let pinned = studio.line().call(PIN, note("Dry.")).await;
-    assert_eq!(told(&pinned)["state"], "done");
+    assert!(names.iter().all(|name| name.starts_with("gate__")));
     let refused = connect_board(&studio.gate, "attic").await;
     assert_eq!(code(refused), "invalid_configuration");
     set(LIKE_GATES);
@@ -777,6 +790,20 @@ async fn no_two_tools_ever_have_one_name() {
     set(ALIKE);
     let started = Gate::start(studio.desk.settings()).await;
     assert_eq!(started.err().unwrap().code(), "invalid_configuration");
+}
+
+#[tokio::test]
+async fn an_ai_reads_what_the_service_says_about_a_tool() {
+    let studio = Studio::open(&[]).await;
+    let told = |description: Option<&str>| Tool {
+        description: description.map(Into::into),
+        ..Tool::new("stamp", true, json!({ "type": "object" }))
+    };
+    studio.board.0.lock().unwrap().told = Some(vec![told(Some("Presses a stamp on it."))]);
+    let tools = studio.line().tools().await;
+    let said = tools[0]["description"].as_str().unwrap();
+    assert!(said.contains("in the account `studio`"), "{said}");
+    assert!(said.ends_with("Presses a stamp on it."), "{said}");
 }
 
 #[tokio::test]

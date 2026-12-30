@@ -100,25 +100,26 @@ impl Workspace {
             payload["text"] = text.into();
         }
         Ok(Plan {
+            knows_tool: true,
             action: action.into(),
             reach,
             facts: Facts {
-                only_reads: false,
+                only_reads: Some(false),
                 reaches_others: Some(!private),
                 can_be_undone: Some(updates && private),
             },
             summary,
-            notifies,
+            notifies: Some(notifies),
             shows: text
                 .or(there["text"].as_str())
                 .unwrap_or_default()
                 .to_owned(),
             payload,
             text_at: text.map(|_| "/text".into()),
-            target: Target {
+            target: Some(Target {
                 thread: Some(begun.to_owned()).filter(|begun| begun != time),
                 ..target
-            },
+            }),
         })
     }
 
@@ -159,24 +160,25 @@ impl Workspace {
             reach = self.reach_or_doubt(&target.id).await?;
         }
         Ok(Plan {
+            knows_tool: true,
             action: "status.show".into(),
             reach,
             facts: Facts {
-                only_reads: false,
+                only_reads: Some(false),
                 reaches_others: Some(!private),
                 can_be_undone: Some(true),
             },
             summary,
-            notifies: Vec::new(),
+            notifies: Some(Vec::new()),
             shows: text.clone().unwrap_or_default(),
             payload: json!({
                 "action": "status.show", "channel": target.id, "thread": thread, "text": text,
             }),
             text_at: text.map(|_| "/text".into()),
-            target: Target {
+            target: Some(Target {
                 thread: Some(thread),
                 ..target
-            },
+            }),
         })
     }
 

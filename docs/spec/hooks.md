@@ -10,7 +10,8 @@ itself.
 - **Before a call is carried out** (`out`): what is called, by whom, and what
   the connector knows of it: where it goes, in whose name, who will see it, whom
   it notifies and the text as it will be sent. What Gate does not know is null,
-  which is never harmless.
+  which is never harmless. What is not known to read is carried out like
+  something that changes the world.
 - **Before whoever called gets a result** (`result`): the call and what came
   back.
 - **Before anybody gets what arrived** (`event`): the
@@ -35,7 +36,8 @@ written anew is worked out again, and the hooks after it see only the new one.
   again, and has to be the same.
 - Where it takes longer than a minute from the question to the act, Gate looks
   again. If the call would now go elsewhere, reach more people or notify
-  somebody else, all hooks are asked anew, in a new `round`. The same happens
+  somebody else, or if something else or less is known of it, all hooks are asked
+  anew, in a new `round`. A reading that is none any more is not carried out. The same happens
   when Gate starts with other hooks than before.
 - A hook of the program that runs Gate can take days, and hears when its answer
   is no longer wanted. It can use Gate while it is asked.
@@ -96,7 +98,7 @@ About a call it also has:
 | `caller` | Its `kind`, `run`, `akasha`, `ai` or `person`; for a run its `id` and `subject`, for an AI its `id` and the `name` it gave itself |
 | `tool`, `arguments` | What is called |
 | `said` | What whoever called says about it, which nobody checked: `reason`, `key`, `goes_on`, `until` |
-| `known` | What the connector knows, below |
+| `known` | What the connector knows, below, or null where it does not know the tool at all |
 | `earlier` | The same call made before, when that one may have been done |
 | `outcome`, `result` | For `result` only: `done`, and what came back |
 

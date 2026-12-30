@@ -23,10 +23,15 @@ pub(super) struct Live {
     pub kind: String,
     pub service: Arc<dyn Service>,
     pub hearing: Arc<Hearing>,
-    /// What an AI is offered, as it was when the account was opened.
-    pub offered: Arc<Vec<Offered>>,
     /// Says that another connection took its place, or none.
     left: Arc<watch::Sender<bool>>,
+}
+
+impl Live {
+    /// The tools there are now of the account of this name.
+    pub fn offered(&self, account: &str) -> Vec<Offered> {
+        offer::of(account, &self.connection, &self.kind, self.service.as_ref())
+    }
 }
 
 /// What the service of one connection remembers.
@@ -88,14 +93,14 @@ impl Gate {
     }
 
     /// The account of this id, unless it rests or waits for its keys.
-    fn live_by(&self, id: &AccountId) -> Result<Live> {
+    fn live_by(&self, id: &AccountId) -> Result<(String, Live)> {
         self.0
             .live
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .find(|live| live.connection == id.as_str())
-            .cloned()
+            .iter()
+            .find(|(_, live)| live.connection == id.as_str())
+            .map(|(name, live)| (name.clone(), live.clone()))
             .ok_or(GateError::UnknownAccount)
     }
 
@@ -145,12 +150,12 @@ impl Gate {
                 let memory = self.memory(&account.connection);
                 connector.open(&account.name, &account.profile, keys, memory)?
             };
-            let offered = offer::of(&account, service.as_ref())?;
-            opened.push((account, service, offered));
+            offer::check(&account.name, service.as_ref())?;
+            opened.push((account, service));
         }
         // Only now, since what fails before leaves nothing at work.
-        for (account, service, offered) in opened {
-            self.go_live(&account, service, offered);
+        for (account, service) in opened {
+            self.go_live(&account, service);
         }
         Ok(())
     }
@@ -200,7 +205,7 @@ impl Gate {
         Ok(Some(keys))
     }
 
-    fn go_live(&self, account: &Account, service: Arc<dyn Service>, offered: Vec<Offered>) {
+    fn go_live(&self, account: &Account, service: Arc<dyn Service>) {
         let hearing = Arc::new(Hearing::new(self, account));
         let left = Arc::new(watch::Sender::new(false));
         let listening = Arc::clone(&service)
@@ -219,7 +224,6 @@ impl Gate {
             kind: account.kind.clone(),
             service,
             hearing,
-            offered: Arc::new(offered),
             left,
         };
         let before = self
@@ -323,7 +327,7 @@ impl Gate {
 
     /// What a name stands for at the service, as a call would find it.
     pub async fn target(&self, account: &AccountId, name: &str) -> Result<Option<Target>> {
-        let live = self.live_by(account)?;
+        let (_, live) = self.live_by(account)?;
         let name = name.to_owned();
         self.over(async move {
             match live.service.target(&name).await {
@@ -334,15 +338,12 @@ impl Gate {
         .await
     }
 
+    /// The tools an account has now.
     pub fn tools(&self, account: &AccountId) -> Result<Vec<Tool>> {
         self.running()?;
-        let service = self.live_by(account)?.service;
-        let tools = service.actions().iter().map(|(name, reads)| Tool {
-            name: (*name).into(),
-            reads_only: Some(*reads),
-            schema: service.schema(name),
-        });
-        Ok(tools.collect())
+        let (name, live) = self.live_by(account)?;
+        let offered = live.offered(&name).into_iter();
+        Ok(offered.map(|one| one.tool).collect())
     }
 
     /// Every tool there is, account by account.
@@ -350,8 +351,8 @@ impl Gate {
         self.running()?;
         let live = self.0.live.read().unwrap_or_else(PoisonError::into_inner);
         Ok(live
-            .values()
-            .flat_map(|live| live.offered.iter().cloned())
+            .iter()
+            .flat_map(|(name, live)| live.offered(name))
             .collect())
     }
 
@@ -416,7 +417,7 @@ impl Gate {
             caught_up: signed_in.position,
             heard: None,
         };
-        let offered = offer::of(&account, service.as_ref())?;
+        offer::check(name, service.as_ref())?;
         let kept = keys
             .0
             .iter()
@@ -437,7 +438,7 @@ impl Gate {
                 })
             });
         if kept.is_ok() {
-            self.go_live(&account, service, offered);
+            self.go_live(&account, service);
         }
         // What cannot be deleted now is when Gate starts again. Whether the
         // account is connected does not depend on it.
@@ -485,7 +486,7 @@ impl Gate {
             let memory = self.memory(&account.connection);
             connector.open(name, &account.profile, keys.clone(), memory)?
         };
-        let offered = offer::of(&account, service.as_ref())?;
+        offer::check(name, service.as_ref())?;
         let now = self.now();
         for (key, value) in &keys.0 {
             self.0.vault.put(&key_name(&account, key), value, now)?;
@@ -500,7 +501,7 @@ impl Gate {
             )?;
             session.account(name)
         })?;
-        self.go_live(&account, service, offered);
+        self.go_live(&account, service);
         // Those under an old name are when Gate starts again, if not now.
         let _ = self.drop_stray_keys();
         Ok(account)

@@ -67,21 +67,22 @@ impl Hub {
         notifies.sort();
         notifies.dedup();
         Ok(Plan {
+            knows_tool: true,
             action: action.into(),
             reach: self.look_up_reach(&repo).await?,
             facts: Facts {
-                only_reads: false,
+                only_reads: Some(false),
                 // Watchers, apps and hooks learn of it, which GitHub does not
                 // tell.
                 reaches_others: Some(true),
                 can_be_undone: Some(false),
             },
             summary,
-            notifies,
+            notifies: Some(notifies),
             shows,
             payload,
             text_at: (action == "comment.post").then(|| "/text".into()),
-            target: repo.target,
+            target: Some(repo.target),
         })
     }
 

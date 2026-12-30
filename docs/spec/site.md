@@ -22,8 +22,12 @@ gets in.
 
 An assistant finds one tool for everything each account can do, called by the
 account and the tool: `studio__message_post`. An AI the person let in finds
-those it is shown; any other is to it as if it did not exist. Gate does not start, and connects no
-account, where two would have the same name.
+those it is shown; any other is to it as if it did not exist.
+
+Some services tell themselves which tools they have. Theirs can come and go at any
+time, and what is offered and can be called is always what there is now. What
+such a service says about a tool is shown beside the name. A tool whose name an
+assistant could not call, or that would share its name with another, is left out.
 
 A tool that can change something also takes an object `gate`, which the service
 does not get:
