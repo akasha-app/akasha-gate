@@ -3,11 +3,17 @@
 mod support;
 
 use akasha_gate_connector::error::GateError;
-use akasha_gate_core::{Gate, LedgerFilter};
-use rusqlite::{Connection, params};
+use akasha_gate_connector_slack::Slack;
+use akasha_gate_core::{Gate, LedgerFilter, Settings};
+use rusqlite::types::Value as Cell;
+use rusqlite::{Connection, ffi, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use support::slack::{DIRECT, Workspace};
 use support::*;
 
@@ -398,4 +404,340 @@ async fn a_gate_that_let_in_only_runs_is_carried_over_and_can_let_an_ai_in() {
     assert_eq!(gate.ais().len(), 1);
     act(&gate, &ai, say("b", "Wet.")).await;
     assert_eq!(workspace.texts(DIRECT), ["Dry.", "Wet."]);
+}
+
+/// Kills this process as SQLite begins the statement of this number, on
+/// whichever connection. Before a statement is after the one before it, so
+/// that this is between any two of them.
+fn die_at_statement(number: usize) {
+    use std::ffi::{c_char, c_int, c_uint, c_void};
+    static LEFT: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn begins(
+        _: c_uint,
+        _: *mut c_void,
+        _: *mut c_void,
+        _: *mut c_void,
+    ) -> c_int {
+        if LEFT.fetch_sub(1, Ordering::SeqCst) == 1 {
+            // A signal nothing can catch, so that no destructor tidies up.
+            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        }
+        0
+    }
+    unsafe extern "C" fn opened(
+        db: *mut ffi::sqlite3,
+        _: *mut *mut c_char,
+        _: *const ffi::sqlite3_api_routines,
+    ) -> c_int {
+        let begun = ffi::SQLITE_TRACE_STMT as c_uint;
+        unsafe { ffi::sqlite3_trace_v2(db, begun, Some(begins), std::ptr::null_mut()) }
+    }
+    LEFT.store(number, Ordering::SeqCst);
+    let set = unsafe { ffi::sqlite3_auto_extension(Some(opened)) };
+    assert_eq!(set, ffi::SQLITE_OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "the other tests start it as a process of its own"]
+async fn the_process_that_is_killed_as_it_carries_over() {
+    let Ok(dir) = std::env::var("CRASH_DIR") else {
+        return;
+    };
+    let word = |name: &str| std::env::var(name).unwrap();
+    let slack = Slack::at(
+        word("CRASH_API"),
+        Duration::from_secs(5),
+        Duration::from_millis(20),
+    );
+    let settings = Settings {
+        receivers: vec![akasha()],
+        ..Settings::new(
+            dir.into(),
+            Box::new(Pocket(word("CRASH_KEY"))),
+            vec![Arc::new(slack)],
+        )
+    };
+    die_at_statement(word("CRASH_AT").parse().unwrap());
+    let started = Gate::start(settings).await;
+    // What goes on after a start is no part of carrying over.
+    std::process::exit(if started.is_ok() { 0 } else { 1 });
+}
+
+/// Everything in the file, table by table.
+fn all_of(db: &Connection) -> Vec<(String, Vec<Vec<Cell>>)> {
+    let sql = "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name";
+    let mut tables = db.prepare(sql).unwrap();
+    let names = tables.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    names
+        .map(|name| {
+            let name = name.unwrap();
+            let mut all = db.prepare(&format!("SELECT * FROM {name}")).unwrap();
+            let width = all.column_count();
+            let rows = all
+                .query_map([], |row| (0..width).map(|at| row.get(at)).collect())
+                .unwrap();
+            let rows = rows.collect::<Result<_, _>>().unwrap();
+            (name, rows)
+        })
+        .collect()
+}
+
+fn copy_of(dir: &Path, desk: &Desk) -> Desk {
+    let copy = Desk {
+        key: desk.key.clone(),
+        ..Desk::new(desk.connectors.clone())
+    };
+    let copied = Command::new("cp")
+        .arg("-R")
+        .arg(dir.join("."))
+        .arg(copy.dir.path())
+        .status();
+    assert!(copied.unwrap().success());
+    copy
+}
+
+/// A folder with something of everything the person would miss.
+async fn old_with_everything() -> Old {
+    let old = Old::left().await;
+    for (id, state, mark) in [
+        (1, "waiting", "nothing"),
+        (2, "approved", "nothing"),
+        (3, "sending", old.mark.as_str()),
+        (4, "sending", "never-posted"),
+        (5, "done", "nothing"),
+    ] {
+        old.request(id, state, mark);
+    }
+    for (ts, user, person, text) in [
+        ("1.2", "URIN", true, "Do not forget this"),
+        ("1.3", "UMIKA", false, "Nor what I said"),
+    ] {
+        old.arrival(
+            &format!("studio:D1:{ts}"),
+            json!({ "kind": "message", "at": "2026-12-19T09:00:00Z", "ts": ts, "channel": "D1",
+                    "thread": ts, "conversation": format!("studio/D1/{ts}"), "user": user,
+                    "by": if person { "person" } else { "other" }, "mentions": false,
+                    "direct": true, "person": person, "text": text, "material": [] }),
+        );
+    }
+    old.db()
+        .execute_batch(
+            "INSERT INTO runs VALUES ('r', 'task:12', 0, NULL);
+             INSERT INTO pins VALUES ('c1', '#proofs', 'C1');
+             INSERT INTO record (at, event, request, entry) VALUES (0, 'connected', NULL, '{}');",
+        )
+        .unwrap();
+    old
+}
+
+/// Whether the folder holds the old or the new, whole. It is looked at in a
+/// copy, since looking tidies up after a crash.
+fn is_carried_over(old: &Old, crashed: &Desk, at: &str) -> bool {
+    let copy = copy_of(crashed.dir.path(), crashed);
+    let db = Connection::open(Old::path(&copy)).unwrap();
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    let left = all_of(&db);
+    let before = all_of(&old.db());
+    if version == 5 {
+        assert!(left == before, "{at}: something old changed");
+        return false;
+    }
+    let rows = |all: &[(String, Vec<Vec<Cell>>)], table: &str| {
+        let found = all.iter().find(|(name, _)| name == table);
+        found.map(|(_, rows)| rows.clone())
+    };
+    // The same call under its key has to stay the same call.
+    let keys = rows(&left, "keys");
+    assert!(keys == rows(&before, "keys"), "{at}: a key is gone");
+    let count = |table: &str| rows(&left, table).map(|rows| rows.len());
+    assert_eq!(
+        (count("accounts"), count("calls"), count("requests")),
+        (Some(1), Some(5), None),
+        "{at}"
+    );
+    true
+}
+
+/// Starts Gate on what a crash left, and checks that all of it is there once.
+async fn goes_on(old: &Old, crashed: &Desk, at: &str) {
+    let gate = Gate::start(crashed.settings())
+        .await
+        .unwrap_or_else(|error| panic!("{at}: it does not start again: {error}"));
+    let account = gate.accounts().remove(0);
+    assert_eq!(account.id.as_str(), old.connection, "{at}");
+    assert_eq!(account.trouble, None, "{at}");
+    listens(&gate).await;
+    for (id, state) in [
+        (1, "failed"),
+        (2, "failed"),
+        (3, "done"),
+        (4, "unknown"),
+        (5, "done"),
+    ] {
+        until_state(&gate, &json!({ "id": id.to_string() }), state).await;
+    }
+    let events = eventually("everything arrived", async || {
+        let mut all = arrivals(&gate).await;
+        all.retain(|one| one["kind"] != "gap");
+        (all.len() >= 6).then_some(all)
+    });
+    let mut events: Vec<_> = events
+        .await
+        .into_iter()
+        .map(|one| {
+            let body = &one["body"];
+            let what = body["text"].as_str().or(body["state"].as_str()).unwrap();
+            let call = body["call"].as_str().unwrap_or_default();
+            format!("{} {call} {what}", one["kind"].as_str().unwrap())
+        })
+        .collect();
+    events.sort();
+    assert_eq!(
+        events,
+        [
+            "message  Do not forget this",
+            "message  Nor what I said",
+            "outcome 1 failed",
+            "outcome 2 failed",
+            "outcome 3 done",
+            "outcome 4 unknown",
+        ],
+        "{at}"
+    );
+    let (ledger, _) = gate.ledger(LedgerFilter::default()).unwrap();
+    let times = |event: &str| ledger.iter().filter(|one| one.event == event).count();
+    assert_eq!((times("connected"), times("run_closed")), (1, 1), "{at}");
+    let names = std::fs::read_to_string(crashed.dir.path().join("rules-names.json")).unwrap();
+    let names: Value = serde_json::from_str(&names).unwrap();
+    assert_eq!(names[0]["id"], "C1", "{at}");
+    assert_eq!(old.workspace.texts(DIRECT), ["The proofs are dry."], "{at}");
+    gate.stop().await;
+}
+
+fn width() -> usize {
+    std::thread::available_parallelism().map_or(2, |cores| cores.get().clamp(2, 12))
+}
+
+/// Does it beside everything else, on a thread of its own.
+fn apart<T: Send + 'static>(
+    work: impl AsyncFnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || runtime.block_on(work()))
+}
+
+/// Carries a copy over until the statement of this number. Nothing where it
+/// was over before that.
+async fn killed_at(old: &Old, number: usize) -> Option<Desk> {
+    let copy = copy_of(old.desk.dir.path(), &old.desk);
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "the_process_that_is_killed_as_it_carries_over",
+            "--ignored",
+        ])
+        .env("CRASH_DIR", copy.dir.path())
+        .env("CRASH_KEY", &copy.key)
+        .env("CRASH_API", old.workspace.api())
+        .env("CRASH_AT", number.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    let ended = apart(async move || child.status().unwrap()).await.unwrap();
+    match ended.code() {
+        None => Some(copy),
+        Some(code) => {
+            assert_eq!(code, 0, "statement {number}: the start failed");
+            None
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn killed_between_any_two_statements_gate_has_the_old_or_the_new_and_goes_on() {
+    let old = Arc::new(old_with_everything().await);
+    let (mut first, mut carried) = (1, Vec::new());
+    loop {
+        let tried: Vec<_> = (first..first + width())
+            .map(|number| {
+                let old = Arc::clone(&old);
+                apart(async move || {
+                    let crashed = killed_at(&old, number).await?;
+                    let at = format!("statement {number}");
+                    let is_new = is_carried_over(&old, &crashed, &at);
+                    goes_on(&old, &crashed, &at).await;
+                    Some(is_new)
+                })
+            })
+            .collect();
+        first += tried.len();
+        let mut over = false;
+        for one in tried {
+            match one.await.unwrap() {
+                Some(is_new) => carried.push(is_new),
+                None => over = true,
+            }
+        }
+        if over {
+            break;
+        }
+    }
+    println!("killed at {} statements", carried.len());
+    // It was killed before the change as well as after it, and nothing turned
+    // back.
+    assert!(carried.contains(&false) && carried.contains(&true));
+    assert!(carried.is_sorted());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_reached_the_disk_in_part_is_no_change() {
+    // As SQLite lays its log out: a header, and for each page one of its own.
+    const HEADER: u64 = 32;
+    const FRAME: u64 = 24 + 4096;
+    let old = Arc::new(old_with_everything().await);
+    let mut number = 1;
+    let crashed = loop {
+        let crashed = killed_at(&old, number).await.unwrap();
+        if is_carried_over(&old, &crashed, "the whole") {
+            break Arc::new(crashed);
+        }
+        number += 1;
+    };
+    let log = |desk: &Desk| desk.dir.path().join("data/gate.sqlite3-wal");
+    let whole = std::fs::metadata(log(&crashed)).unwrap().len();
+    let frames = (whole - HEADER) / FRAME;
+    assert_eq!(HEADER + frames * FRAME, whole);
+    let ends = (0..=frames).map(|frame| HEADER + frame * FRAME);
+    let cuts: Vec<_> = ends.flat_map(|end| [end - HEADER / 2, end]).collect();
+    println!("cut at {} places", cuts.len());
+    let mut carried = Vec::new();
+    for some in cuts.chunks(width()) {
+        let tried: Vec<_> = some
+            .iter()
+            .map(|&cut| {
+                let (old, crashed) = (Arc::clone(&old), Arc::clone(&crashed));
+                apart(async move || {
+                    let copy = copy_of(crashed.dir.path(), &crashed);
+                    let file = std::fs::File::options().write(true).open(log(&copy));
+                    file.unwrap().set_len(cut).unwrap();
+                    // It is only in memory until the computer stops.
+                    let index = copy.dir.path().join("data/gate.sqlite3-shm");
+                    std::fs::remove_file(index).unwrap();
+                    let at = format!("log cut at {cut}");
+                    let is_new = is_carried_over(&old, &copy, &at);
+                    goes_on(&old, &copy, &at).await;
+                    is_new
+                })
+            })
+            .collect();
+        for one in tried {
+            carried.push(one.await.unwrap());
+        }
+    }
+    // Only the last page makes it a change.
+    let (last, others) = carried.split_last().unwrap();
+    assert!(*last && !others.contains(&true));
 }
