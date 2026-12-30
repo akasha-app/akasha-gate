@@ -165,6 +165,244 @@ async fn the_same_words_in_another_thread_are_another_call() {
     gate.stop().await;
 }
 
+/// A Gate with nobody to judge, and its board.
+async fn studio() -> (tempfile::TempDir, Board, Gate) {
+    let (dir, board) = (tempfile::tempdir().unwrap(), Board::new());
+    let settings = Settings {
+        hooks: Vec::new(),
+        ..settings(dir.path(), given(), &board)
+    };
+    let gate = Gate::start(settings).await.unwrap();
+    board.connect(&gate, "studio").await.unwrap();
+    (dir, board, gate)
+}
+
+async fn ask(gate: &Gate, tool: &str, arguments: serde_json::Value) -> Result<State, GateError> {
+    let request = Request {
+        account: "studio".into(),
+        tool: tool.into(),
+        arguments,
+        said: Said::default(),
+    };
+    gate.call(&gate.akasha(), request, PATIENCE).await
+}
+
+/// The id of what came of a call.
+async fn done(gate: &Gate, tool: &str, arguments: serde_json::Value) -> String {
+    match ask(gate, tool, arguments).await.unwrap() {
+        State::Done { result, .. } => result["id"].as_str().unwrap().into(),
+        other => panic!("{tool}: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_stands_in_a_thread_until_it_is_taken_away_or_answered() {
+    let (_dir, board, gate) = studio().await;
+    let [one, two] = ["one", "two"].map(|text| board.say(Speaker::Other, "#proofs", None, text));
+    let show = async |thread: &str, text: Option<&str>| {
+        let mut arguments = json!({ "in": "#proofs", "thread": thread });
+        if let Some(text) = text {
+            arguments["text"] = text.into();
+        }
+        done(&gate, "status.show", arguments).await
+    };
+    let shown = || {
+        let shown = board.shown().into_iter();
+        let shown = shown.map(|one| (one.place, one.thread, one.text));
+        shown.collect::<Vec<_>>()
+    };
+    let stands = |thread: &str, text: &str| ("#proofs".to_owned(), thread.to_owned(), text.into());
+    assert_eq!(
+        show(&one, Some("Reading")).await,
+        format!("P1/{one}:status")
+    );
+    show(&two, Some("Asking <mika>")).await;
+    assert_eq!(
+        shown(),
+        [stands(&one, "Reading"), stands(&two, "Asking mika")]
+    );
+    // One takes the place of the other.
+    show(&one, Some("Writing")).await;
+    assert_eq!(
+        shown(),
+        [stands(&two, "Asking mika"), stands(&one, "Writing")]
+    );
+    show(&two, None).await;
+    assert_eq!(shown(), [stands(&one, "Writing")]);
+    let answer = json!({ "to": "#proofs", "thread": one, "text": "Dry." });
+    done(&gate, "message.post", answer).await;
+    assert_eq!(shown(), []);
+    // Nothing of it was posted.
+    assert_eq!(board.posted().len(), 1);
+
+    let long = "x".repeat(51);
+    for (arguments, code) in [
+        (
+            json!({ "in": "#proofs", "text": "Reading" }),
+            "malformed_request",
+        ),
+        (
+            json!({ "in": "#proofs", "thread": "one", "text": "Reading" }),
+            "malformed_request",
+        ),
+        (
+            json!({ "in": "#proofs", "thread": one, "text": long }),
+            "malformed_request",
+        ),
+        (
+            json!({ "in": "#proofs", "thread": one, "text": "<>" }),
+            "malformed_request",
+        ),
+        (
+            json!({ "in": "#nowhere", "thread": one, "text": "Reading" }),
+            "unknown_target",
+        ),
+    ] {
+        let refused = ask(&gate, "status.show", arguments).await;
+        assert_eq!(refused.unwrap_err().code(), code);
+    }
+    let nowhere = json!({ "in": "#proofs", "thread": "1.2", "text": "Reading" });
+    let refused = ask(&gate, "status.show", nowhere).await;
+    assert_eq!(refused.unwrap_err().code(), "unknown_target");
+    // Nobody can look whether it was shown.
+    board.next(Next::AnswerLost);
+    let lost = json!({ "in": "#proofs", "thread": two, "text": "Reading" });
+    let lost = ask(&gate, "status.show", lost).await.unwrap();
+    assert!(matches!(lost, State::Unknown), "{lost:?}");
+    assert_eq!(shown(), [stands(&two, "Reading")]);
+    gate.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_gate_posted_can_be_worded_anew_and_taken_away() {
+    let (_dir, board, gate) = studio().await;
+    let thread = board.say(Speaker::Other, "#proofs", None, "Are they dry?");
+    let post = json!({ "to": "#proofs", "thread": thread, "text": "Somebody has to decide." });
+    let posted = done(&gate, "message.post", post).await;
+    let time = posted.strip_prefix("P1/").unwrap();
+    let texts = || {
+        let posted = board.posted().into_iter();
+        posted.map(|one| one.text).collect::<Vec<_>>()
+    };
+
+    // By its whole id, by its time alone, and by the id of an earlier update.
+    let updated = format!("{posted}:update");
+    for (message, text) in [
+        (&*posted, "It was decided."),
+        (time, "Yes."),
+        (&updated, "No."),
+    ] {
+        let update = json!({ "in": "#proofs", "message": message, "text": text });
+        assert_eq!(done(&gate, "message.update", update).await, updated);
+        assert_eq!(texts(), [text]);
+    }
+    assert_eq!(board.posted()[0].thread.as_ref(), Some(&thread));
+
+    let long = "x".repeat(4001);
+    let theirs = format!("P1/{thread}");
+    for (tool, arguments, code) in [
+        (
+            "message.update",
+            json!({ "in": "#proofs", "message": theirs, "text": "Yes" }),
+            "not_allowed",
+        ),
+        (
+            "message.remove",
+            json!({ "in": "#proofs", "message": theirs }),
+            "not_allowed",
+        ),
+        (
+            "message.remove",
+            json!({ "in": "#proofs", "message": "1.2" }),
+            "unknown_target",
+        ),
+        (
+            "message.remove",
+            json!({ "in": "#proofs", "message": "first" }),
+            "malformed_request",
+        ),
+        // Without `in` it is the direct conversation.
+        (
+            "message.remove",
+            json!({ "message": posted }),
+            "malformed_request",
+        ),
+        (
+            "message.remove",
+            json!({ "message": time }),
+            "unknown_target",
+        ),
+        (
+            "message.update",
+            json!({ "in": "#proofs", "message": time }),
+            "malformed_request",
+        ),
+        (
+            "message.update",
+            json!({ "in": "#proofs", "message": time, "text": long }),
+            "malformed_request",
+        ),
+    ] {
+        let refused = ask(&gate, tool, arguments.clone()).await;
+        assert_eq!(refused.unwrap_err().code(), code, "{tool} {arguments}");
+    }
+    assert_eq!(texts(), ["No."]);
+
+    // Gate finds out what came of one whose answer was lost.
+    board.next(Next::AnswerLost);
+    let update = json!({ "in": "#proofs", "message": posted, "text": "Maybe." });
+    assert_eq!(done(&gate, "message.update", update).await, updated);
+    board.next(Next::Lost);
+    let update = json!({ "in": "#proofs", "message": posted, "text": "Never." });
+    let lost = ask(&gate, "message.update", update).await.unwrap();
+    assert!(matches!(lost, State::Unknown), "{lost:?}");
+    assert_eq!(texts(), ["Maybe."]);
+    // A service gives back a text without the line end it was sent with.
+    board.next(Next::Lost);
+    let update = json!({ "in": "#proofs", "message": posted, "text": "Maybe.\n" });
+    assert_eq!(done(&gate, "message.update", update).await, updated);
+    board.next(Next::AnswerLost);
+    let remove = json!({ "in": "#proofs", "message": posted });
+    assert_eq!(
+        done(&gate, "message.remove", remove.clone()).await,
+        format!("{posted}:remove")
+    );
+    assert!(texts().is_empty());
+    let State::Done { result, .. } = ask(&gate, "messages.list", json!({ "in": "#proofs" }))
+        .await
+        .unwrap()
+    else {
+        panic!("the messages were not read");
+    };
+    assert_eq!(result["messages"].as_array().unwrap().len(), 1);
+    let again = ask(
+        &gate,
+        "message.update",
+        json!({ "in": "#proofs", "message": time, "text": "x" }),
+    )
+    .await;
+    assert_eq!(again.unwrap_err().code(), "unknown_target");
+    gate.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_names_the_secretary_in_a_channel() {
+    let (_dir, board, gate) = studio().await;
+    let thread = board.say(Speaker::Other, "#proofs", None, "They are wet.");
+    board.mention(Speaker::Person, "#proofs", Some(&thread), "Ask Jun.");
+    let mut told = Vec::new();
+    while told.len() < 2 {
+        told.extend(arrived(&gate).await);
+    }
+    let words = |one: &Event| (one.body["mentions"].clone(), one.body["named"].clone());
+    assert_eq!(words(&told[0]), (json!(false), json!(false)));
+    assert_eq!(words(&told[1]), (json!(true), json!(true)));
+    assert_eq!(told[1].body["text"], "Ask Jun.");
+    assert_eq!(told[1].body["conversation"], format!("studio/P1/{thread}"));
+    assert_eq!(told[1].provenance.who, Author::Person);
+    gate.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_gets_what_is_said_there_and_can_erase_it() {
     let (dir, board) = (tempfile::tempdir().unwrap(), Board::new());
@@ -242,13 +480,13 @@ async fn a_program_connects_an_account_from_its_page_to_the_end() {
     let by = Confirmed::by_the_person;
 
     let form = gate
-        .begin_keys(new("studio", Some("rin")), "/accounts", by())
+        .begin_keys(new("studio", Some("jun")), "/accounts", by())
         .unwrap();
     assert_eq!(form.fields, ["pin"]);
     let refused = fill_in(&form.post_to, "pin", "wrong").await;
     assert_eq!(word(&refused, "failed").as_deref(), Some("service_refused"));
     let form = gate
-        .begin_keys(new("studio", Some("rin")), "/accounts", by())
+        .begin_keys(new("studio", Some("jun")), "/accounts", by())
         .unwrap();
     let connected = fill_in(&form.post_to, "pin", "4711").await;
     let studio = &gate.accounts()[0];
@@ -256,6 +494,13 @@ async fn a_program_connects_an_account_from_its_page_to_the_end() {
         word(&connected, "connected").as_deref(),
         Some(studio.id.as_str())
     );
+
+    // It stays the same account with keys that took the place of others.
+    let studio = studio.id.clone();
+    let form = gate.begin_rekey(&studio, "/accounts", by()).unwrap();
+    let anew = fill_in(&form.post_to, "pin", "4713").await;
+    assert_eq!(word(&anew, "failed"), None);
+    assert_eq!(word(&anew, "connected").as_deref(), Some(studio.as_str()));
 
     let form = gate
         .begin_sign_in(new("press", None), "/signed-in", by())

@@ -15,6 +15,7 @@ use akasha_gate_connector::service::{
     self, Arrival, Begun, Caller, Ear, Facts, Guide, Keys, Memory, Place, Plan, Sent, Service,
     Setup, SignedIn, What, Whose,
 };
+use akasha_gate_connector::twins::same_text;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -28,10 +29,19 @@ pub fn end(wait: &Waiting, why: Ended) {
 }
 
 /// A made-up service, held in memory: a place where people write to each
-/// other. Its tools are `message.post`, with `to`, `text` and `thread`, and
-/// `messages.list`, with `in` and `thread`. A post without `to` goes to the
-/// person, or to the thread of a channel the run is for. A run has of the direct
-/// conversation only what belongs to its work.
+/// other. Its tools mean what those of the same name do in Slack:
+///
+/// | Tool | Arguments |
+/// | --- | --- |
+/// | `message.post` | `text`; `to`, `thread` |
+/// | `message.update` | `message`, `text`; `in` |
+/// | `message.remove` | `message`; `in` |
+/// | `status.show` | `text`; `in`, `thread` |
+/// | `messages.list` | `in`; `thread` |
+///
+/// Without `to`, or `in` for all but the list, it is about the person, or about
+/// the thread of a channel the run is for. A run has of the direct conversation
+/// only what belongs to its work.
 ///
 /// | Place | Id | Who is there |
 /// | --- | --- | --- |
@@ -54,7 +64,8 @@ pub enum Speaker {
     Other,
 }
 
-/// What becomes of the next post, where it is not simply done.
+/// What becomes of the next call that changes something, where it is not simply
+/// done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Next {
     /// The service refuses it.
@@ -63,6 +74,15 @@ pub enum Next {
     Lost,
     /// It arrives and its answer is lost, so that Gate has to look for it.
     AnswerLost,
+}
+
+/// What Gate shows as under way in a thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// The name of the place, such as `#proofs`.
+    pub place: String,
+    pub thread: String,
+    pub text: String,
 }
 
 /// Something Gate posted.
@@ -97,10 +117,13 @@ impl Board {
         connected.map(|one| one.id).ok_or(GateError::UnknownAccount)
     }
 
-    /// What Gate posted, oldest first.
+    /// What Gate posted and did not take away, as it reads now, oldest first.
     pub fn posted(&self) -> Vec<Posted> {
         let state = self.0.state();
-        let own = state.messages.iter().filter(|one| one.mark.is_some());
+        let own = state
+            .messages
+            .iter()
+            .filter(|one| one.mark.is_some() && !one.is_gone);
         own.map(|one| Posted {
             place: one.place.0.into(),
             thread: one.thread.clone(),
@@ -109,7 +132,12 @@ impl Board {
         .collect()
     }
 
-    /// Lets the next post go wrong. More than one of these go one after the
+    /// Every status that stands now, the latest last.
+    pub fn shown(&self) -> Vec<Shown> {
+        self.0.state().shown.clone()
+    }
+
+    /// Lets the next call that changes something go wrong. More than one of these go one after the
     /// other.
     pub fn next(&self, next: Next) {
         self.0.state().next.push_back(next);
@@ -129,9 +157,39 @@ impl Board {
         thread: Option<&str>,
         text: impl Into<String>,
     ) -> String {
-        let place = place_of(place.as_ref()).expect("the board has a place of this name");
-        self.0
-            .add(place, thread.map(Into::into), text.into(), Some(by), None)
+        self.hear(by, place.as_ref(), thread, text.into(), false)
+    }
+
+    /// The same, said to the secretary by its name. The text is given on as it
+    /// is, without that name in it.
+    ///
+    /// # Panics
+    ///
+    /// Where there is no such place.
+    pub fn mention(
+        &self,
+        by: Speaker,
+        place: impl AsRef<str>,
+        thread: Option<&str>,
+        text: impl Into<String>,
+    ) -> String {
+        self.hear(by, place.as_ref(), thread, text.into(), true)
+    }
+
+    fn hear(
+        &self,
+        by: Speaker,
+        place: &str,
+        thread: Option<&str>,
+        text: String,
+        mentions: bool,
+    ) -> String {
+        let place = place_of(place).expect("the board has a place of this name");
+        self.0.add(Message {
+            by: Some(by),
+            mentions,
+            ..Message::new(place, thread.map(Into::into), text)
+        })
     }
 }
 
@@ -140,6 +198,11 @@ const PERSON_THERE: &str = "rin";
 const DIRECT: (&str, &str) = ("person", "D1");
 const PLACES: &[(&str, &str)] = &[DIRECT, ("#proofs", "P1"), ("#payroll", "P2")];
 const MEMBERS: [&str; 2] = ["mika", "jun"];
+const UPDATE: &[&str] = &["in", "message", "text"];
+const REMOVE: &[&str] = &["in", "message"];
+const STATUS: &[&str] = &["in", "thread", "text"];
+const UPDATED: &str = ":update";
+const REMOVED: &str = ":remove";
 
 #[derive(Clone)]
 struct Message {
@@ -149,14 +212,54 @@ struct Message {
     thread: Option<String>,
     text: String,
     by: Option<Speaker>,
+    mentions: bool,
     /// What Gate left in its own.
     mark: Option<String>,
+    /// It keeps its place, so that whoever listens knows how far it is.
+    is_gone: bool,
+}
+
+impl Message {
+    fn new(place: (&'static str, &'static str), thread: Option<String>, text: String) -> Self {
+        Self {
+            ts: String::new(),
+            at: Timestamp::now(),
+            place,
+            thread,
+            text,
+            by: None,
+            mentions: false,
+            mark: None,
+            is_gone: false,
+        }
+    }
 }
 
 #[derive(Default)]
 struct State {
     messages: Vec<Message>,
+    shown: Vec<Shown>,
     next: VecDeque<Next>,
+}
+
+impl State {
+    fn message(&mut self, place: &str, ts: &str) -> Option<&mut Message> {
+        let mut messages = self.messages.iter_mut();
+        messages.find(|one| one.place.1 == place && one.ts == ts && !one.is_gone)
+    }
+
+    /// Puts a status in the place of the one that stands there.
+    fn show(&mut self, place: &str, thread: &str, text: &str) {
+        self.shown
+            .retain(|one| (&*one.place, &*one.thread) != (place, thread));
+        if !text.is_empty() {
+            self.shown.push(Shown {
+                place: place.into(),
+                thread: thread.into(),
+                text: text.into(),
+            });
+        }
+    }
 }
 
 /// Kept apart from [`Board`], so that nobody finds the code for a service in
@@ -184,6 +287,66 @@ fn target_of(name: &str) -> Result<Target> {
     })
 }
 
+fn reference(id: String) -> Reference {
+    Reference { id, link: None }
+}
+
+/// What was done to a message is not the message, so it goes by another id.
+fn changed(place: &str, ts: &str, updates: bool) -> Reference {
+    let done = if updates { UPDATED } else { REMOVED };
+    reference(format!("{place}/{ts}{done}"))
+}
+
+fn status_of(place: &str, thread: &str) -> Reference {
+    reference(format!("{place}/{thread}:status"))
+}
+
+/// A message's own time, which is also its name.
+fn is_time(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    text.len() <= 32
+        && text
+            .split_once('.')
+            .is_some_and(|(seconds, rest)| digits(seconds) && digits(rest))
+}
+
+fn reach_of(target: &Target) -> Option<Reach> {
+    (target.id != DIRECT.1).then(|| Reach {
+        kind: "channel".into(),
+        people: MEMBERS.len(),
+        members: MEMBERS.map(Into::into).into(),
+        ..Reach::default()
+    })
+}
+
+/// The place that is named, or the one a run is for, with its thread.
+fn place(name: Option<&str>, caller: &Caller) -> Result<(Target, Option<String>)> {
+    let home = match caller {
+        Caller::Run { home, .. } if name.is_none() => home.as_ref(),
+        _ => None,
+    };
+    let home = home.filter(|home| home.channel != DIRECT.1);
+    let or = home.map_or(DIRECT.0, |home| home.channel.as_str());
+    let target = target_of(name.unwrap_or(or))?;
+    Ok((target, home.map(|home| home.thread.clone())))
+}
+
+/// The thread of the direct conversation somebody may have. The rest of it is
+/// for other runs.
+fn own_thread(asked: Option<String>, caller: &Caller) -> Result<Option<String>> {
+    let Caller::Run { home, threads } = caller else {
+        return Ok(asked);
+    };
+    match asked {
+        Some(one) if threads.contains(&one) => Ok(Some(one)),
+        Some(_) => Err(GateError::NotAllowed),
+        None => {
+            let own = home.as_ref().filter(|home| home.channel == DIRECT.1);
+            Ok(own.map(|home| home.thread.clone()))
+        }
+    }
+}
+
 fn not_wrong(key: &str) -> Result<()> {
     match key {
         "wrong" => Err(GateError::refused("wrong_key")),
@@ -196,24 +359,12 @@ impl Within {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn add(
-        &self,
-        place: (&'static str, &'static str),
-        thread: Option<String>,
-        text: String,
-        by: Option<Speaker>,
-        mark: Option<String>,
-    ) -> String {
+    fn add(&self, message: Message) -> String {
         let mut state = self.state();
         let ts = format!("1797671857.{:06}", state.messages.len() + 1);
         state.messages.push(Message {
             ts: ts.clone(),
-            at: Timestamp::now(),
-            place,
-            thread,
-            text,
-            by,
-            mark,
+            ..message
         });
         self.news.send_replace(state.messages.len());
         ts
@@ -238,7 +389,8 @@ impl service::Connector for Within {
             not_wrong(keys.get("pin"))?;
             Ok(SignedIn {
                 identity: format!("board/{person}"),
-                profile: json!({}),
+                // Asked for again when the keys are replaced.
+                profile: json!({ "person": person }),
                 shows: json!({
                     "workspace": "The Studio", "app": "secretary",
                     "person": { "id": person, "name": person },
@@ -324,31 +476,16 @@ impl Opened {
             true => Fields::of(input, &["in", "thread"])?,
             false => Fields::of(input, &["to", "text", "thread"])?,
         };
-        let home = match caller {
-            Caller::Run { home, .. } => home.as_ref(),
-            Caller::Akasha => None,
+        let name = match reads {
+            true => Some(fields.need("in")?),
+            false => fields.get("to"),
         };
-        let mut thread = fields.get("thread").map(str::to_owned);
-        let place = match (reads, fields.get("to"), home) {
-            (true, ..) => fields.need("in")?,
-            (_, Some(to), _) => to,
-            (_, None, Some(home)) => {
-                thread = thread.or_else(|| Some(home.thread.clone()));
-                &home.channel
-            }
-            (_, None, None) => DIRECT.0,
-        };
-        let mut target = target_of(place)?;
+        let (mut target, home) = place(name, caller)?;
+        let mut thread = fields.get("thread").map(str::to_owned).or(home);
         let direct = target.id == DIRECT.1;
-        if let (true, Caller::Run { threads, .. }) = (direct, caller) {
-            // The rest of the conversation is for other runs.
-            let own = home.filter(|home| home.channel == DIRECT.1);
-            thread = match thread {
-                Some(one) if threads.contains(&one) => Some(one),
-                Some(_) => return Err(GateError::NotAllowed),
-                None => own.map(|home| home.thread.clone()),
-            };
-            if reads && thread.is_none() {
+        if direct {
+            thread = own_thread(thread, caller)?;
+            if reads && thread.is_none() && matches!(caller, Caller::Run { .. }) {
                 return Err(GateError::NotAllowed);
             }
         }
@@ -359,12 +496,7 @@ impl Opened {
         };
         Ok(Plan {
             action: action.into(),
-            reach: (!direct).then(|| Reach {
-                kind: "channel".into(),
-                people: MEMBERS.len(),
-                members: MEMBERS.map(Into::into).into(),
-                ..Reach::default()
-            }),
+            reach: reach_of(&target),
             facts: Facts {
                 only_reads: reads,
                 reaches_others: Some(!reads && !direct),
@@ -383,6 +515,119 @@ impl Opened {
             },
             text_at: (!reads).then(|| "/text".into()),
             target,
+        })
+    }
+
+    fn plan_change(&self, action: &str, input: &Value, caller: &Caller) -> Result<Plan> {
+        let updates = action == "message.update";
+        let fields = Fields::of(input, if updates { UPDATE } else { REMOVE })?;
+        let text = match updates {
+            true => Some(fields.need("text")?),
+            false => None,
+        };
+        if text.is_some_and(|text| text.chars().count() > 4000) {
+            return Err(GateError::malformed(
+                "text must be at most 4000 characters in place of another",
+            ));
+        }
+        let message = fields.need("message")?;
+        let (target, _) = place(fields.get("in"), caller)?;
+        let time = match message.split_once('/') {
+            Some((place, time)) if place == target.id => time.strip_suffix(UPDATED).unwrap_or(time),
+            Some(_) => {
+                return Err(GateError::malformed(
+                    "message must be in the conversation that `in` names",
+                ));
+            }
+            None => message,
+        };
+        if !is_time(time) {
+            return Err(GateError::malformed(
+                "message must be the time of a message, such as 1797671857.000001",
+            ));
+        }
+        let there = self.board.state().message(&target.id, time).cloned();
+        let there = there.ok_or(GateError::UnknownTarget)?;
+        if there.mark.is_none() {
+            return Err(GateError::NotAllowed);
+        }
+        let direct = target.id == DIRECT.1;
+        if direct {
+            let begun = there.thread.as_ref().unwrap_or(&there.ts);
+            own_thread(Some(begun.clone()), caller)?;
+        }
+        let mut payload = json!({ "action": action, "message": time });
+        if let Some(text) = text {
+            payload["text"] = text.into();
+        }
+        Ok(Plan {
+            action: action.into(),
+            reach: reach_of(&target),
+            facts: Facts {
+                only_reads: false,
+                reaches_others: Some(!direct),
+                can_be_undone: Some(updates && direct),
+            },
+            summary: match updates {
+                true => "Word a message anew".into(),
+                false => "Take a message away".into(),
+            },
+            notifies: Vec::new(),
+            shows: text.map_or(there.text, Into::into),
+            payload,
+            text_at: text.map(|_| "/text".into()),
+            target: Target {
+                thread: there.thread,
+                ..target
+            },
+        })
+    }
+
+    fn plan_status(&self, input: &Value, caller: &Caller) -> Result<Plan> {
+        let fields = Fields::of(input, STATUS)?;
+        let text = fields.get("text").map(|text| text.replace(['<', '>'], ""));
+        let fits = |text: &String| !text.trim().is_empty() && text.chars().count() <= 50;
+        if !text.as_ref().is_none_or(fits) {
+            return Err(GateError::malformed(
+                "text must be 1 to 50 characters, without < and >",
+            ));
+        }
+        let (target, home) = place(fields.get("in"), caller)?;
+        let direct = target.id == DIRECT.1;
+        let mut thread = fields.get("thread").map(str::to_owned).or(home);
+        if thread.as_deref().is_some_and(|thread| !is_time(thread)) {
+            return Err(GateError::malformed(
+                "thread must be the time of a message, such as 1797671857.000001",
+            ));
+        }
+        if direct {
+            thread = own_thread(thread, caller)?;
+        }
+        let thread = thread.ok_or_else(|| GateError::malformed("input needs `thread`"))?;
+        if !direct && self.board.state().message(&target.id, &thread).is_none() {
+            return Err(GateError::UnknownTarget);
+        }
+        Ok(Plan {
+            action: "status.show".into(),
+            reach: reach_of(&target),
+            facts: Facts {
+                only_reads: false,
+                reaches_others: Some(!direct),
+                can_be_undone: Some(true),
+            },
+            summary: match text {
+                Some(_) => "Show that something is under way".into(),
+                None => "Take away what is shown as under way".into(),
+            },
+            notifies: Vec::new(),
+            shows: text.clone().unwrap_or_default(),
+            // Gate tells calls apart by this and by the id of the target.
+            payload: json!({ "action": "status.show", "thread": thread, "text": text }),
+            text_at: text.map(|_| "/text".into()),
+            target: Target {
+                thread: Some(thread),
+                ..target
+            },
         })
     }
 
@@ -414,7 +659,7 @@ impl Opened {
                 "kind": "message", "at": message.at, "ts": message.ts, "channel": id,
                 "channel_name": name, "thread": thread, "user": user, "user_name": user,
                 "by": if by_person { "person" } else { "other" },
-                "mentions": false, "named": direct, "text": message.text, "material": [],
+                "mentions": message.mentions, "named": direct || message.mentions, "text": message.text, "material": [],
             }),
         }
     }
@@ -422,12 +667,21 @@ impl Opened {
 
 impl Service for Opened {
     fn actions(&self) -> &'static [(&'static str, bool)] {
-        &[("message.post", false), ("messages.list", true)]
+        &[
+            ("message.post", false),
+            ("message.update", false),
+            ("message.remove", false),
+            ("status.show", false),
+            ("messages.list", true),
+        ]
     }
 
     fn schema(&self, action: &str) -> Value {
         match action {
             "message.post" => input::schema(&["to", "text", "thread"], &["text"]),
+            "message.update" => input::schema(UPDATE, &["message", "text"]),
+            "message.remove" => input::schema(REMOVE, &["message"]),
+            "status.show" => input::schema(STATUS, &[]),
             _ => input::schema(&["in", "thread"], &["in"]),
         }
     }
@@ -446,7 +700,13 @@ impl Service for Opened {
         input: &'a Value,
         caller: &'a Caller,
     ) -> Task<'a, Result<Plan>> {
-        Box::pin(async move { Self::plan(action, input, caller) })
+        Box::pin(async move {
+            match action {
+                "message.update" | "message.remove" => self.plan_change(action, input, caller),
+                "status.show" => self.plan_status(input, caller),
+                _ => Self::plan(action, input, caller),
+            }
+        })
     }
 
     fn read<'a>(&'a self, plan: &'a Plan) -> Task<'a, Result<Value>> {
@@ -455,6 +715,7 @@ impl Service for Opened {
             let there = state.messages.iter().filter(|one| {
                 let thread = plan.target.thread.as_ref();
                 one.place.1 == plan.target.id
+                    && !one.is_gone
                     && thread.is_none_or(|thread| {
                         *thread == one.ts || one.thread.as_ref() == Some(thread)
                     })
@@ -492,14 +753,38 @@ impl Service for Opened {
             let Some(place) = place_of(&target.id) else {
                 return Sent::Failed("no_such_place".into());
             };
-            let text = payload["text"].as_str().unwrap_or_default().to_owned();
-            let thread = target.thread.clone();
-            let ts = self.board.add(place, thread, text, None, Some(mark.into()));
+            let text = payload["text"].as_str().unwrap_or_default();
+            let thread = target.thread.as_deref().unwrap_or_default();
+            let about = payload["message"].as_str().unwrap_or_default();
+            let done = match payload["action"].as_str() {
+                Some("status.show") => {
+                    self.board.state().show(place.0, thread, text);
+                    status_of(place.1, thread)
+                }
+                Some(action) => {
+                    let updates = action == "message.update";
+                    let mut state = self.board.state();
+                    let Some(message) = state.message(place.1, about) else {
+                        return Sent::Failed("message_not_found".into());
+                    };
+                    match updates {
+                        true => message.text = text.into(),
+                        false => message.is_gone = true,
+                    }
+                    changed(place.1, about, updates)
+                }
+                None => {
+                    let ts = self.board.add(Message {
+                        mark: Some(mark.into()),
+                        ..Message::new(place, target.thread.clone(), text.into())
+                    });
+                    // Whoever answers is not at it any more.
+                    self.board.state().show(place.0, thread, "");
+                    reference(format!("{}/{ts}", place.1))
+                }
+            };
             match next {
-                None => Sent::Done(Reference {
-                    id: format!("{}/{ts}", target.id),
-                    link: None,
-                }),
+                None => Sent::Done(done),
                 Some(_) => Sent::Unknown,
             }
         })
@@ -508,19 +793,28 @@ impl Service for Opened {
     fn find<'a>(
         &'a self,
         target: &'a Target,
-        _payload: &'a Value,
+        payload: &'a Value,
         mark: &'a str,
         _taken: &'a [String],
         _since: Timestamp,
     ) -> Task<'a, Result<Option<Reference>>> {
         Box::pin(async move {
-            let state = self.board.state();
-            let mut messages = state.messages.iter();
-            let found = messages.find(|one| one.mark.as_deref() == Some(mark));
-            Ok(found.map(|one| Reference {
-                id: format!("{}/{}", target.id, one.ts),
-                link: None,
-            }))
+            let mut state = self.board.state();
+            let about = payload["message"].as_str().unwrap_or_default();
+            let there = state.message(&target.id, about);
+            Ok(match payload["action"].as_str() {
+                // As in Slack, nobody can look which one stands.
+                Some("status.show") => None,
+                Some("message.update") => there
+                    .filter(|one| same_text(&payload["text"], &json!(one.text)))
+                    .map(|_| changed(&target.id, about, true)),
+                Some(_) => there.is_none().then(|| changed(&target.id, about, false)),
+                None => {
+                    let mut messages = state.messages.iter().filter(|one| !one.is_gone);
+                    let found = messages.find(|one| one.mark.as_deref() == Some(mark));
+                    found.map(|one| reference(format!("{}/{}", target.id, one.ts)))
+                }
+            })
         })
     }
 
@@ -625,6 +919,43 @@ mod tests {
         );
         let refused = call(&run, "messages.list", json!({ "in": "person" })).await;
         assert_eq!(refused.unwrap_err().code(), "not_allowed");
+        // So it shows there that it is at something, and in no thread of others.
+        call(&run, "status.show", json!({ "text": "Reading" }))
+            .await
+            .unwrap();
+        let shown = board.shown();
+        assert_eq!(
+            (&shown[0].place, &shown[0].thread),
+            (&"#proofs".into(), &channel)
+        );
+        let theirs = {
+            let own = board
+                .0
+                .state()
+                .messages
+                .iter()
+                .find(|one| one.text == "They are.")
+                .cloned();
+            own.unwrap().ts
+        };
+        for (tool, arguments) in [
+            (
+                "status.show",
+                json!({ "in": "person", "thread": other, "text": "Reading" }),
+            ),
+            (
+                "message.remove",
+                json!({ "in": "person", "message": theirs }),
+            ),
+        ] {
+            let refused = call(&run, tool, arguments).await;
+            assert_eq!(refused.unwrap_err().code(), "not_allowed", "{tool}");
+        }
+        let run = run_in("D1", &mine);
+        call(&run, "message.remove", json!({ "message": theirs }))
+            .await
+            .unwrap();
+        assert_eq!(board.posted().len(), 1);
         gate.stop().await;
     }
 }
