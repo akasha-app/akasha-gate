@@ -140,7 +140,7 @@ goes to stderr instead. The library gives the same codes.
 | `too_often` | This work called too much within the hour |
 | `run_ended` | The run was closed, or its day is over |
 | `service_refused` | The service refused; its own code is in the message |
-| `missing_permission` | The app or key to connect lacks permissions, which the message names |
+| `missing_permission` | The app or key to connect, or the account to use, lacks permissions, which the message names |
 | `service_unreachable` | The service could not be reached, and nothing was sent |
 | `account_exists`, `one_account_only` | No such account can be added |
 | `unknown_setup` | No setup waits under this state, or it was used or has lapsed |

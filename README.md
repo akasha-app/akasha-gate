@@ -149,12 +149,14 @@ let yours in.
 
 If `accounts` shows the trouble `sign_in_ended`, GitHub renews the sign-in no more.
 Add `--again true` to `set-up` in place of the `--kind`, and sign in once more. The
-account stays the same.
+account stays the same. Do so as well where a call fails with `missing_permission`:
+the account was connected before Gate asked for the boards of GitHub Projects, and
+works for all but them.
 
 ### With a token made by hand
 
 1. On <https://github.com/settings/tokens>, generate a *personal access token
-   (classic)* with the scope `repo`. The fine-grained kind does not work: GitHub
+   (classic)* with the scopes `repo` and `project`. The fine-grained kind does not work: GitHub
    shows it no notifications. Give it an end date. Where an organization uses
    single sign-on, authorize the token for it.
 2. The token is asked for and not shown:
@@ -313,8 +315,8 @@ token edits a message you typed, the new text counts as yours.
 
 GitHub was built from its documentation and the source of its MCP server. It was
 tried by hand with a real account: signing in with an app, reading, and making,
-changing and closing an issue. Opening a pull request, the renewal of a token and
-GitHub's limits were tried only against a stand-in. The documentation does not say what it changes
+changing and closing an issue. Opening a pull request, the renewal of a token, the
+boards of GitHub Projects and GitHub's limits were tried only against a stand-in. The documentation does not say what it changes
 in an item by itself after Gate wrote there. Where that is more than the time of
 the update, your assistant hears of something it did itself as if it were news.
 

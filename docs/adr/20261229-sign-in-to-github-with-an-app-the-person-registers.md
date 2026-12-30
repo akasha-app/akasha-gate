@@ -11,7 +11,7 @@ has a secret.
 ## Decision
 
 For now the person registers an OAuth app of their own at GitHub and signs in
-through it, with the scope `repo`.
+through it, with the scopes `repo` and `project`.
 
 ## Alternatives considered
 
@@ -24,6 +24,6 @@ through it, with the scope `repo`.
 
 - Registering the app is work before the first use, and the page has to lead
   through it.
-- The scope `repo` covers reading and writing in every repository in which the
-  person may do so and which GitHub lets the app reach. That is far more than most
+- The scopes cover reading and writing in every repository and on every board of
+  GitHub Projects where the person may do so and which GitHub lets the app reach. That is far more than most
   work needs, and within it only the hooks limit what an AI may do.
