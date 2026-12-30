@@ -281,6 +281,18 @@ impl Gate {
         self.entrance.begin_sign_in(new, back, by)
     }
 
+    /// The same for an account there is, which stays the same: what one waits
+    /// for whose [`Account::trouble`] is `sign_in_ended`. Slack does not have it,
+    /// since each sign-in there makes another app.
+    pub fn begin_sign_in_again(
+        &self,
+        account: &AccountId,
+        back: &str,
+        by: Confirmed,
+    ) -> Result<KeyForm> {
+        self.entrance.begin_sign_in_again(account, back, by)
+    }
+
     /// Connects the account with the code the browser came back with. Nothing
     /// where the person refused.
     pub async fn finish_sign_in(

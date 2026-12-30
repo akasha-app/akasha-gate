@@ -23,7 +23,7 @@ akasha-gate manifest
 | `status` | | |
 | `accounts` | | |
 | `connect` | `account` | `kind`, `person` |
-| `set-up` | `account`, `back` | `kind`, `replace` |
+| `set-up` | `account`, `back` | `kind`, `replace` or `again` |
 | `set-up-done` | `state` | `code` or `refused` |
 | `rekey` | `account` | |
 | `disconnect` | `account` | |
@@ -36,7 +36,7 @@ akasha-gate manifest
 
 With `-` in place of the arguments, the request is one JSON object on stdin.
 Its fields are the arguments and options above. `ids` is a list, `limit` and
-`before` are numbers, `replace` is true or false, and the others are strings. On
+`before` are numbers, `replace` and `again` are true or false, and the others are strings. On
 the command line `--ids` can be repeated. A field the operation does not know is
 refused.
 
@@ -72,9 +72,10 @@ A setup can be finished once, within 15 minutes and until Gate stops. A new one
 for the same account replaces it. Of a setup that did not end in an account Gate
 removes what was made for it, the app at Slack and the token at GitHub, as far as
 the service lets it, and never what a connected account uses. The configuration
-token, the app's id and secret, and the code are never written down. The ledger
-says when a setup began and, unless it ended in an account, whether something was
-removed.
+token, what an app at Slack is made with, and the code are never written down. The id
+and the secret of an app at GitHub are kept in the vault only where its tokens [have to
+be renewed](github.md#signing-in). The ledger says when a setup began and, unless it
+ended in an account, whether something was removed.
 
 With `replace` true, `set-up` also takes the name of an account that is
 connected, to connect it again, as another member or in another workspace too.
@@ -83,6 +84,12 @@ keys, and a setup that comes to nothing leaves it as it was. Then the new
 connection takes its place at once. The old keys are gone, and a call over the
 old connection that was not sent yet ends as `failed`. What arrived over it
 stays until it is confirmed. An account of another name is never replaced.
+
+With `again` true, `set-up` signs in once more to the account of that name, and
+leaves `kind` out. The account stays the same: its calls, what it waits for and the
+AIs that see it go on. A sign-in as somebody else is refused, and one that comes to
+nothing leaves the account as it was. Slack does not have this, since each sign-in
+there makes another app.
 
 `disconnect` removes an account with its keys and ends its calls the same way.
 Neither `disconnect` nor a replacement removes the app or the token of the account

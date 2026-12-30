@@ -15,7 +15,8 @@ pub struct Account {
     pub signed_in: SignedInAs,
     /// Whether what happens there arrives now.
     pub listening: bool,
-    /// `keys_missing` where the person has to give the keys again, and
+    /// `keys_missing` where the person has to give the keys again,
+    /// `sign_in_ended` where they have to sign in again, and
     /// `service_unsupported` where Gate has no code for the service.
     pub trouble: Option<Code>,
     /// The tool that reads what is said where things arrive from.

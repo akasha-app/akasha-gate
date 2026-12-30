@@ -9,7 +9,9 @@ use crate::offer::{self, Offered};
 use crate::request::Stage;
 use crate::store::{Account, Session};
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::{Connector, Keys, Memory, Place, Service, SignedInAs, Target};
+use akasha_gate_connector::service::{
+    Connector, Keys, Memory, Place, Service, SignedInAs, Target, Task,
+};
 use jiff::Timestamp;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -67,6 +69,33 @@ impl Memory for Remembered {
         gate.0
             .store
             .write(|session| session.drop_left(&self.connection, item, what))
+    }
+
+    fn renew(&self, key: &str, from: &str, to: &str) -> Result<()> {
+        let gate = self.gate()?;
+        // Once Gate has let go of its folder, the next one can be at work there.
+        let ours = super::lock(&gate.0.lock);
+        if ours.is_none() {
+            return Err(GateError::NotRunning);
+        }
+        let account = gate.kept(|account| account.connection == self.connection)?;
+        let vault = &gate.0.vault;
+        match vault.exchange(&key_name(&account, key), from, to, gate.now())? {
+            true => Ok(()),
+            false => Err(GateError::UnknownAccount),
+        }
+    }
+
+    fn see_through(&self, work: Task<'static, ()>) -> Result<()> {
+        let gate = self.gate()?;
+        let finishing = gate.not_to_be_cut_off();
+        // Whoever stops Gate says so before it looks whom to wait for.
+        gate.running()?;
+        gate.0.runtime.spawn(async move {
+            work.await;
+            drop(finishing);
+        });
+        Ok(())
     }
 }
 
@@ -291,7 +320,7 @@ impl Gate {
             let trouble = match (&connector, &live) {
                 (None, _) => Some("service_unsupported"),
                 (Some(_), None) => Some("keys_missing"),
-                _ => None,
+                (Some(_), Some(live)) => live.service.trouble(),
             };
             account::Account {
                 id: account.connection.into(),
@@ -474,10 +503,23 @@ impl Gate {
     ) -> Result<Account> {
         let _changing = self.0.changing.lock().await;
         let account = self.kept(of)?;
-        let name = account.name.as_str();
         let connector = Arc::clone(self.connector(&account.kind)?);
         let keys = exactly(connector.keys(), given)?;
         let person = account.profile["person"].as_str().unwrap_or_default();
+        self.go_on_with(&account, connector.as_ref(), keys, person)
+            .await
+    }
+
+    /// Gives the account these keys, where they are for the same one at the
+    /// service. The caller holds `changing`.
+    pub(super) async fn go_on_with(
+        &self,
+        account: &Account,
+        connector: &dyn Connector,
+        keys: Keys,
+        person: &str,
+    ) -> Result<Account> {
+        let name = account.name.as_str();
         let signed_in = connector.sign_in(&keys, person).await?;
         if signed_in.identity != account.identity {
             return Err(GateError::AccountDiffers);
@@ -489,7 +531,7 @@ impl Gate {
         offer::check(name, service.as_ref())?;
         let now = self.now();
         for (key, value) in &keys.0 {
-            self.0.vault.put(&key_name(&account, key), value, now)?;
+            self.0.vault.put(&key_name(account, key), value, now)?;
         }
         let names: Vec<&String> = keys.0.keys().collect();
         let account = self.0.store.write(|session| {
@@ -520,7 +562,7 @@ impl Gate {
         self.drop_stray_keys()
     }
 
-    fn kept(&self, of: impl Fn(&Account) -> bool) -> Result<Account> {
+    pub(super) fn kept(&self, of: impl Fn(&Account) -> bool) -> Result<Account> {
         let accounts = self.0.store.read(|session| session.accounts())?;
         accounts
             .into_iter()

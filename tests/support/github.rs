@@ -127,8 +127,17 @@ pub struct Room {
     /// The number of an issue it cannot show.
     pub broken: Option<u64>,
     pub scopes: Option<&'static str>,
-    /// Whether a token of the app ends after some hours.
-    pub tokens_end: bool,
+    /// After how many seconds the next token of the app ends, if it does. The
+    /// ones it is renewed with last for eight hours.
+    pub lasts: Option<i64>,
+    /// How long the answer that gives a token is on its way.
+    pub trade_takes: Duration,
+    /// Whether nobody is given a token now.
+    pub trades_break: bool,
+    /// By what it is renewed with: the token.
+    pub renewals: BTreeMap<String, String>,
+    /// How often a token was renewed.
+    pub renewed: usize,
     /// The tools its MCP server lists.
     pub tools: Vec<Value>,
     /// What the MCP server answers instead of serving anybody.
@@ -176,6 +185,22 @@ impl Room {
     fn next(&mut self) -> u64 {
         self.last += 1;
         self.last
+    }
+
+    /// A new token of the app, as the trade tells it.
+    fn give(&mut self) -> Value {
+        let number = self.next();
+        let token = format!("gho_test{number}");
+        self.tokens.push(token.clone());
+        let mut given = json!({ "access_token": token, "scope": "repo", "token_type": "bearer" });
+        if let Some(lasts) = self.lasts {
+            let renewal = format!("ghr_test{number}");
+            given["expires_in"] = lasts.into();
+            given["refresh_token"] = renewal.clone().into();
+            given["refresh_token_expires_in"] = 15_897_600.into();
+            self.renewals.insert(renewal, token);
+        }
+        given
     }
 
     fn issue(&mut self, repo: &str, number: u64) -> Option<&mut Issue> {
@@ -746,25 +771,35 @@ impl Hub {
         let sent: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
         let mut room = self.room.lock().unwrap();
         let fault = room.fault.take();
-        if fault == Some(Fault::Breaks) {
+        if fault == Some(Fault::Breaks) || room.trades_break {
             return StatusCode::BAD_GATEWAY.into_response();
         }
         if sent["client_id"] != CLIENT_ID || sent["client_secret"] != CLIENT_SECRET {
             return plain(200, &json!({ "error": "incorrect_client_credentials" }));
+        }
+        if sent
+            .get("grant_type")
+            .is_some_and(|one| one == "refresh_token")
+        {
+            let Some(old) = room.renewals.remove(&sent["refresh_token"]) else {
+                return plain(200, &json!({ "error": "bad_refresh_token" }));
+            };
+            room.tokens.retain(|one| *one != old);
+            room.renewed += 1;
+            room.lasts = Some(28800);
+            let given = room.give();
+            room.pass("renewed");
+            return match fault {
+                Some(_) => StatusCode::BAD_GATEWAY.into_response(),
+                None => plain(200, &given),
+            };
         }
         let proof = URL_SAFE_NO_PAD.encode(Sha256::digest(&sent["code_verifier"]));
         let asked = room.codes.remove(&sent["code"]);
         if asked != Some((proof, sent["redirect_uri"].clone())) {
             return plain(200, &json!({ "error": "bad_verification_code" }));
         }
-        let token = format!("gho_test{}", room.next());
-        room.tokens.push(token.clone());
-        let mut given = json!({ "access_token": token, "scope": "repo", "token_type": "bearer" });
-        if room.tokens_end {
-            given["expires_in"] = 28800.into();
-            given["refresh_token"] = "ghr_test".into();
-            given["refresh_token_expires_in"] = 15_897_600.into();
-        }
+        let given = room.give();
         plain(200, &given)
     }
 
@@ -931,7 +966,10 @@ async fn answer(
     let has = |name: &str| headers.contains_key(name);
     let given = |name: &str| headers.get(name).and_then(|one| one.to_str().ok());
     if uri.path() == "/login/oauth/access_token" {
-        return hub.trade(&body, given("accept"));
+        let given = hub.trade(&body, given("accept"));
+        let takes = hub.room.lock().unwrap().trade_takes;
+        tokio::time::sleep(takes).await;
+        return given;
     }
     let key = given("authorization").unwrap_or_default();
     if uri.path().starts_with("/applications/") {

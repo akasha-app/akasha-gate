@@ -128,8 +128,7 @@ impl Vault {
         if value.is_empty() {
             return Err(GateError::malformed("a key must not be empty"));
         }
-        let sealed = age::encrypt(&self.key.recipient(), value.as_bytes())
-            .map_err(|_| GateError::MasterKey("a key could not be sealed"))?;
+        let sealed = self.seal(value)?;
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut index = self.index()?;
         let file = format!("{}.age", name.replace(':', "="));
@@ -144,6 +143,31 @@ impl Vault {
             },
         );
         self.write_index(&index)
+    }
+
+    /// Puts a key in the place of this one, and says whether either was there.
+    pub fn exchange(&self, name: &str, from: &str, to: &str, at: Timestamp) -> Result<bool> {
+        let sealed = self.seal(to)?;
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if !(self.reveal(name)?).is_some_and(|there| there == from || there == to) {
+            return Ok(false);
+        }
+        let mut index = self.index()?;
+        let Some(kept) = index.keys.get_mut(name) else {
+            return Ok(false);
+        };
+        kept.updated = at;
+        let file = self.dir.join(&kept.file);
+        // Last, so that the old key is still there where the index is not
+        // written.
+        self.write_index(&index)?;
+        replace(&file, &sealed)?;
+        Ok(true)
+    }
+
+    fn seal(&self, value: &str) -> Result<Vec<u8>> {
+        age::encrypt(&self.key.recipient(), value.as_bytes())
+            .map_err(|_| GateError::MasterKey("a key could not be sealed"))
     }
 
     /// Takes a key out. Whether there was one.
@@ -259,6 +283,21 @@ mod tests {
             vault.reveal("studio:bot").unwrap().as_deref(),
             Some("xoxb-kept")
         );
+    }
+
+    #[test]
+    fn a_key_that_is_there_no_more_is_not_replaced_by_what_it_became() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path(), &key()).unwrap();
+        let at = Timestamp::UNIX_EPOCH;
+        assert!(!vault.exchange("hub:a:token", "one", "two", at).unwrap());
+        assert_eq!(vault.reveal("hub:a:token").unwrap(), None);
+        vault.put("hub:a:token", "one", at).unwrap();
+        assert!(vault.exchange("hub:a:token", "one", "two", at).unwrap());
+        assert!(!vault.exchange("hub:a:token", "one", "three", at).unwrap());
+        assert_eq!(vault.reveal("hub:a:token").unwrap().unwrap(), "two");
+        // It can be there though an error was told of it.
+        assert!(vault.exchange("hub:a:token", "one", "two", at).unwrap());
     }
 
     #[test]

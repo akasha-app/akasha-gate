@@ -6,9 +6,23 @@ Gate does there appears in their name, and every call says so.
 ## Signing in
 
 The person registers an OAuth app of their own at GitHub, once, and signs in
-through it. Gate asks for the scope `repo` and keeps neither the id nor the secret
-of the app. Where the sign-in does not end in an account, Gate takes the token back.
-Gate cannot renew a token, so an app whose tokens end after some hours is refused.
+through it. Gate asks for the scope `repo`. Where the sign-in does not end in an
+account, Gate takes the token back.
+
+Where the tokens of the app end after some hours, Gate renews them by itself, before
+they end or once GitHub takes one no more. That takes the id and the secret of the
+app, so **the vault then keeps both with the tokens**. Where the tokens do not end,
+neither is kept.
+
+A sign-in can come to its end: GitHub ends one that was not used for six months, the
+person can revoke the app or give it another secret, and one is lost when Gate is
+killed just as it renews it, or is stopped while GitHub takes more than ten seconds
+to answer that. The account then has the trouble `sign_in_ended`, and what is asked
+of it fails. **Nothing of it is lost.** Once the person has
+[signed in again](command.md#connecting), it is the same account, and what happened
+meanwhile arrives.
+
+A token without an end shows the same trouble while GitHub does not take it.
 
 A personal access token (classic) with the scope `repo`, made by hand, works as
 well. GitHub shows notifications to no other kind. An account that was connected

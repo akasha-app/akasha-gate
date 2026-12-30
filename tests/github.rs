@@ -726,6 +726,12 @@ impl Memory for Nothing {
     fn forget(&self, _item: &str, _what: &str) -> Result<()> {
         Ok(())
     }
+    fn renew(&self, _key: &str, _from: &str, _to: &str) -> Result<()> {
+        unreachable!()
+    }
+    fn see_through(&self, _work: akasha_gate_connector::service::Task<'static, ()>) -> Result<()> {
+        unreachable!()
+    }
 }
 
 /// Somebody who cannot keep the first thing they hear.

@@ -423,6 +423,10 @@ impl Guide for Within {
         &["setup"]
     }
 
+    fn is_for_the_same(&self) -> bool {
+        true
+    }
+
     fn check(&self, _keys: &Keys) -> Result<()> {
         Ok(())
     }

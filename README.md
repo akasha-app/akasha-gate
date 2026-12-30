@@ -128,12 +128,10 @@ new connection stands.
 
 1. On <https://github.com/settings/developers>, under *OAuth Apps*, register a new
    one. Its *Authorization callback URL* is `http://localhost:4174/github`; name
-   and homepage are up to you. Switch off *Expire user access tokens*, since Gate
-   cannot renew one; an app registered from January 5, 2027 on cannot do so, and
-   needs [a token made by hand](#with-a-token-made-by-hand) instead. Generate a
+   and homepage are up to you. *Expire user access tokens* can stay on. Generate a
    *client secret*. A GitHub App does not work: GitHub shows it no notifications.
 2. Begin with the *Client ID* and the secret, which are asked for and not shown.
-   Gate keeps neither:
+   Where tokens expire, Gate keeps both in its vault to renew them:
 
    ```sh
    akasha-gate set-up hub http://localhost:4174/github --kind github --text
@@ -148,6 +146,10 @@ new connection stands.
 
 Where an organization limits which apps may see it, one of its owners has to
 let yours in.
+
+If `accounts` shows the trouble `sign_in_ended`, GitHub renews the sign-in no more.
+Add `--again true` to `set-up` in place of the `--kind`, and sign in once more. The
+account stays the same.
 
 ### With a token made by hand
 

@@ -608,6 +608,12 @@ mod tests {
             kept.retain(|key, known| key != item || known != what);
             Ok(())
         }
+        fn renew(&self, _key: &str, _from: &str, _to: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn see_through(&self, _work: Task<'static, ()>) -> Result<()> {
+            unreachable!()
+        }
     }
 
     fn opened() -> Opened {
@@ -700,6 +706,12 @@ mod tests {
             }
             fn forget(&self, item: &str, what: &str) -> Result<()> {
                 self.0.forget(item, what)
+            }
+            fn renew(&self, _key: &str, _from: &str, _to: &str) -> Result<()> {
+                unreachable!()
+            }
+            fn see_through(&self, _work: Task<'static, ()>) -> Result<()> {
+                unreachable!()
             }
         }
 

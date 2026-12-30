@@ -75,7 +75,8 @@ pub trait Connector: Send + Sync {
 }
 
 /// What a service has to know again after Gate was stopped, by the item it is
-/// about. Neither ever holds a text.
+/// about, and its keys where it renews them. An item and what is remembered of
+/// it never hold a text.
 pub trait Memory: Send + Sync {
     fn recall(&self, item: &str) -> Result<Option<String>>;
 
@@ -83,12 +84,27 @@ pub trait Memory: Send + Sync {
 
     /// Forgets this, unless something else was remembered since.
     fn forget(&self, item: &str, what: &str) -> Result<()>;
+
+    /// Puts what a key of the account was renewed to in its place in the vault,
+    /// and fails where another came there since.
+    fn renew(&self, key: &str, from: &str, to: &str) -> Result<()>;
+
+    /// Does what must not be left half done. It goes on when nobody waits for
+    /// it any more, and a stop waits for it, too.
+    fn see_through(&self, work: Task<'static, ()>) -> Result<()>;
 }
 
 /// Connects an account by the leave the person gives in their browser.
 pub trait Guide: Send + Sync {
-    /// The names of the keys it takes to begin. They are never kept.
+    /// The names of the keys it takes to begin. Of them only what the keys of
+    /// the account are renewed with is kept, as a part of these.
     fn keys(&self) -> &'static [&'static str];
+
+    /// Whether one can sign in again to an account there is. Otherwise each
+    /// sign-in makes another one.
+    fn is_for_the_same(&self) -> bool {
+        false
+    }
 
     /// Refuses keys that cannot be right, before anything is made with them.
     fn check(&self, keys: &Keys) -> Result<()>;
@@ -178,6 +194,12 @@ pub trait Service: Send + Sync {
     /// at the list before.
     fn tells_tools(&self) -> bool {
         false
+    }
+
+    /// A bare code for what keeps the account from working, until its keys are
+    /// replaced.
+    fn trouble(&self) -> Option<&'static str> {
+        None
     }
 
     /// In whose name what Gate does appears there.

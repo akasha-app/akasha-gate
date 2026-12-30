@@ -54,6 +54,8 @@ impl std::fmt::Debug for SignInAnswer {
 pub enum Wanted {
     /// Connecting it by the leave the person gives at the service.
     SignIn(NewAccount),
+    /// Signing in again to an account there is, which stays the same.
+    SignInAgain(AccountId),
     /// Connecting it with keys the person has.
     Keys(NewAccount),
     /// Giving an account new keys.

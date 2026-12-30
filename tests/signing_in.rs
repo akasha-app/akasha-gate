@@ -5,8 +5,10 @@ mod support;
 
 use akasha_gate_connector::service::{Connector, Keys};
 use akasha_gate_core::Gate;
+use jiff::SignedDuration;
 use serde_json::{Value, json};
-use support::github::{CLIENT_ID, CLIENT_SECRET, Fault, Hub, RIN, TOKEN};
+use std::time::Duration;
+use support::github::{CLIENT_ID, CLIENT_SECRET, Fault, Hub, MIKA, RIN, Room, TOKEN, ago};
 use support::*;
 
 const BACK: &str = "http://localhost:4174/github";
@@ -26,6 +28,12 @@ fn asked() -> Value {
 async fn begin_setup(gate: &Gate) -> String {
     let begun = person(gate, asked()).await.unwrap();
     begun["link"].as_str().unwrap().into()
+}
+
+/// The same for the account there is.
+fn asked_again() -> Value {
+    json!({ "op": "set-up", "account": "hub", "back": BACK, "again": true,
+            "keys": { "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET } })
 }
 
 fn finish(state: &str, code: &str) -> Value {
@@ -145,16 +153,273 @@ async fn a_token_that_came_to_no_account_is_taken_back() {
     assert!(gate.accounts().is_empty());
 }
 
+/// Signs in with an app whose tokens end, the first of them after `lasts`
+/// seconds.
+async fn sign_in(hub: &Hub, gate: &Gate, lasts: i64) {
+    hub.room.lock().unwrap().lasts = Some(lasts);
+    let (state, code) = hub.allow(&begin_setup(gate).await);
+    person(gate, finish(&state, &code)).await.unwrap();
+}
+
+/// GitHub ends the token now, which nobody foresaw.
+fn end_token(hub: &Hub) {
+    hub.room.lock().unwrap().tokens = vec![TOKEN.into()];
+}
+
+fn renewed(hub: &Hub) -> usize {
+    hub.room.lock().unwrap().renewed
+}
+
+async fn read(gate: &Gate, key: &str) -> Value {
+    let me = request("hub", "get_me", key, json!({}));
+    act(gate, &run_for_task(gate, key), me).await
+}
+
+fn trouble(gate: &Gate) -> Option<String> {
+    let trouble = gate.accounts().remove(0).trouble;
+    trouble.map(|code| code.to_string())
+}
+
+async fn sign_in_ends(gate: &Gate) {
+    eventually("the sign-in ended", async || trouble(gate)).await;
+}
+
 #[tokio::test]
-async fn a_token_that_ends_after_hours_connects_nothing_and_says_what_to_change() {
+async fn a_token_that_ends_is_renewed_before_and_nothing_of_it_is_told() {
+    log::keep();
+    let (hub, desk, gate) = empty_hub().await;
+    sign_in(&hub, &gate, 60).await;
+    listens(&gate).await;
+    assert_eq!(read(&gate, "a").await["state"], "done");
+    assert_eq!(renewed(&hub), 1);
+
+    // What came last is what the vault has.
+    gate.stop().await;
+    drop(gate);
+    let gate = desk.gate().await;
+    listens(&gate).await;
+    assert_eq!(read(&gate, "b").await["state"], "done");
+    assert_eq!((renewed(&hub), trouble(&gate)), (1, None));
+
+    let record = person(&gate, json!({ "op": "record" })).await.unwrap();
+    for secret in [CLIENT_ID, CLIENT_SECRET, "gho_", "ghr_"] {
+        assert!(!record.to_string().contains(secret));
+        assert_eq!(log::lines_with(secret), Vec::<String>::new());
+        for (path, bytes) in files(desk.dir.path()) {
+            let mut parts = bytes.windows(secret.len());
+            let is_there = parts.any(|part| part == secret.as_bytes());
+            assert!(!is_there, "{secret} is in {}", path.display());
+        }
+    }
+}
+
+#[tokio::test]
+async fn many_calls_at_once_renew_a_token_once() {
     let (hub, _desk, gate) = empty_hub().await;
-    hub.room.lock().unwrap().tokens_end = true;
+    sign_in(&hub, &gate, 28800).await;
+    listens(&gate).await;
+    end_token(&hub);
+    let keys = ["a", "b", "c", "d", "e", "f"];
+    let calls = keys.map(|key| {
+        let gate = gate.clone();
+        tokio::spawn(async move { read(&gate, key).await })
+    });
+    for call in calls {
+        assert_eq!(call.await.unwrap()["state"], "done");
+    }
+    assert_eq!((renewed(&hub), trouble(&gate)), (1, None));
+}
+
+#[tokio::test]
+async fn a_call_whose_token_ends_under_way_is_done_once() {
+    let (hub, _desk, gate) = empty_hub().await;
+    sign_in(&hub, &gate, 28800).await;
+    listens(&gate).await;
+    hub.issue("acme/press", 12, RIN, "Paper", ago(60));
+    // The last look before the comment, on a line that is open already.
+    let ends = Box::new(|room: &mut Room| room.tokens.clear());
+    hub.room.lock().unwrap().meanwhile = Some(("/issues/12".into(), 2, ends));
+    let comment = json!({ "owner": "acme", "repo": "press", "issue_number": 12, "body": "Dry" });
+    let comment = request("hub", "add_issue_comment", "a", comment);
+    let done = act(&gate, &run_for_task(&gate, "12"), comment).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(hub.room.lock().unwrap().comments.len(), 1);
+    assert_eq!(renewed(&hub), 1);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_renewed_waits_for_the_person_and_nothing_is_lost() {
+    let (hub, desk, gate) = empty_hub().await;
+    sign_in(&hub, &gate, 28800).await;
+    listens(&gate).await;
+    let id = gate.accounts().remove(0).id;
+    let known = gate
+        .calls(&gate.person(), Default::default())
+        .unwrap()
+        .len();
+    hub.room.lock().unwrap().renewals.clear();
+    end_token(&hub);
+    sign_in_ends(&gate).await;
+    assert_eq!(trouble(&gate).unwrap(), "sign_in_ended");
+    let refused = read(&gate, "a").await;
+    assert!(refused.to_string().contains("sign_in_ended"), "{refused}");
+
+    // It is found again after a stop, and GitHub is left alone from then on.
+    let gate = desk.again(gate).await;
+    sign_in_ends(&gate).await;
+    let asked = hub.asked("");
+    assert!(read(&gate, "b").await.to_string().contains("sign_in_ended"));
+    assert_eq!(hub.asked(""), asked);
+
+    let begun = person(&gate, asked_again()).await.unwrap();
+    let (state, code) = hub.allow(begun["link"].as_str().unwrap());
+    person(&gate, finish(&state, &code)).await.unwrap();
+    assert_eq!((gate.accounts().remove(0).id, trouble(&gate)), (id, None));
+    assert_eq!(read(&gate, "c").await["state"], "done");
+    assert!(
+        gate.calls(&gate.person(), Default::default())
+            .unwrap()
+            .len()
+            > known
+    );
+}
+
+#[tokio::test]
+async fn what_was_being_read_when_the_sign_in_ended_arrives_whole_after_the_next() {
+    let (hub, desk, gate) = empty_hub().await;
+    hub.room.lock().unwrap().behind = SignedDuration::from_hours(3);
+    sign_in(&hub, &gate, 28800).await;
+    listens(&gate).await;
+    gate.stop().await;
+    drop(gate);
+    let issue = hub.issue("acme/press", 12, MIKA, "Paper", ago(600));
+    hub.comment(issue, MIKA, "It is here", ago(60));
+    hub.notify(issue, "mention", ago(60));
+    {
+        let mut room = hub.room.lock().unwrap();
+        room.behind = SignedDuration::ZERO;
+        let ends = Box::new(|room: &mut Room| {
+            room.tokens.clear();
+            room.renewals.clear();
+        });
+        room.meanwhile = Some(("/issues/12".into(), 1, ends));
+    }
+    let gate = desk.gate().await;
+    sign_in_ends(&gate).await;
+    assert_eq!(arrivals(&gate).await, Vec::<Value>::new());
+    let begun = person(&gate, asked_again()).await.unwrap();
+    let (state, code) = hub.allow(begun["link"].as_str().unwrap());
+    person(&gate, finish(&state, &code)).await.unwrap();
+    let words = arrival(&gate, |one| one["body"]["text"].is_string()).await;
+    assert_eq!(words["body"]["text"], "It is here");
+}
+
+#[tokio::test]
+async fn a_token_without_an_end_that_github_takes_no_more_shows_for_as_long() {
+    let (hub, _desk, gate) = empty_hub().await;
     let (state, code) = hub.allow(&begin_setup(&gate).await);
-    let refused = person(&gate, finish(&state, &code)).await.unwrap_err();
-    let message = refused.to_string();
-    assert!(message.contains("Expire user access tokens"), "{message}");
-    assert!(gate.accounts().is_empty());
-    assert!(tokens(&hub).is_empty());
+    person(&gate, finish(&state, &code)).await.unwrap();
+    listens(&gate).await;
+    assert_eq!(trouble(&gate), None);
+    let tokens = std::mem::take(&mut hub.room.lock().unwrap().tokens);
+    sign_in_ends(&gate).await;
+    assert_eq!(trouble(&gate).unwrap(), "sign_in_ended");
+    hub.room.lock().unwrap().tokens = tokens;
+    let is_over = async || trouble(&gate).is_none().then_some(());
+    eventually("the trouble is over", is_over).await;
+    assert_eq!(read(&gate, "a").await["state"], "done");
+    assert_eq!(renewed(&hub), 0);
+}
+
+#[tokio::test]
+async fn a_token_is_renewed_later_where_github_cannot_be_reached() {
+    let (hub, _desk, gate) = empty_hub().await;
+    sign_in(&hub, &gate, 28800).await;
+    listens(&gate).await;
+    {
+        // Every trade breaks before anything is done.
+        let mut room = hub.room.lock().unwrap();
+        room.trades_break = true;
+        room.tokens.clear();
+    }
+    let refused = read(&gate, "a").await;
+    assert_ne!(refused["state"], "done", "{refused}");
+    assert_eq!(trouble(&gate), None);
+    hub.room.lock().unwrap().trades_break = false;
+    assert_eq!(read(&gate, "b").await["state"], "done");
+    assert_eq!((renewed(&hub), trouble(&gate)), (1, None));
+}
+
+#[tokio::test]
+async fn a_token_given_by_hand_ends_what_the_other_was_renewed_with() {
+    let (hub, desk, gate) = empty_hub().await;
+    sign_in(&hub, &gate, 60).await;
+    let rekey = json!({ "op": "rekey", "account": "hub", "keys": { "token": TOKEN } });
+    person(&gate, rekey).await.unwrap();
+    let before = renewed(&hub);
+    let gate = desk.again(gate).await;
+    listens(&gate).await;
+    assert_eq!(read(&gate, "a").await["state"], "done");
+    assert_eq!((renewed(&hub), trouble(&gate)), (before, None));
+}
+
+#[tokio::test]
+async fn a_token_the_vault_does_not_take_is_kept_later() {
+    let (hub, desk, gate) = empty_hub().await;
+    sign_in(&hub, &gate, 28800).await;
+    listens(&gate).await;
+    let vault = desk.dir.path().join("local/vault");
+    let allow = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&vault, mode).unwrap();
+    };
+    allow(0o500);
+    end_token(&hub);
+    assert_eq!(read(&gate, "a").await["state"], "done");
+    allow(0o700);
+    let gate = desk.again(gate).await;
+    listens(&gate).await;
+    assert_eq!((renewed(&hub), trouble(&gate)), (1, None));
+}
+
+#[tokio::test]
+async fn a_stop_waits_until_a_new_token_is_kept() {
+    let (hub, desk, gate) = empty_hub().await;
+    sign_in(&hub, &gate, 28800).await;
+    listens(&gate).await;
+    let (tell, told) = std::sync::mpsc::channel();
+    {
+        let mut room = hub.room.lock().unwrap();
+        room.tokens.clear();
+        room.trade_takes = Duration::from_millis(500);
+        let renewed = Box::new(move |_: &mut Room| tell.send(()).unwrap());
+        room.meanwhile = Some(("renewed".into(), 1, renewed));
+    }
+    tokio::task::spawn_blocking(move || told.recv().unwrap())
+        .await
+        .unwrap();
+    let gate = desk.again(gate).await;
+    listens(&gate).await;
+    assert_eq!((renewed(&hub), trouble(&gate)), (1, None));
+}
+
+#[tokio::test]
+async fn a_gate_that_has_stopped_writes_nothing_into_the_vault_of_the_next_one() {
+    let (hub, desk, gate) = empty_hub().await;
+    sign_in(&hub, &gate, 28800).await;
+    listens(&gate).await;
+    {
+        let mut room = hub.room.lock().unwrap();
+        room.tokens.clear();
+        // Longer than a stop waits.
+        room.trade_takes = Duration::from_secs(12);
+    }
+    eventually("it is renewed", async || (renewed(&hub) == 1).then_some(())).await;
+    gate.stop().await;
+    let vault = desk.dir.path().join("local/vault");
+    let left = files(&vault);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(left == files(&vault), "the vault changed after the stop");
 }
 
 #[tokio::test]
