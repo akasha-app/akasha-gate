@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use support::github::{Hub, MIKA, TOKEN, ago};
+use support::kill_myself;
 use support::slack::{APP, BOT, DIRECT, PERSON, Workspace, typed};
 use support::{
     Desk, Judge, Pocket, akasha, arrivals, asked_about, confirm, connect, open_run, person,
@@ -29,11 +30,6 @@ use support::{
 };
 
 const PATIENCE: Duration = Duration::from_secs(40);
-
-fn kill_myself() {
-    // A signal nothing can catch, so that no destructor tidies up.
-    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
-}
 
 fn number(name: &str) -> usize {
     std::env::var(name).unwrap().parse().unwrap()

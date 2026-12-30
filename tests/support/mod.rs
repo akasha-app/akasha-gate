@@ -545,3 +545,12 @@ pub fn say_in(key: &str, to: &str, text: &str) -> Request {
 pub async fn a_while() {
     tokio::time::sleep(Duration::from_millis(400)).await;
 }
+
+/// Ends this process by a signal nothing can catch, so that no destructor
+/// tidies up. It can be a while until that takes effect.
+pub fn kill_myself() -> ! {
+    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    loop {
+        std::thread::park();
+    }
+}
