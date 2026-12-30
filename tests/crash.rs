@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use support::github::{CLIENT_ID, CLIENT_SECRET, Hub, MIKA, Room, TOKEN, ago, now};
 use support::kill_myself;
@@ -586,20 +586,27 @@ impl SignedIn {
 
     /// Gate dies as this is asked, before it is answered.
     async fn dies_at(&self, asked: &str) {
+        let is_dead = Arc::new(AtomicBool::new(false));
         let mut process = {
             // Nothing is answered before it is known whom to kill.
             let mut room = self.hub.room.lock().unwrap();
             let process = self.start();
             let id = process.0.id();
-            let kill = Box::new(move |_: &mut Room| kill_and_see_it_dead(id));
+            let is_dead = Arc::clone(&is_dead);
+            let kill = Box::new(move |_: &mut Room| {
+                kill_and_see_it_dead(id);
+                is_dead.store(true, Ordering::SeqCst);
+            });
             room.meanwhile = Some((asked.into(), 1, kill));
             process
         };
         let begun = Instant::now();
-        while process.0.try_wait().unwrap().is_none() {
+        // Asking the process itself would take it away from whoever kills it.
+        while !is_dead.load(Ordering::SeqCst) {
             assert!(begun.elapsed() < PATIENCE, "it never asked for {asked}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        process.0.wait().unwrap();
     }
 
     async fn reports(&self, process: &mut Process, there: fn(&Value) -> bool) {
