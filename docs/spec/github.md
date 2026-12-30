@@ -6,8 +6,15 @@ Gate does there appears in their name, and every call says so.
 ## Signing in
 
 The person registers an OAuth app of their own at GitHub, once, and signs in
-through it. Gate asks for the scope `repo`. Where the sign-in does not end in an
-account, Gate takes the token back.
+through it. Gate asks for the scopes `repo` and `project`, the second for
+the boards of GitHub Projects. Where the sign-in does not end in an account, Gate
+takes the token back.
+
+An account whose token has no `project`, such as one connected before Gate asked for
+it, goes on working for all else. It then [lacks](command.md#answers) `project`, and
+what is asked of a board fails with `missing_permission` before any hook is asked.
+The person mends that by [signing in again](command.md#connecting) to the same
+account. A token with `read:project` reads boards and changes none.
 
 Where the tokens of the app end after some hours, Gate renews them by itself, before
 they end or once GitHub takes one no more. That takes the id and the secret of the
@@ -35,7 +42,8 @@ it.**
 ## What can be done
 
 The tools are those GitHub's own MCP server lists by itself, for issues, pull
-requests, repositories, people and Copilot. An assistant is given them with
+requests, repositories, people and Copilot, and those it has for the boards of GitHub
+Projects. An assistant is given them with
 the names, the arguments and the descriptions GitHub gives them. Gate asks for the
 list again when it starts and about once an hour, and what GitHub changes in it
 holds from then on. While the server cannot be reached, the list of the last
@@ -64,17 +72,27 @@ it is unknown. For a public one, `reach` is `public` and counts nobody. A reposi
 lies within its owner, so that a hook can decide on everything of an owner at once.
 A search has no place: it can find things anywhere.
 
+What is done on a board happens on that board alone, also where an issue is put on it:
+the place is the board, by an id that stays and the name it has now, and it lies within
+its owner. So a hook can allow changes on exactly one board. Removing an item or a view
+cannot be undone. Where a call sets a field that belongs to the issue and that the board
+only shows, the place is unknown. A public board has the `reach` `public`. **Who sees a
+private one is unknown**: GitHub shows that to nobody. Gate does not tell what the
+automation of a board does in turn, such as closing an issue that is set to done: whoever
+runs the board set that up.
+
 Labels nobody made yet and people who cannot be assigned are refused before
 any hook is asked, because GitHub would invent or drop them without a word. So is a
 team of another organization that is asked for a review: GitHub's server would ask the
-one of the same name where the repository is.
+one of the same name where the repository is. An item, a field or an option that is
+not on the board is refused then, too.
 
 ## What is sent
 
 What the hooks let pass is what is sent, to the letter. Where the tool is gone since,
 or takes something else, nothing is sent, and the call ends as `failed`. So it does
 where somebody else changed meanwhile what an issue, a pull request or a comment
-said and the call would replace. A new call then sees how things stand.
+said and the call would replace, or what a field on a board held. A new call then sees how things stand.
 
 Where the answer to a new issue or a comment is lost, Gate looks for it. It only takes
 one for its own if it saw before sending that the person had not written the same

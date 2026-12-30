@@ -1,7 +1,7 @@
 //! Calling the tools of GitHub's MCP server, in the person's name.
 
 use super::tools::{self, Makes, Meaning, Place, WORDS};
-use super::{Hub, PAGE, Repo, closing_of, id_of, parts, string, time, version_at};
+use super::{Hub, PAGE, Repo, boards, closing_of, id_of, parts, string, time, version_at};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::polling::state_without;
 use akasha_gate_connector::rest::Trouble;
@@ -12,7 +12,7 @@ use akasha_gate_connector_mcp::{Answer, Line};
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
-type Arguments = Map<String, Value>;
+pub(super) type Arguments = Map<String, Value>;
 
 /// What a call changes in an issue, as REST shows it.
 const VOLATILE: &[&str] = &["updated_at", "comments"];
@@ -22,6 +22,7 @@ const REPLACED: &[&str] = &["title", "body", "labels", "assignees", "milestone",
 
 impl Hub {
     pub(super) async fn plan_call(&self, name: &str, input: &Value) -> Result<Plan> {
+        self.check_may(name).await?;
         let mut known = self.known_tools().into_iter();
         let tool = known
             .find(|tool| tool.name == name)
@@ -30,12 +31,19 @@ impl Hub {
             .as_object()
             .ok_or_else(|| GateError::malformed("arguments must be an object"))?;
         tools::check(&tool, given)?;
-        match tools::meaning(&tool, given) {
+        let meaning = tools::meaning(&tool, given);
+        if meaning.is_some() && !tools::needs(name).is_empty() {
+            boards::check(given)?;
+        }
+        match meaning {
             None => {
                 let payload = payload_of(&tool, given);
                 Ok(Plan::unknown(name, tools::shown(given), payload))
             }
             Some(meaning) if meaning.reads => self.plan_reading(&tool, given, &meaning).await,
+            Some(meaning) if meaning.place == Place::Board => {
+                self.plan_on_board(&tool, given, &meaning).await
+            }
             Some(meaning) => self.plan_doing(&tool, given, &meaning).await,
         }
     }
@@ -150,6 +158,11 @@ impl Hub {
             Place::Repo => {
                 let repo = self.repo(&name).await?;
                 return Ok((Some(repo.target.clone()), Some(repo)));
+            }
+            Place::Board => {
+                let number = number(given, "project_number")?;
+                let board = self.board(text(given, "owner"), &number).await?;
+                return Ok((Some(board.target), None));
             }
             Place::Owner(field) => text(given, field),
             Place::OwnerOrPerson(field) => match text(given, field) {
@@ -280,18 +293,33 @@ impl Hub {
         let given = payload["arguments"].as_object().cloned();
         let given = given.unwrap_or_default();
         let meaning = tools::meaning(&tool, &given);
+        let is_on_boards = !tools::needs(&tool.name).is_empty();
         let send = async || {
             let answer = self
                 .call_on(line, &tool.name, given.clone(), payload)
                 .await?;
             match answer.is_error {
-                false => Ok(answer.content),
-                true if meaning.as_ref().is_some_and(|one| one.is_one_request) => {
-                    Err(refusal(&answer.content))
+                // Some of several changes may have been made or not.
+                false if is_on_boards && answer.content["unknown"].as_u64() > Some(0) => {
+                    Err(Trouble::Unclear)
                 }
-                true => Err(Trouble::Unclear),
+                false => Ok(answer.content),
+                true => {
+                    let is_one = meaning.as_ref().is_some_and(|one| one.is_one_request);
+                    let of_boards = boards::refusal(&answer.content).filter(|_| is_on_boards);
+                    Err(match of_boards {
+                        Some(refusal) => refusal,
+                        None if is_one => refusal(&answer.content),
+                        None => Trouble::Unclear,
+                    })
+                }
             }
         };
+        if is_on_boards {
+            self.check_items(payload).await?;
+            let answer = send().await?;
+            return Ok((self.made_on_board(&given, payload, &answer).await, answer));
+        }
         let Some(meaning) = meaning.as_ref().filter(|one| one.place == Place::Repo) else {
             return Ok((None, send().await?));
         };
@@ -496,7 +524,7 @@ impl Hub {
     }
 }
 
-fn facts(meaning: &Meaning) -> Facts {
+pub(super) fn facts(meaning: &Meaning) -> Facts {
     Facts {
         only_reads: Some(meaning.reads),
         reaches_others: meaning.reaches_others,
@@ -504,7 +532,7 @@ fn facts(meaning: &Meaning) -> Facts {
     }
 }
 
-fn payload_of(tool: &Tool, given: &Arguments) -> Value {
+pub(super) fn payload_of(tool: &Tool, given: &Arguments) -> Value {
     json!({ "tool": tool.name, "arguments": given, "schema": shape(tool) })
 }
 
@@ -513,7 +541,7 @@ fn shape(tool: &Tool) -> String {
     fingerprint(&[&tool.schema])
 }
 
-fn text<'a>(given: &'a Arguments, field: &str) -> &'a str {
+pub(super) fn text<'a>(given: &'a Arguments, field: &str) -> &'a str {
     given.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -522,7 +550,7 @@ fn names(given: &Arguments, field: &str) -> Vec<String> {
     list.into_iter().flatten().map(string).collect()
 }
 
-fn number(given: &Arguments, field: &str) -> Result<String> {
+pub(super) fn number(given: &Arguments, field: &str) -> Result<String> {
     // Without a fraction it is a whole number, however it is written.
     given
         .get(field)

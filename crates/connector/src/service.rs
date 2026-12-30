@@ -202,6 +202,17 @@ pub trait Service: Send + Sync {
         None
     }
 
+    /// The permissions the account goes on without, which the person can give by
+    /// signing in again. One it cannot do anything without is a trouble.
+    fn lacks(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// The one of them for want of which there is no such tool.
+    fn lacks_for(&self, _tool: &str) -> Option<&'static str> {
+        None
+    }
+
     /// In whose name what Gate does appears there.
     fn acts_as(&self) -> ActsAs;
 

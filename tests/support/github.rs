@@ -3,6 +3,7 @@
 //! with the real ones. Where the tools in `github-tools.json` are from stands
 //! there.
 
+use super::github_boards::{Board, boards};
 use akasha_gate_connector_github::GitHub;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -114,6 +115,7 @@ pub struct Room {
     pub issues: Vec<Issue>,
     pub comments: Vec<Comment>,
     pub reviews: Vec<Review>,
+    pub boards: Vec<Board>,
     pub threads: Vec<Thread>,
     /// What the next request that changes something meets.
     pub fault: Option<Fault>,
@@ -122,6 +124,8 @@ pub struct Room {
     /// What happens just before the request is answered that is the last to
     /// name this, as often as it says.
     pub meanwhile: Option<(String, usize, Meanwhile)>,
+    /// The item of a board that the server cannot say whether it changed.
+    pub unclear: Option<u64>,
     /// How far its clock is behind.
     pub behind: SignedDuration,
     /// The number of an issue it cannot show.
@@ -185,7 +189,7 @@ impl Room {
             .unwrap()
     }
 
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.last += 1;
         self.last
     }
@@ -195,7 +199,8 @@ impl Room {
         let number = self.next();
         let token = format!("gho_test{number}");
         self.tokens.push(token.clone());
-        let mut given = json!({ "access_token": token, "scope": "repo", "token_type": "bearer" });
+        let mut given =
+            json!({ "access_token": token, "scope": "repo,project", "token_type": "bearer" });
         if let Some(lasts) = self.lasts {
             let renewal = format!("ghr_test{number}");
             given["expires_in"] = lasts.into();
@@ -228,7 +233,7 @@ pub fn ago(minutes: i64) -> Timestamp {
     now() - SignedDuration::from_mins(minutes)
 }
 
-fn id_of(login: &str) -> u64 {
+pub(super) fn id_of(login: &str) -> u64 {
     match login {
         RIN => 7,
         MIKA => 8,
@@ -238,7 +243,7 @@ fn id_of(login: &str) -> u64 {
     }
 }
 
-fn user(login: &str) -> Value {
+pub(super) fn user(login: &str) -> Value {
     let kind = if login.ends_with("[bot]") {
         "Bot"
     } else {
@@ -257,10 +262,13 @@ impl Hub {
         {
             let mut room = hub.room.lock().unwrap();
             room.last = 1000;
-            room.scopes = Some("repo, read:org");
+            room.scopes = Some("repo, project, read:org");
             room.tokens = vec![TOKEN.into()];
             let tools: Value = serde_json::from_str(include_str!("github-tools.json")).unwrap();
             room.tools = tools["tools"].as_array().unwrap().clone();
+            let projects = tools["projects"].as_array().unwrap();
+            room.tools.extend(projects.iter().cloned());
+            room.boards = boards();
             let repo = |id, name: &str, private, push, others: &[(&str, bool)]| Repo {
                 id,
                 full_name: name.into(),
@@ -299,7 +307,7 @@ impl Hub {
         assert_eq!(url.path(), "/login/oauth/authorize");
         let asked: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
         assert_eq!(asked["client_id"], CLIENT_ID);
-        assert_eq!(asked["scope"], "repo");
+        assert_eq!(asked["scope"], "repo project");
         assert_eq!(asked["code_challenge_method"], "S256");
         let mut room = self.room.lock().unwrap();
         let code = format!("code{}", room.next());
@@ -824,7 +832,13 @@ impl Hub {
 
     /// The MCP server: it keeps no session, and answers each request in a
     /// stream of its own.
-    fn speak_mcp(&self, method: &Method, headers: &HeaderMap, body: &Bytes) -> Response {
+    fn speak_mcp(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+        token: &str,
+        body: &Bytes,
+    ) -> Response {
         if method != Method::POST {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
@@ -844,6 +858,35 @@ impl Hub {
             Some(_) => return StatusCode::BAD_GATEWAY.into_response(),
             None => {}
         }
+        let toolsets = headers.get("x-mcp-toolsets");
+        let toolsets = toolsets.map_or("default", |one| one.to_str().unwrap());
+        let scopes = room.scopes.unwrap_or_default().to_owned();
+        let may = |name: &str| {
+            let has = |scope: &str| scopes.split(", ").any(|one| one == scope);
+            match name {
+                "projects_write" => has("project"),
+                _ if is_of_boards(name) => has("project") || has("read:project"),
+                _ => true,
+            }
+        };
+        let tools = {
+            let is_listed = |one: &&Value| {
+                let name = one["name"].as_str().unwrap();
+                let set = if is_of_boards(name) {
+                    "projects"
+                } else {
+                    "default"
+                };
+                // It knows only of a token made by hand beforehand what it may do.
+                let is_kept = token.starts_with("ghp_") && !may(name);
+                toolsets.split(',').any(|one| one == set) && !is_kept
+            };
+            room.tools
+                .iter()
+                .filter(is_listed)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         match sent["method"].as_str().unwrap() {
             "server/discover" => give(json!({
                 "resultType": "complete", "supportedVersions": ["2026-07-28"],
@@ -855,10 +898,10 @@ impl Hub {
                     None => 0,
                 };
                 room.listed += usize::from(from == 0);
-                let to = (from + 30).min(room.tools.len());
+                let to = (from + 30).min(tools.len());
                 let mut page = json!({ "resultType": "complete", "ttlMs": 0,
-                                       "cacheScope": "private", "tools": room.tools[from..to] });
-                if to < room.tools.len() {
+                                       "cacheScope": "private", "tools": tools[from..to] });
+                if to < tools.len() {
                     page["nextCursor"] = to.to_string().into();
                 }
                 give(page)
@@ -868,13 +911,18 @@ impl Hub {
                 let (name, given) = (params["name"].as_str().unwrap(), &params["arguments"]);
                 room.called.push((name.into(), given.clone()));
                 room.pass(&format!("call {name}"));
-                let Some(tool) = room.tools.iter().find(|one| one["name"] == name) else {
+                let Some(tool) = tools.iter().find(|one| one["name"] == name) else {
                     let error = json!({ "code": -32602, "message": "unknown tool" });
                     return plain(
                         200,
                         &json!({ "jsonrpc": "2.0", "id": sent["id"], "error": error }),
                     );
                 };
+                if !may(name) {
+                    let why = "Bearer error=\"insufficient_scope\"";
+                    let why = [("www-authenticate", why)];
+                    return (StatusCode::FORBIDDEN, why).into_response();
+                }
                 // What stands in a header as well has to be the same there.
                 let fields = tool["inputSchema"]["properties"].as_object();
                 for (field, schema) in fields.into_iter().flatten() {
@@ -912,6 +960,9 @@ impl Hub {
 
     /// Does what the tool does by the requests GitHub's server makes for it.
     fn use_tool(&self, name: &str, given: &Value, fault: Option<Fault>) -> (u16, String) {
+        if is_of_boards(name) {
+            return self.use_boards(name, given, fault);
+        }
         let text = |field: &str| given[field].as_str().unwrap_or_default().to_owned();
         let at = format!("repos/{}/{}", text("owner"), text("repo"));
         let number = |field: &str| given[field].as_f64().unwrap_or_default().to_string();
@@ -969,6 +1020,10 @@ impl Hub {
     }
 }
 
+fn is_of_boards(tool: &str) -> bool {
+    tool.starts_with("projects_")
+}
+
 async fn answer(
     State(hub): State<Hub>,
     method: Method,
@@ -1001,7 +1056,7 @@ async fn answer(
             .into_response();
     }
     if uri.path() == "/mcp/" {
-        return hub.speak_mcp(&method, &headers, &body);
+        return hub.speak_mcp(&method, &headers, token, &body);
     }
     if !has("user-agent") || !has("x-github-api-version") {
         return (StatusCode::FORBIDDEN, "{}").into_response();
@@ -1014,7 +1069,8 @@ async fn answer(
         .map(|part| part.replace("%20", " "))
         .collect();
     let path: Vec<&str> = parts.iter().map(String::as_str).collect();
-    let reads = method == Method::GET;
+    let asks = path == ["graphql"];
+    let reads = method == Method::GET || asks;
     let fault = {
         let mut room = hub.room.lock().unwrap();
         room.pass(url.path());
@@ -1033,7 +1089,10 @@ async fn answer(
         _ => {}
     }
     let sent = serde_json::from_slice(&body).unwrap_or_default();
-    let (status, mut found) = hub.handle(&method, &path, &query, &sent);
+    let (status, mut found) = match asks {
+        true => (200, hub.answer_query(&sent)),
+        false => hub.handle(&method, &path, &query, &sent),
+    };
     if fault.is_some() {
         return StatusCode::BAD_GATEWAY.into_response();
     }

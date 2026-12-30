@@ -1,6 +1,7 @@
 //! What the tools of GitHub's MCP server mean, as its source and its
 //! documentation tell, and how they have to look for that to hold.
 
+use super::boards::{CHANGES, LOOKS};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::service::Tool;
 use serde_json::{Map, Value};
@@ -11,6 +12,8 @@ use std::collections::BTreeMap;
 pub enum Place {
     /// The repository that `owner` and `repo` name.
     Repo,
+    /// The board that `owner` and `project_number` name.
+    Board,
     /// Whoever this argument names.
     Owner(&'static str),
     /// Whoever this argument names, or the person where it is left out.
@@ -247,10 +250,51 @@ const SHAPES: &[(&str, &str)] = &[
         "search_users",
         "order:string page:number perPage:number query*:string sort:string",
     ),
+    (
+        "projects_get",
+        "field_id:number field_names:array<string> fields:array<string> item_id:number \
+         method*:string[get_project|get_project_field|get_project_item|\
+         get_project_status_update|get_project_view] owner:string \
+         owner_type:string[user|org] project_number:number status_update_id:string \
+         view_id:string",
+    ),
+    (
+        "projects_list",
+        "after:string before:string field_names:array<string> fields:array<string> \
+         method*:string[list_projects|list_project_fields|list_project_items|\
+         list_project_status_updates|list_project_views] owner*:string \
+         owner_type:string[user|org] perPage:number project_number:number query:string",
+    ),
+    (
+        "projects_write",
+        "body:string field_name:string filter:string|null issue_number:number item_id:number \
+         item_owner:string item_repo:string item_type:string[issue|pull_request] \
+         items:array<object(object{node_id*:string}|object{item_id*:integer}|\
+         object{issue_number*:integer,item_owner*:string,item_repo*:string})> \
+         iteration_duration:number \
+         iterations:array<object{duration*:number,start_date*:string,title*:string}> \
+         layout:string method*:string[add_project_item|update_project_item|\
+         update_project_items|delete_project_item|create_project_status_update|\
+         create_project_view|update_project_view|delete_project_view|create_project|\
+         create_iteration_field] name:string owner*:string owner_type:string[user|org] \
+         project_number:number pull_request_number:number start_date:string status:string \
+         target_date:string title:string \
+         updated_field:object(object{id*:integer,value*:any}|object{name*:string,value*:any}) \
+         view_id:string visible_field_names:array<string> visible_fields:array<string>",
+    ),
 ];
 
 /// Arguments of a reading that hold the words of whoever asks.
 pub const WORDS: &[&str] = &["query", "field_filters"];
+
+/// The permissions of which a tool needs one, besides what every account has.
+pub fn needs(tool: &str) -> &'static [&'static str] {
+    match tool {
+        "projects_get" | "projects_list" => &[CHANGES, LOOKS],
+        "projects_write" => &[CHANGES],
+        _ => &[],
+    }
+}
 
 struct Argument {
     is_required: bool,
@@ -298,6 +342,11 @@ fn shape_of(schema: &Value) -> String {
                 .collect();
             parts.sort();
             format!("object{{{}}}", parts.join(","))
+        }
+        "object" if schema["oneOf"].is_array() => {
+            let ways = schema["oneOf"].as_array().into_iter().flatten();
+            let ways: Vec<String> = ways.map(shape_of).collect();
+            format!("object({})", ways.join("|"))
         }
         kind => kind.into(),
     };
@@ -376,6 +425,7 @@ fn reading(tool: &str) -> Option<Place> {
         | "list_releases"
         | "list_repository_collaborators"
         | "list_tags" => Place::Repo,
+        "projects_get" | "projects_list" => Place::Board,
         _ => return None,
     })
 }
@@ -396,7 +446,12 @@ pub fn meaning(tool: &Tool, given: &Map<String, Value>) -> Option<Meaning> {
     if let Some(place) = reading(&tool.name) {
         let place = match given.contains_key("repo") && place != Place::Everywhere {
             true => Place::Repo,
-            false => place,
+            false => match given.get("method").and_then(Value::as_str) {
+                Some("list_projects") => Place::Owner("owner"),
+                // They are named by an id alone, which can be one of any board.
+                Some("get_project_status_update" | "get_project_view") => Place::Everywhere,
+                _ => place,
+            },
         };
         return Some(Meaning {
             reads: true,
@@ -612,6 +667,62 @@ fn writing(tool: &str, given: &Map<String, Value>) -> Option<Meaning> {
             notifies: Some((&["message"], &[])),
             ..seen
         },
+        "projects_write" => {
+            // Who sees a board is known only of a public one.
+            let on_board = Meaning {
+                place: Place::Board,
+                reaches_others: None,
+                can_be_undone: Some(true),
+                ..seen
+            };
+            match text("method")? {
+                "add_project_item" => Meaning {
+                    what: "Put something on the board",
+                    ..on_board
+                },
+                "update_project_item" | "update_project_items" => Meaning {
+                    what: "Change a field of what is on the board",
+                    is_one_request: true,
+                    ..on_board
+                },
+                "delete_project_item" => Meaning {
+                    what: "Take something off the board",
+                    can_be_undone: Some(false),
+                    is_one_request: true,
+                    ..on_board
+                },
+                "create_project_status_update" => Meaning {
+                    what: "Tell how things stand on the board",
+                    can_be_undone: None,
+                    notifies: None,
+                    ..on_board
+                },
+                "create_project_view" => Meaning {
+                    what: "Add a view to the board",
+                    ..on_board
+                },
+                "update_project_view" => Meaning {
+                    what: "Change a view of the board",
+                    can_be_undone: None,
+                    ..on_board
+                },
+                "delete_project_view" => Meaning {
+                    what: "Remove a view of the board",
+                    can_be_undone: Some(false),
+                    ..on_board
+                },
+                "create_iteration_field" => Meaning {
+                    what: "Add a field to the board",
+                    ..on_board
+                },
+                "create_project" => Meaning {
+                    what: "Make a board",
+                    place: Place::Owner("owner"),
+                    ..on_board
+                },
+                _ => return None,
+            }
+        }
         "create_repository" => Meaning {
             what: "Make a repository",
             place: Place::OwnerOrPerson("organization"),
@@ -647,7 +758,13 @@ pub fn check(tool: &Tool, given: &Map<String, Value>) -> Result<()> {
 
 fn check_object(schema: &Value, given: &Map<String, Value>, of: &str) -> Result<()> {
     for name in required(schema) {
-        if given.get(name).is_none_or(Value::is_null) {
+        let takes_anything = schema["properties"][name]
+            .as_object()
+            .is_some_and(Map::is_empty);
+        let is_missing = given
+            .get(name)
+            .is_none_or(|value| value.is_null() && !takes_anything);
+        if is_missing {
             return Err(GateError::malformed(format!("{of} need `{name}`")));
         }
     }
@@ -665,7 +782,8 @@ fn check_object(schema: &Value, given: &Map<String, Value>, of: &str) -> Result<
 }
 
 fn check_value(schema: &Value, value: &Value, name: &str) -> Result<()> {
-    if let Some(ways) = schema["anyOf"].as_array() {
+    let ways = schema["anyOf"].as_array().or(schema["oneOf"].as_array());
+    if let Some(ways) = ways {
         let mut ways = ways.iter();
         return match ways.any(|way| check_value(way, value, name).is_ok()) {
             true => Ok(()),

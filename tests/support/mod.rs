@@ -3,6 +3,8 @@
 pub mod ai;
 pub mod board;
 pub mod github;
+pub mod github_boards;
+pub mod hub;
 pub mod log;
 pub mod shelf;
 pub mod slack;

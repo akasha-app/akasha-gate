@@ -14,7 +14,8 @@ when what is shown is what you typed.
 
 1. Make a **private** repository for this alone, with a README. In what follows it
    is `rin/gate-trial`: put your own name in its place everywhere. On its page, set
-   *Watch* to *All Activity*.
+   *Watch* to *All Activity*. On your own page, *Projects*, make a **private** board
+   from the template *Board*. The number in its address goes in the place of `4`.
 2. On <https://github.com/settings/developers>, *OAuth Apps*, *New OAuth App*:
 
    | Field | Value |
@@ -23,7 +24,7 @@ when what is shown is what you typed.
    | Homepage URL | `http://localhost:4175` |
    | Authorization callback URL | `http://localhost:4175/github` |
    | Enable Device Flow | leave it off |
-   | Expire user access tokens | leave it on, so that check 8 can be made |
+   | Expire user access tokens | leave it on, so that check 9 can be made |
 
    Then *Generate a new client secret*, and leave the page open: the secret is
    shown once.
@@ -47,7 +48,7 @@ such address, so change it there when you go from one to the other.
 **Check 1: does the server take a token of such an app, and does the token read
 notifications?** Open <http://localhost:4175/github>, enter the client ID and the
 secret, and authorize the app. GitHub should name your app and ask for access to
-repositories.
+repositories and projects.
 
 The page should say *Connected*. Otherwise it names why:
 
@@ -58,6 +59,7 @@ The page should say *Connected*. Otherwise it names why:
 | GitHub's own page speaks of the `redirect_uri` | The callback address of the app is not the one above |
 | `incomplete_answer` | GitHub gave the tokens in another way than its documentation says |
 | `permissions are missing: repo` | GitHub gave the app less than Gate asked for |
+| *Connected*, but `projects_list` in check 3 says `missing_permission` | The same, for boards |
 | `the service refused (forbidden)` or `(not_found)` | The token does not read notifications. Signing in with an app cannot work, only a token made by hand |
 | `mcp_unauthorized` or `mcp_forbidden` | The MCP server does not take a token of such an app. The same |
 | `could not be reached` | The network, or an answer Gate does not understand. Try once more; if it stays, the protocol differs from what was built |
@@ -77,7 +79,9 @@ more.
 tools
 ```
 
-There should be about 50. Every tool with `true` or `false` is known. One with `null`
+There should be about 50, `projects_get`, `projects_list` and `projects_write` among
+them. If these are missing, or most others are, the server reads the list of toolsets
+that Gate asks for in another way than its source says. Every tool with `true` or `false` is known. One with `null`
 is new or looks otherwise than when Gate was built. Write down each `null`. A few do
 no harm: a hook sees that nothing is known of them. If most are `null`, or those
 used below are, the table in `crates/connector-github/src/tools.rs` has to follow
@@ -90,10 +94,11 @@ get_me
 get_file_contents {"owner":"rin","repo":"gate-trial","path":"README.md"}
 list_issues {"owner":"rin","repo":"gate-trial"}
 search_issues {"query":"is:open author:@me"}
+projects_list {"method":"list_project_fields","owner":"rin","owner_type":"user","project_number":4}
 ```
 
-Each should answer with `done` and an `answer`: you, the README, no issue, and
-issues of yours anywhere. `unknown_target` means that the token does not see the
+Each should answer with `done` and an `answer`: you, the README, no issue, issues of
+yours anywhere, and the fields of the board with *Status* among them. `unknown_target` means that the token does not see the
 repository. `is_error` comes with GitHub's own reason. `service_unreachable` for one
 whose list came in check 2 means that the server refuses how Gate sends the call.
 
@@ -136,7 +141,20 @@ If you can, let somebody else comment there, or use a second account of yours yo
 let in. That should arrive within two minutes with `by "other"`. If it does not,
 though GitHub shows the notification, the token does not see them all.
 
-**Check 7: does a refusal say so?** Ask for something that cannot be:
+**Check 7: does a board change, and only that one?** With the number of the issue of
+check 4:
+
+```text
+projects_write {"method":"add_project_item","owner":"rin","owner_type":"user","project_number":4,"item_type":"issue","item_owner":"rin","item_repo":"gate-trial","issue_number":1}
+projects_write {"method":"update_project_item","owner":"rin","owner_type":"user","project_number":4,"item_owner":"rin","item_repo":"gate-trial","issue_number":1,"updated_field":{"name":"Status","value":"Done"}}
+```
+
+`known.targets` has to hold the board alone, by its name, and the second has to show the
+title of the issue under *Now called*. Both should end as `done`, and the issue should
+stand under *Done* on the board. `unknown_target` for a board that is there means that
+the token does not see it.
+
+**Check 8: does a refusal say so?** Ask for something that cannot be:
 
 ```text
 merge_pull_request {"owner":"rin","repo":"gate-trial","pullNumber":1}
@@ -148,7 +166,7 @@ the server's errors is not as it was read in its source. `done` would be wrong.
 
 ## Leave it running for a night
 
-**Check 8: does Gate renew its token?** The token ends after eight hours. Leave the
+**Check 9: does Gate renew its token?** The token ends after eight hours. Leave the
 program running for longer than that, on a computer that does not sleep, then type
 
 ```text

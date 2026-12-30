@@ -1,12 +1,14 @@
 use super::*;
 use serde_json::json;
 
-/// The default set as GitHub's source has it.
+/// All that is asked for, as GitHub's source has it.
 fn theirs() -> Vec<Tool> {
     let text = include_str!("../../../../tests/support/github-tools.json");
     let text: Value = serde_json::from_str(text).unwrap();
-    let tools = text["tools"].as_array().unwrap().iter();
+    let tools = ["tools", "projects"].map(|set| text[set].as_array().unwrap());
     tools
+        .into_iter()
+        .flatten()
         .map(|tool| Tool {
             name: tool["name"].as_str().unwrap().into(),
             reads_only: tool["annotations"]["readOnlyHint"].as_bool(),
@@ -32,7 +34,7 @@ fn press(more: Value) -> Map<String, Value> {
 }
 
 #[test]
-fn every_tool_of_the_default_set_is_known_as_it_looks_there() {
+fn every_tool_that_is_asked_for_is_known_as_it_looks_there() {
     let theirs = theirs();
     assert_eq!(theirs.len(), SHAPES.len());
     for tool in &theirs {

@@ -301,6 +301,7 @@ impl Gate {
             signed_in: SignedInAs::default(),
             listening: false,
             trouble: None,
+            lacks: Vec::new(),
             reading: None,
             ended: Some(one.ended),
         });
@@ -322,6 +323,7 @@ impl Gate {
                 (Some(_), None) => Some("keys_missing"),
                 (Some(_), Some(live)) => live.service.trouble(),
             };
+            let lacks = live.as_ref().map(|live| live.service.lacks());
             account::Account {
                 id: account.connection.into(),
                 name: account.name,
@@ -329,6 +331,7 @@ impl Gate {
                 signed_in: serde_json::from_value(account.shows).unwrap_or_default(),
                 listening: live.is_some_and(|live| live.hearing.is_on()),
                 trouble: trouble.map(Code::bare),
+                lacks: lacks.into_iter().flatten().map(Into::into).collect(),
                 reading: connector.map(|connector| connector.reading().into()),
                 ended: None,
             }
@@ -526,7 +529,7 @@ impl Gate {
         }
         let service = {
             let memory = self.memory(&account.connection);
-            connector.open(name, &account.profile, keys.clone(), memory)?
+            connector.open(name, &signed_in.profile, keys.clone(), memory)?
         };
         offer::check(name, service.as_ref())?;
         let now = self.now();
@@ -541,7 +544,11 @@ impl Gate {
                 None,
                 &json!({ "account": name, "keys": names }),
             )?;
-            session.account(name)
+            let mut account = session.account(name)?;
+            account.profile = signed_in.profile;
+            account.shows = signed_in.shows;
+            session.save_account(&account)?;
+            Ok(account)
         })?;
         self.go_live(&account, service);
         // Those under an old name are when Gate starts again, if not now.

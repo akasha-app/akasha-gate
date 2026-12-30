@@ -19,6 +19,9 @@ pub struct Account {
     /// `sign_in_ended` where they have to sign in again, and
     /// `service_unsupported` where Gate has no code for the service.
     pub trouble: Option<Code>,
+    /// The permissions it goes on without. What needs one of them fails, and
+    /// all else works. The person gives them by signing in again.
+    pub lacks: Vec<String>,
     /// The tool that reads what is said where things arrive from.
     pub reading: Option<String>,
     /// When it was disconnected, or another took its place. Only `id`, `name`
