@@ -1,6 +1,6 @@
 //! What a message event is, and whose words it holds.
 
-use super::{Profile, mention};
+use super::{Profile, doing, mention};
 use akasha_gate_connector::service::{Arrival, Place, What, Whose};
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -101,7 +101,12 @@ pub(super) fn arrival(account: &str, profile: &Profile, event: &Value) -> Option
         "material": material(message),
     });
     if own {
-        body["own"] = format!("{channel}/{time}").into();
+        let done = match what {
+            What::New => "",
+            What::Edit => doing::UPDATED,
+            What::Delete => doing::REMOVED,
+        };
+        body["own"] = format!("{channel}/{time}{done}").into();
     }
     if let Some(subtype) = event["subtype"].as_str().filter(|_| what == What::New) {
         body["subtype"] = subtype.into();

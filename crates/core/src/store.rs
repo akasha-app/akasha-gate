@@ -518,12 +518,12 @@ impl Session<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The call whose action the service knows under this reference.
+    /// The latest call whose action the service knows under this reference.
     pub fn call_of(&self, connection: &str, reference: &str) -> Result<Option<i64>> {
         Ok(self
             .tx
             .query_row(
-                "SELECT id FROM calls WHERE connection = ?1 AND reference = ?2",
+                "SELECT id FROM calls WHERE connection = ?1 AND reference = ?2 ORDER BY id DESC LIMIT 1",
                 [connection, reference],
                 |row| row.get(0),
             )

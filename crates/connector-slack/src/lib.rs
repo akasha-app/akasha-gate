@@ -1,6 +1,7 @@
 //! One Slack workspace, through an app of the person's own.
 
 mod client;
+mod doing;
 mod mark;
 mod mention;
 mod setup;
@@ -396,24 +397,27 @@ impl Workspace {
         Ok(notified)
     }
 
+    /// The place that is named. Without a name it is the direct conversation,
+    /// or for a run for a thread of a channel that thread.
+    async fn place(&self, name: Option<&str>, caller: &Caller) -> Result<(Target, Option<String>)> {
+        let home = match caller {
+            Caller::Run {
+                home: Some(home), ..
+            } if name.is_none() && home.channel != self.profile.channel => Some(home),
+            _ => None,
+        };
+        let or = home.map_or(PERSON, |home| home.channel.as_str());
+        let target = self.find_target(name.unwrap_or(or)).await?;
+        Ok((target, home.map(|home| home.thread.clone())))
+    }
+
     async fn plan_post(&self, input: &Value, caller: &Caller) -> Result<Plan> {
         let fields = Fields::of(input, POST)?;
         let text = fields.need("text")?;
         check_length(text)?;
-        // A run for a thread of a channel answers there.
-        let home = match caller {
-            Caller::Run {
-                home: Some(home), ..
-            } if fields.get("to").is_none() && home.channel != self.profile.channel => Some(home),
-            _ => None,
-        };
-        let name = home.map_or(PERSON, |home| home.channel.as_str());
-        let target = self.find_target(fields.get("to").unwrap_or(name)).await?;
+        let (target, home) = self.place(fields.get("to"), caller).await?;
         let private = target.id == self.profile.channel;
-        let mut thread = fields
-            .get("thread")
-            .or(home.map(|home| home.thread.as_str()))
-            .map(str::to_owned);
+        let mut thread = fields.get("thread").map(str::to_owned).or(home);
         if thread.as_deref().is_some_and(|thread| !is_time(thread)) {
             return Err(GateError::malformed(
                 "thread must be the time of a message, such as 1797671857.904840",
@@ -447,6 +451,8 @@ impl Workspace {
             summary,
             notifies,
             shows: text.into(),
+            // It has no `action`: posts of unknown outcome are known again by
+            // just this.
             payload: json!({ "channel": target.id, "thread": thread, "text": text }),
             text_at: Some("/text".into()),
             target: Target { thread, ..target },
@@ -477,6 +483,16 @@ impl Workspace {
                 .ok_or(GateError::UnknownTarget),
             Err(Trouble::Refused(_)) => Err(GateError::UnknownTarget),
             Err(trouble) => Err(trouble.into()),
+        }
+    }
+
+    async fn reference_to(&self, channel: &str, time: &str) -> Reference {
+        Reference {
+            id: format!("{channel}/{time}"),
+            link: match channel == self.profile.channel {
+                true => None,
+                false => self.link(channel, time).await.ok(),
+            },
         }
     }
 
@@ -803,6 +819,9 @@ impl Service for Workspace {
     fn actions(&self) -> &'static [(&'static str, bool)] {
         &[
             ("message.post", false),
+            ("message.update", false),
+            ("message.remove", false),
+            ("status.show", false),
             ("messages.list", true),
             ("channels.list", true),
             ("people.list", true),
@@ -812,6 +831,9 @@ impl Service for Workspace {
     fn schema(&self, action: &str) -> Value {
         match action {
             "message.post" => schema(POST, &["text"]),
+            "message.update" => schema(doing::UPDATE, &["message", "text"]),
+            "message.remove" => schema(doing::REMOVE, &["message"]),
+            "status.show" => schema(doing::STATUS, &[]),
             "messages.list" => schema(LIST, &["in"]),
             _ => schema(&[], &[]),
         }
@@ -834,6 +856,10 @@ impl Service for Workspace {
         Box::pin(async move {
             match action {
                 "message.post" => self.plan_post(input, caller).await,
+                "message.update" | "message.remove" => {
+                    self.plan_change(action, input, caller).await
+                }
+                "status.show" => self.plan_status(input, caller).await,
                 _ => self.plan_read(action, input, caller).await,
             }
         })
@@ -886,19 +912,17 @@ impl Service for Workspace {
         mark: &'a str,
     ) -> Task<'a, Sent> {
         Box::pin(async move {
+            match payload["action"].as_str() {
+                Some("message.update") => return self.update(payload).await,
+                Some("message.remove") => return self.remove(payload).await,
+                Some("status.show") => return self.show_status(payload).await,
+                _ => {}
+            }
             let text = payload["text"].as_str().unwrap_or_default();
             let thread = payload["thread"].as_str();
             match self.post(&target.id, thread, text, mark).await {
-                Ok(time) => Sent::Done(Reference {
-                    link: match target.id == self.profile.channel {
-                        true => None,
-                        false => self.link(&target.id, &time).await.ok(),
-                    },
-                    id: format!("{}/{time}", target.id),
-                }),
-                Err(Trouble::Refused(why)) => Sent::Failed(why),
-                Err(Trouble::NeverLeft | Trouble::Limited) => Sent::Failed("not_sent".into()),
-                Err(Trouble::Unclear) => Sent::Unknown,
+                Ok(time) => Sent::Done(self.reference_to(&target.id, &time).await),
+                Err(trouble) => trouble.into(),
             }
         })
     }
@@ -912,6 +936,14 @@ impl Service for Workspace {
         _since: Timestamp,
     ) -> Task<'a, Result<Option<Reference>>> {
         Box::pin(async move {
+            match payload["action"].as_str() {
+                Some("message.update" | "message.remove") => {
+                    return self.find_change(payload).await;
+                }
+                // Slack does not tell which status it shows.
+                Some("status.show") => return Ok(None),
+                _ => {}
+            }
             let messages = self.recent(&target.id, payload["thread"].as_str()).await?;
             let own: Vec<&Value> = messages
                 .iter()
@@ -934,13 +966,7 @@ impl Service for Workspace {
             let Some(time) = found.and_then(|message| message["ts"].as_str()) else {
                 return Ok(None);
             };
-            Ok(Some(Reference {
-                id: format!("{}/{time}", target.id),
-                link: match target.id == self.profile.channel {
-                    true => None,
-                    false => self.link(&target.id, time).await.ok(),
-                },
-            }))
+            Ok(Some(self.reference_to(&target.id, time).await))
         })
     }
 

@@ -237,7 +237,8 @@ only against stand-ins.
 In one real workspace Gate connected, took in a message the person typed,
 answered in its thread, and posted once to a private channel after the person had
 agreed. Everything else was tried only against the stand-in, such as words in a
-channel that name the app. Two things in particular rest on Slack's documentation, which is
+channel that name the app, changing or removing a message, and showing a
+status. Two things in particular rest on Slack's documentation, which is
 silent or contradicts itself:
 
 - **How a message looks that a program posted in your name.** Until that is

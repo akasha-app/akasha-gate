@@ -5,6 +5,11 @@
 //! message metadata is accepted with an app's ordinary token. Everything that
 //! depends on it is in this file. When it is refused the message is posted
 //! without, and an unknown outcome is then settled by the text alone.
+//!
+//! Its documentation says that a message keeps its metadata when `chat.update`
+//! sends none, and that only an app-level token may send some there. So an
+//! update sends none, and relies on the mark staying. That was not tried
+//! either.
 
 use serde_json::{Value, json};
 

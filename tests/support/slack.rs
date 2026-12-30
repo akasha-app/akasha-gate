@@ -71,6 +71,9 @@ pub struct Room {
     pub faults: HashMap<String, VecDeque<Fault>>,
     pub calls: Vec<String>,
     pub no_metadata: bool,
+    /// What is shown as under way, by channel and thread, with every wording the
+    /// app gave for it.
+    pub statuses: BTreeMap<(String, String), Value>,
     /// What Slack says the app may do, where it says so.
     pub granted: Option<&'static str>,
     pub apps: BTreeMap<String, App>,
@@ -489,14 +492,21 @@ impl Room {
                 page("messages", self.without_metadata(found, form), form)
             }
             "conversations.replies" => {
-                let thread = need("ts")?;
+                let channel = channel()?;
+                let asked = self.find(&channel, need("ts")?).ok_or("thread_not_found")?;
+                let thread = asked["thread_ts"].as_str().or(asked["ts"].as_str());
+                let thread = thread.unwrap();
                 let oldest = field("oldest").unwrap_or("0");
-                let all = self.messages.get(&channel()?).ok_or("channel_not_found")?;
+                let latest = field("latest").unwrap_or("9");
+                let inclusive = field("inclusive") == Some("true");
+                let all = self.messages.get(&channel).ok_or("channel_not_found")?;
                 let found: Vec<Value> = all
                     .iter()
                     .filter(|one| {
-                        one["ts"] == thread
-                            || one["thread_ts"] == thread && one["ts"].as_str().unwrap() > oldest
+                        let time = one["ts"].as_str().unwrap();
+                        let within = oldest < time && time < latest
+                            || inclusive && [oldest, latest].contains(&time);
+                        time == thread || one["thread_ts"] == thread && within
                     })
                     .cloned()
                     .collect();
@@ -527,6 +537,7 @@ impl Room {
                 }
                 if let Some(thread) = field("thread_ts") {
                     message["thread_ts"] = thread.into();
+                    self.statuses.remove(&(channel.clone(), thread.into()));
                 }
                 let time = self.next_time();
                 message["ts"] = time.clone().into();
@@ -536,6 +547,77 @@ impl Room {
                     .push(message.clone());
                 self.event(message);
                 Ok(json!({ "ts": time, "channel": channel }))
+            }
+            "chat.update" => {
+                let (channel, time, text) = (channel()?, need("ts")?, need("text")?);
+                let before = self.find(&channel, time).ok_or("message_not_found")?;
+                if before["bot_id"] != "B1" {
+                    return Err("cant_update_message".into());
+                }
+                if text.chars().count() > 4000 {
+                    return Err("msg_too_long".into());
+                }
+                if field("metadata").is_some() {
+                    return Err("metadata_must_be_sent_from_app".into());
+                }
+                let edited = self.next_time();
+                let messages = self.messages.get_mut(&channel).unwrap();
+                let message = messages.iter_mut().find(|one| one["ts"] == time).unwrap();
+                // Without new metadata the old stays.
+                message["text"] = text.into();
+                message["edited"] = json!({ "user": "UBOT", "ts": edited });
+                let message = message.clone();
+                self.event(json!({
+                    "type": "message", "subtype": "message_changed", "channel": channel,
+                    "ts": edited, "event_ts": edited,
+                    "message": message, "previous_message": before,
+                }));
+                Ok(json!({ "ts": time, "channel": channel, "text": text }))
+            }
+            "chat.delete" => {
+                let (channel, time) = (channel()?, need("ts")?);
+                let before = self.find(&channel, time).ok_or("message_not_found")?;
+                if before["bot_id"] != "B1" {
+                    return Err("cant_delete_message".into());
+                }
+                let now = self.next_time();
+                let messages = self.messages.get_mut(&channel).unwrap();
+                if messages.iter().any(|one| one["thread_ts"] == time) {
+                    // The replies stay below a placeholder. What it looks like
+                    // is not documented.
+                    let message = messages.iter_mut().find(|one| one["ts"] == time);
+                    *message.unwrap() = json!({
+                        "type": "message", "user": "USLACKBOT", "ts": time, "thread_ts": time,
+                        "text": "This message was deleted.",
+                    });
+                } else {
+                    messages.retain(|one| one["ts"] != time);
+                }
+                self.event(json!({
+                    "type": "message", "subtype": "message_deleted", "channel": channel,
+                    "ts": now, "event_ts": now, "deleted_ts": time, "previous_message": before,
+                }));
+                Ok(json!({ "ts": time, "channel": channel }))
+            }
+            "assistant.threads.setStatus" => {
+                let place = (
+                    need("channel_id")?.to_owned(),
+                    need("thread_ts")?.to_owned(),
+                );
+                self.find(&place.0, &place.1).ok_or("invalid_thread_ts")?;
+                let loading: Vec<String> = match field("loading_messages") {
+                    Some(list) => serde_json::from_str(list).map_err(|_| "invalid_array_arg")?,
+                    None => Vec::new(),
+                };
+                let fits = |one: &String| (1..=50).contains(&one.chars().count());
+                if !loading.iter().all(fits) {
+                    return Err("invalid_arguments".into());
+                }
+                match need("status")? {
+                    "" => self.statuses.remove(&place),
+                    _ => self.statuses.insert(place, json!(loading)),
+                };
+                Ok(json!({}))
             }
             _ => Err("unknown_method".into()),
         }
