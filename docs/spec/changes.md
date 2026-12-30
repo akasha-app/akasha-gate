@@ -1,7 +1,7 @@
 # What changes in other services
 
 Some services Gate connects are not chats: things change in them, such as an
-issue or a pull request. What changes there arrives beside what is said, as an
+issue, a task or an item on a board. What changes there arrives beside what is said, as an
 [event](events.md) of the kind `change`.
 
 ## What it counts for
@@ -48,7 +48,9 @@ kept when the texts are erased.
 
 | Field | Value |
 | --- | --- |
-| `what` | `created`, `commented`, `reviewed`, `approved` or `changes_requested` for what a review came to, or `changed` for everything else |
+| `what` | `created`, `commented`, `reviewed`, `approved` or `changes_requested` for what a review came to, `added` or `removed` for something put into a place or taken out of it, `archived` for something put away there, or `changed` for everything else |
+| `changed` | Only with `changed`, and where the service shows it: what is different, as a list of `state`, `due`, `title`, `closed`, `assignees` and `other` |
+| `fields` | Beside `changed`: the names the service has for what is different, to show to a person |
 | `item` | What it happened to, below |
 | `place` | `id` and `name` of what the item lies in, and the ids of what that lies `within`. `unsure` is there, true, when it can lie in more than that |
 | `by` | Whose account did it: `person`, `other`, or null when a program did or nobody can tell. A program can use the person's account too, so this gives nothing any weight |
@@ -64,7 +66,7 @@ An `item` has:
 | Field | Value |
 | --- | --- |
 | `id` | Names it within the account, and stays |
-| `kind` | Such as `issue` or `pull_request` |
+| `kind` | Such as `issue`, `pull_request` or `project_item`, which is an item on a board |
 | `name` | What people call it by, such as `acme/press#12`, or null |
 | `title` | Its title |
 | `state` | The service's word for where it stands, or null |
@@ -74,5 +76,5 @@ An `item` has:
 | `link` | Where to look at it, or null |
 
 The item is as Gate found it when it looked, which can be later than `at`.
-Services can add words for `what` and for the `kind` of an item. Treat one you
-do not know as `changed` and as some item.
+Services can add words for `what`, for the `kind` of an item and in `changed`.
+Treat one you do not know as `changed`, as some item and as `other`.

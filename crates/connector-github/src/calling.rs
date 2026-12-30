@@ -316,9 +316,26 @@ impl Hub {
             }
         };
         if is_on_boards {
-            self.check_items(payload).await?;
-            let answer = send().await?;
-            return Ok((self.made_on_board(&given, payload, &answer).await, answer));
+            let _changing = self.followed.changing.lock().await;
+            let before = self.check_items(payload).await?;
+            let adds = text(&given, "method") == "add_project_item";
+            let was_there = adds && self.is_on(&target.id, payload).await?;
+            let done = self.is_about_to_change(payload, &before, mark).await?;
+            let came = send().await;
+            if !matches!(came, Ok(_) | Err(Trouble::Unclear)) {
+                self.followed.did_nothing(&target.id, mark);
+            }
+            let answer = came?;
+            // It does not say of which item that is so.
+            if answer["failed"].as_u64().unwrap_or_default() == 0 {
+                self.followed.did_it(&target.id, mark);
+            }
+            let made = self.made_on_board(&given, payload, &answer).await;
+            let made = made.filter(|_| !was_there);
+            if let Some(made) = made.as_ref().filter(|_| adds) {
+                self.followed.has_added(&target.id, &made.id, mark);
+            }
+            return Ok((made.or(done), answer));
         }
         let Some(meaning) = meaning.as_ref().filter(|one| one.place == Place::Repo) else {
             return Ok((None, send().await?));

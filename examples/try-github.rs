@@ -102,9 +102,10 @@ async fn tell_what_arrives(gate: Gate) {
             if event.kind != EventKind::Outcome {
                 let body = &event.body;
                 println!(
-                    "ARRIVED {} {} by {} call {}: {}",
+                    "ARRIVED {} {} state {} by {} call {}: {}",
                     body["what"],
                     body["item"]["name"],
+                    body["item"]["state"],
                     body["by"],
                     json!(event.provenance)["call"],
                     body["item"]["title"],

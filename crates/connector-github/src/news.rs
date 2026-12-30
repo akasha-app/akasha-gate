@@ -37,6 +37,7 @@ impl Source for Hub {
                 .and_then(|wait| wait.parse().ok())
                 .map_or(Duration::ZERO, Duration::from_secs);
             let Some(window) = window else {
+                look.changes = self.look_at_boards(look.now).await;
                 return Ok(look);
             };
             self.opened.looks_from(window);
@@ -70,12 +71,15 @@ impl Source for Hub {
                 seen.insert(key);
             }
             self.opened.hand_over(&mut look, window, &seen);
+            let on_boards = self.look_at_boards(look.now).await;
+            look.changes.extend(on_boards);
             Ok(look)
         })
     }
 
     fn is_kept(&self) {
         self.opened.is_kept();
+        self.followed.is_kept();
     }
 }
 
@@ -261,6 +265,8 @@ impl About {
             for_person: self.for_person,
             reason: Some(self.reason.clone()).filter(|reason| !reason.is_empty()),
             own: None,
+            changed: Vec::new(),
+            fields: Vec::new(),
         }
     }
 }

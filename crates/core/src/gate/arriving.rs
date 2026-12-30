@@ -267,6 +267,10 @@ fn happened(change: Change, id: String, account: &Account, now: Timestamp) -> Ke
     if cut.is_some() {
         body["cut"] = true.into();
     }
+    if !change.changed.is_empty() {
+        body["changed"] = change.changed.into();
+        body["fields"] = change.fields.into();
+    }
     KeptEvent {
         ready: false,
         arrived: now,

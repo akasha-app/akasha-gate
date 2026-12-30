@@ -154,6 +154,12 @@ title of the issue under *Now called*. Both should end as `done`, and the issue 
 stand under *Done* on the board. `unknown_target` for a board that is there means that
 the token does not see it.
 
+Wait for two minutes. A line `ARRIVED` should come for the item with `added`, naming a
+`call`. If the board sets a *Status* by itself, another may come without one. Then drag
+the item to *Todo* on GitHub: within two minutes a line with `changed` and the state
+*Todo* should arrive, with `call null`. If it names a `call`, or none arrives, write that
+down.
+
 **Check 8: does a refusal say so?** Ask for something that cannot be:
 
 ```text

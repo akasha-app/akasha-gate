@@ -107,3 +107,20 @@ turned off there. For an issue or a pull request Gate hands over what is new
 in it, for anything else what the notification says. `for_person` is true for
 a mention, also of a team, an assignment, and a wish for a review or an
 approval.
+
+No notification tells of the boards of GitHub Projects, so Gate looks at them
+itself: at those the person owns and has not closed, the 20 changed last, and at up
+to 1,000 items on each that are not archived. What is on a board when Gate first sees
+it is no news. Very large boards are looked at in turn, and less often than once a
+minute.
+
+An item arrives when it is put on the board, when a field of the board or something
+in a draft changes, and when it is archived or taken away. What changes in an issue
+itself is no change of the boards it is on. The `place` is the board. `state` is what
+the field *Status* holds. `due` is the date in the only date field, or in the only one
+with “due” in its name; of several, none is taken. GitHub names who put an item on a
+board, and nobody for anything else: `by` is null then. For an item that was taken away
+while Gate did not run, no title is known.
+
+A field that GitHub sets by itself after Gate put an item on a board, such as a first
+*Status*, arrives as a change that names no call.

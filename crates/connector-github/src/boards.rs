@@ -1,5 +1,7 @@
 //! The boards of GitHub Projects: what a call does to one, and what is on it.
 
+mod news;
+
 use super::access::NOT_IN_SCOPE;
 use super::calling::{Arguments, facts, number, payload_of, text};
 use super::tools::{self, Meaning};
@@ -10,6 +12,8 @@ use akasha_gate_connector::service::{Plan, Reach, Reference, Target, Tool};
 use akasha_gate_connector::wording::fingerprint;
 use jiff::civil::Date;
 use serde_json::{Map, Value, json};
+
+pub use news::*;
 
 /// The permission it takes to change a board.
 pub const CHANGES: &str = "project";
@@ -24,16 +28,35 @@ const BOARD: &str = "query Board($owner: String!, $number: Int!) {
   repositoryOwner(login: $owner) {
     ... on User { databaseId }
     ... on Organization { databaseId }
-    ... on ProjectV2Owner {
-      projectV2(number: $number) {
-        id fullDatabaseId title url public
-        fields(first: 100) {
-          nodes {
-            ... on ProjectV2FieldCommon { databaseId name dataType isIssueField }
-            ... on ProjectV2SingleSelectField { options { id name } }
-          }
-        }
-      }
+    ... on ProjectV2Owner { projectV2(number: $number) { ...Board } }
+  }
+}";
+/// The open ones cannot be asked for alone.
+const OWN: &str = "query Boards($after: String) {
+  viewer {
+    databaseId
+    projectsV2(
+      first: 100, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }
+    ) {
+      nodes { ...Board }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}";
+/// The boards an issue or a pull request is on.
+const PLACES: &str = "query Places($content: ID!) {
+  node(id: $content) {
+    ... on Issue { projectItems(first: 100) { nodes { project { fullDatabaseId } } } }
+    ... on PullRequest { projectItems(first: 100) { nodes { project { fullDatabaseId } } } }
+  }
+}";
+const OF_BOARD: &str = "
+fragment Board on ProjectV2 {
+  id fullDatabaseId title url public closed
+  fields(first: 100) {
+    nodes {
+      ... on ProjectV2FieldCommon { databaseId name dataType isIssueField }
+      ... on ProjectV2SingleSelectField { options { id name } }
     }
   }
 }";
@@ -43,19 +66,31 @@ fn asking_items(what: &str) -> String {
     let field = "field { ... on ProjectV2FieldCommon { databaseId } }";
     format!(
         "{what}
+fragment People on UserConnection {{ nodes {{ databaseId login }} }}
 fragment Item on ProjectV2Item {{
-  id fullDatabaseId type project {{ id }}
+  id fullDatabaseId type project {{ id }} isArchived createdAt updatedAt
+  creator {{
+    __typename login
+    ... on User {{ databaseId }}
+    ... on Bot {{ databaseId }}
+  }}
   content {{
-    ... on DraftIssue {{ title }}
-    ... on Issue {{ title number repository {{ nameWithOwner }} }}
-    ... on PullRequest {{ title number repository {{ nameWithOwner }} }}
+    ... on DraftIssue {{ title body assignees(first: 20) {{ ...People }} }}
+    ... on Issue {{
+      title number url closed repository {{ nameWithOwner }}
+      assignees(first: 20) {{ ...People }}
+    }}
+    ... on PullRequest {{
+      title number url closed repository {{ nameWithOwner }}
+      assignees(first: 20) {{ ...People }}
+    }}
   }}
   fieldValues(first: 50) {{
     nodes {{
       ... on ProjectV2ItemFieldTextValue {{ text {field} }}
       ... on ProjectV2ItemFieldNumberValue {{ number {field} }}
       ... on ProjectV2ItemFieldDateValue {{ date {field} }}
-      ... on ProjectV2ItemFieldSingleSelectValue {{ optionId {field} }}
+      ... on ProjectV2ItemFieldSingleSelectValue {{ name optionId {field} }}
       ... on ProjectV2ItemFieldIterationValue {{ iterationId {field} }}
       ... on ProjectV2ItemFieldMultiSelectValue {{ options {{ id }} {field} }}
       ... on ProjectV2ItemIssueFieldValue {{
@@ -74,10 +109,12 @@ fragment Item on ProjectV2Item {{
     )
 }
 
-const ALL: &str = "query Items($board: ID!, $after: String) {
+const ALL: &str = "query Items(
+  $board: ID!, $after: String, $states: [ProjectV2ItemArchivedState!]!
+) {
   node(id: $board) {
     ... on ProjectV2 {
-      items(first: 100, after: $after, archivedStates: [ARCHIVED, NOT_ARCHIVED]) {
+      items(first: 100, after: $after, archivedStates: $states) {
         nodes { ...Item }
         pageInfo { hasNextPage endCursor }
       }
@@ -315,22 +352,35 @@ fn held(item: &Value, field: &Value) -> String {
         .into_iter()
         .flatten();
     let value = values.find(|one| one["field"]["databaseId"] == *field && !field.is_null());
-    let value = value.map(|one| {
-        let one = match &one["issueFieldValue"] {
-            Value::Null => one,
-            of_issue => of_issue,
-        };
-        [
-            "optionId",
-            "iterationId",
-            "date",
-            "number",
-            "text",
-            "options",
-        ]
-        .map(|kind| one[kind].clone())
-    });
-    fingerprint(&value.unwrap_or_default().each_ref())
+    fingerprint(&[&value.map(value_of).unwrap_or_default()])
+}
+
+/// What it is, whatever it is called.
+fn value_of(shown: &Value) -> Value {
+    let one = match &shown["issueFieldValue"] {
+        Value::Null => shown,
+        of_issue => of_issue,
+    };
+    let kinds = [
+        "optionId",
+        "iterationId",
+        "date",
+        "number",
+        "text",
+        "options",
+    ];
+    let value = |kind| match &one[kind] {
+        // `3` and `3.0` are one number.
+        Value::Number(number) => number.as_f64().into(),
+        // In whatever order they were chosen.
+        Value::Array(options) => {
+            let mut options = options.clone();
+            options.sort_by_key(Value::to_string);
+            options.into()
+        }
+        other => other.clone(),
+    };
+    kinds.map(value).to_vec().into()
 }
 
 /// Boards are asked for as one thing among others that the token may not do.
@@ -362,16 +412,17 @@ impl Hub {
         parts(&format!("{owner}/x"))?;
         let number: u32 = number.parse().map_err(|_| GateError::UnknownTarget)?;
         let given = json!({ "owner": owner, "number": number });
-        let found = self.access.query(BOARD, given).await.map_err(or_missing)?;
+        let query = format!("{BOARD}{OF_BOARD}");
+        let found = self.access.query(&query, given).await.map_err(or_missing)?;
         Board::of(&found["repositoryOwner"])
     }
 
-    /// What is on a board, and whether that is all.
-    async fn items_of(&self, board: &Board) -> Result<(Vec<Value>, bool)> {
+    /// What is on a board in one of these states, and whether that is all.
+    async fn items_of(&self, board: &Board, states: &[&str]) -> Result<(Vec<Value>, bool)> {
         let mut found = Vec::new();
         let mut after = Value::Null;
         for _ in 0..ITEMS {
-            let given = json!({ "board": board.node, "after": after });
+            let given = json!({ "board": board.node, "after": after, "states": states });
             let came = self.access.query(&asking_items(ALL), given).await;
             let mut page = came.map_err(or_missing)?["node"]["items"].take();
             match page["nodes"].take() {
@@ -424,6 +475,7 @@ impl Hub {
         if method == "add_project_item" {
             let issue = self.added(given).await?;
             payload["link"] = issue["html_url"].clone();
+            payload["node"] = issue["node_id"].clone();
             titles.push(string(&issue["title"]));
         }
         if changes_items || method == "delete_project_item" {
@@ -441,7 +493,7 @@ impl Hub {
                     "`items` must hold between 1 and {AT_ONCE} of them"
                 )));
             }
-            let (items, is_all) = self.items_of(&board).await?;
+            let (items, is_all) = self.items_of(&board, &["ARCHIVED", "NOT_ARCHIVED"]).await?;
             let mut before = Map::new();
             for wanted in wanted {
                 let found = items.iter().find(|item| wanted.is(item)).cloned();
@@ -510,22 +562,16 @@ impl Hub {
     }
 
     /// Looks whether the items still hold what they held when whoever judges it
-    /// was asked. Nothing has left yet, whatever comes of this.
-    pub(super) async fn check_items(&self, payload: &Value) -> Result<(), Trouble> {
+    /// was asked, and returns them. Nothing has left yet, whatever comes of this.
+    pub(super) async fn check_items(&self, payload: &Value) -> Result<Vec<Value>, Trouble> {
         let Some(before) = payload["items"].as_object().filter(|one| !one.is_empty()) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         // One of the issue goes by its name, which can be another's by now.
         let given = &payload["arguments"];
         let wanted = &given["updated_field"];
         if wanted["name"].is_string() {
-            let number = whole(&given["project_number"]).unwrap_or_default();
-            let owner = given["owner"].as_str().unwrap_or_default();
-            let board = match self.board(owner, &number.to_string()).await {
-                Ok(board) => board,
-                Err(GateError::UnknownTarget) => return Err(Trouble::Refused("target_gone")),
-                Err(_) => return Err(Trouble::NeverLeft),
-            };
+            let board = self.board_of(given).await?;
             let there = board.field(wanted).map(|field| json!(field.id)).ok();
             if there.as_ref() != Some(&payload["field"]) {
                 return Err(Trouble::Refused("changed_meanwhile"));
@@ -545,7 +591,7 @@ impl Hub {
                 return Err(Trouble::Refused("changed_meanwhile"));
             }
         }
-        Ok(())
+        Ok(found)
     }
 
     /// Names what a call made on a board, or the board it made.

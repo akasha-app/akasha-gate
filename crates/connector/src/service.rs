@@ -541,6 +541,11 @@ pub struct Change {
     pub reason: Option<String>,
     /// The [`Reference`] a request of Gate's has if this is what it did.
     pub own: Option<String>,
+    /// What is different in the item, where the service shows that: `state`,
+    /// `due`, `title`, `closed`, `assignees` or `other`.
+    pub changed: Vec<String>,
+    /// The service's own names for that.
+    pub fields: Vec<String>,
 }
 
 /// Whose account something was done with.

@@ -171,6 +171,8 @@ impl Source for Shelf {
                     for_person: false,
                     reason: None,
                     own: Some(format!("note:{}", event.id)),
+                    changed: Vec::new(),
+                    fields: Vec::new(),
                 })
                 .collect();
             Ok(look)

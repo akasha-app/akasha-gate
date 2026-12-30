@@ -171,7 +171,7 @@ What Gate does there appears as done by you. Your assistant gets the tools of
 GitHub's own MCP server, and with them **it can merge, push and delete files and
 whole repositories, wherever you can**. Only your hooks limit that, so connect no
 GitHub account that matters without one. What was there before is not handed over;
-what comes from then on is, by your GitHub notifications.
+what comes from then on is, by your GitHub notifications and from your own boards.
 
 [Not everything was tried](#what-is-untested) with the real GitHub.
 [Trying GitHub](docs/try-github.md) leads through a first time of your own, in a

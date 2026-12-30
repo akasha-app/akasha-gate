@@ -126,6 +126,15 @@ pub struct Room {
     pub meanwhile: Option<(String, usize, Meanwhile)>,
     /// The item of a board that the server cannot say whether it changed.
     pub unclear: Option<u64>,
+    /// The item that a change of several items leaves as it is.
+    pub fails: Option<u64>,
+    /// Whether a board gives an item its first status.
+    pub is_automated: bool,
+    /// Whether nothing is told of any board.
+    pub boards_break: bool,
+    /// What somebody does to an item of a board right after the next call: the
+    /// board, the item, the field and its value.
+    pub beside: Option<(u64, u64, &'static str, Value)>,
     /// How far its clock is behind.
     pub behind: SignedDuration,
     /// The number of an issue it cannot show.
@@ -408,6 +417,7 @@ impl Hub {
         let html = format!("https://github.example/{}/{}", issue.repo, issue.number);
         let mut shown = json!({
             "id": issue.id, "number": issue.number, "title": issue.title, "body": issue.body,
+            "node_id": format!("I_{}", issue.id),
             "user": user(&issue.user), "state": issue.state, "state_reason": issue.state_reason,
             "labels": issue.labels.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>(),
             "assignees": issue.assignees.iter().map(|one| user(one)).collect::<Vec<_>>(),

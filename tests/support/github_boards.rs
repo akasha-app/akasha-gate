@@ -139,6 +139,49 @@ impl Hub {
         item.values.insert(field, value);
     }
 
+    /// Boards that were changed later than every other, and are closed.
+    pub fn close_many_boards(&self, count: usize) {
+        let mut room = self.room.lock().unwrap();
+        for _ in 0..count {
+            let mut board = boards().remove(0);
+            board.id = room.next();
+            board.number = board.id;
+            board.closed = true;
+            board.updated = now() + jiff::SignedDuration::from_mins(5);
+            room.boards.push(board);
+        }
+    }
+
+    /// Somebody names a draft anew.
+    pub fn rename(&self, board: u64, item: u64, title: &str) {
+        let mut room = self.room.lock().unwrap();
+        let item = room.board(board).item(item).unwrap();
+        item.content = Content::Draft(title.into(), "About Ink".into());
+    }
+
+    pub fn archive(&self, board: u64, item: u64, is_archived: bool) {
+        let mut room = self.room.lock().unwrap();
+        room.board(board).item(item).unwrap().archived = is_archived;
+    }
+
+    /// Somebody takes an item off a board.
+    pub fn take(&self, board: u64, item: u64) {
+        let mut room = self.room.lock().unwrap();
+        room.board(board).items.retain(|one| one.id != item);
+    }
+
+    pub fn add_field(&self, board: u64, name: &str, kind: &'static str) {
+        let mut room = self.room.lock().unwrap();
+        let id = room.next();
+        room.board(board).fields.push(Field {
+            id,
+            name: name.into(),
+            kind,
+            of_issue: false,
+            options: Vec::new(),
+        });
+    }
+
     /// What an item of a board has in a field.
     pub fn value(&self, board: u64, item: u64, field: &str) -> Value {
         let mut room = self.room.lock().unwrap();
@@ -179,8 +222,11 @@ impl Hub {
             "__typename": "ProjectV2ItemFieldTextValue", "text": content["title"],
             "field": { "databaseId": board.field("Title") },
         });
-        let values = entry.values.iter().map(|(id, value)| {
-            let field = board.fields.iter().find(|one| one.id == *id).unwrap();
+        let there = entry.values.iter().filter_map(|(id, value)| {
+            Some((board.fields.iter().find(|one| one.id == *id)?, value))
+        });
+        let values = there.map(|(field, value)| {
+            let id = field.id;
             let (kind, name) = match field.kind {
                 _ if field.of_issue => ("ProjectV2ItemIssueFieldValue", ""),
                 "SINGLE_SELECT" => ("ProjectV2ItemFieldSingleSelectValue", "name"),
@@ -236,7 +282,7 @@ impl Hub {
     pub fn answer_query(&self, sent: &Value) -> Value {
         let query = sent["query"].as_str().unwrap();
         let name = query.trim_start().strip_prefix("query ").unwrap();
-        let name = name.split('(').next().unwrap();
+        let name = name.split(['(', ' ']).next().unwrap();
         let given = &sent["variables"];
         let room = self.room.lock().unwrap();
         let no =
@@ -248,7 +294,38 @@ impl Hub {
         if !may_read {
             return no("INSUFFICIENT_SCOPES");
         }
+        if room.boards_break {
+            return no("INTERNAL");
+        }
         match name {
+            "Boards" => {
+                let own = room.boards.iter().filter(|one| one.owner == "rin");
+                let mut own: Vec<&Board> = own.collect();
+                own.sort_by_key(|one| std::cmp::Reverse(one.updated));
+                let from: usize = given["after"]
+                    .as_str()
+                    .map_or(0, |one| one.parse().unwrap());
+                let to = (from + 100).min(own.len());
+                let shown: Vec<Value> =
+                    own[from..to].iter().map(|one| self.board_of(one)).collect();
+                json!({ "data": { "viewer": { "databaseId": id_of("rin"), "projectsV2": {
+                    "nodes": shown,
+                    "pageInfo": { "hasNextPage": to < own.len(), "endCursor": to.to_string() },
+                } } } })
+            }
+            "Places" => {
+                let is_it = |one: &Entry| match one.content {
+                    Content::Issue(id) => given["content"] == format!("I_{id}"),
+                    Content::Draft(..) => false,
+                };
+                let on = room
+                    .boards
+                    .iter()
+                    .filter(|board| board.items.iter().any(is_it));
+                let on =
+                    on.map(|one| json!({ "project": { "fullDatabaseId": one.id.to_string() } }));
+                json!({ "data": { "node": { "projectItems": { "nodes": on.collect::<Vec<_>>() } } } })
+            }
             "Board" => {
                 let owner = given["owner"].as_str().unwrap();
                 if id_of(owner) == 9 {
@@ -273,12 +350,22 @@ impl Hub {
                     Some(after) => after.parse().unwrap(),
                     None => 0,
                 };
-                let to = (from + 100).min(board.items.len());
-                let shown = board.items[from..to].iter();
+                let states = given["states"].as_array().unwrap();
+                let is_asked = |one: &&Entry| {
+                    let state = if one.archived {
+                        "ARCHIVED"
+                    } else {
+                        "NOT_ARCHIVED"
+                    };
+                    states.iter().any(|asked| asked == state)
+                };
+                let items: Vec<&Entry> = board.items.iter().filter(is_asked).collect();
+                let to = (from + 100).min(items.len());
+                let shown = items[from..to].iter();
                 let shown = shown.map(|one| self.entry_of(&room, board, one));
                 json!({ "data": { "node": { "items": {
                     "nodes": shown.collect::<Vec<_>>(),
-                    "pageInfo": { "hasNextPage": to < board.items.len(),
+                    "pageInfo": { "hasNextPage": to < items.len(),
                                   "endCursor": to.to_string() },
                 } } } })
             }
@@ -304,6 +391,18 @@ impl Hub {
 
     /// Does what a tool for boards does, and says so as GitHub's server does.
     pub fn use_boards(&self, name: &str, given: &Value, fault: Option<Fault>) -> (u16, String) {
+        let came = self.use_board(name, given, fault);
+        let beside = match name {
+            "projects_write" => self.room.lock().unwrap().beside.take(),
+            _ => None,
+        };
+        if let Some((board, item, field, value)) = beside {
+            self.set(board, item, field, value);
+        }
+        came
+    }
+
+    fn use_board(&self, name: &str, given: &Value, fault: Option<Fault>) -> (u16, String) {
         let owner = given["owner"].as_str().unwrap_or_default();
         let number = given["project_number"].as_f64().unwrap_or_default();
         let method = given["method"].as_str().unwrap();
@@ -362,6 +461,12 @@ impl Hub {
             };
             let value = match field.kind {
                 "SINGLE_SELECT" => json!(field.options.iter().find(chosen)),
+                "MULTI_SELECT" if asked["value"].is_array() => {
+                    // In the order of the field, whatever was asked for.
+                    let mut ids = asked["value"].as_array().unwrap().clone();
+                    ids.sort_by_key(|id| id.to_string());
+                    ids.iter().map(|id| json!({ "id": id })).collect()
+                }
                 _ => asked["value"].clone(),
             };
             Ok((field.id, value))
@@ -385,11 +490,14 @@ impl Hub {
                     .map(|one| one.id);
                 let id = there.unwrap_or_else(|| {
                     let id = room.next();
+                    let status = room.boards[at].field("Status");
+                    let is_automated = room.is_automated;
+                    let values = is_automated.then(|| (status, json!("Todo")));
                     room.boards[at].items.push(Entry {
                         id,
                         content: Content::Issue(issue),
                         archived: false,
-                        values: BTreeMap::new(),
+                        values: values.into_iter().collect(),
                         created: now(),
                         by: "rin".into(),
                     });
@@ -423,7 +531,7 @@ impl Hub {
                 )
             }
             "update_project_items" => {
-                let unclear = room.unclear;
+                let (unclear, fails) = (room.unclear, room.fails);
                 let board = &mut room.boards[at];
                 let (field, value) = match resolved(board) {
                     Ok(found) => found,
@@ -433,7 +541,8 @@ impl Hub {
                 for one in given["items"].as_array().unwrap() {
                     let id = whole(&one["item_id"])
                         .or_else(|| one["node_id"].as_str()?.strip_prefix("PVTI_")?.parse().ok());
-                    let done = id.and_then(|id| board.item(id)).map(|item| {
+                    let asked = id.filter(|_| id != fails);
+                    let done = asked.and_then(|id| board.item(id)).map(|item| {
                         item.values.insert(field, value.clone());
                     });
                     results.push(if id.is_some() && id == unclear {

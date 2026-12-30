@@ -22,8 +22,10 @@
 //!
 //! Nothing about the boards of GitHub Projects was tried either: that the hosted
 //! server takes `default` among the toolsets it is asked for, as the source has
-//! it, and that the id GraphQL gives an item is the one the tools take.
-//! `docs/try-github.md` tries both.
+//! it, and that the id GraphQL gives an item is the one the tools take, and
+//! that what is read right after a change shows it, by which Gate knows its own
+//! doing again. `docs/try-github.md` tries them. Nor was it tried what it counts
+//! against the limits of GitHub to look at large boards every minute.
 //!
 //! Nothing here relies on what is still open: whether what the person does
 //! themselves comes up in their notifications (within two minutes of making an
@@ -204,6 +206,7 @@ impl Connector for GitHub {
             access: Access::open(self, &keys, profile.scopes.take(), Arc::clone(&memory))?,
             profile,
             pace: self.pace,
+            followed: boards::Followed::with(Arc::clone(&memory)),
             opened: Opened::with(memory),
             twins: Twins::default(),
         }))
@@ -223,6 +226,8 @@ struct Hub {
     pace: Duration,
     /// The notices opened already.
     opened: Opened,
+    /// The boards, and what Gate did on them.
+    followed: boards::Followed,
     twins: Twins,
 }
 
