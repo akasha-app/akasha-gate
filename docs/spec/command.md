@@ -98,7 +98,7 @@ service; the person does that there.
 | `requests` | `calls`, the newest first, and `more` |
 | `request` | `call`, with its text while it is kept, and its `record` |
 | `record` | `record`, the newest last, and `more` |
-| `erase` | With `find`, `items`, each with an `id` and `under_way`, true where the text is still needed. With `ids`, the ids `erased` and the ones `unknown` |
+| `erase` | With `find`, `items`, each with an `id` and `under_way`, true where the text is still needed. With `ids`, the ids `erased`, the ones `unknown`, and the ones still `under_way`, whose text is needed and was left as it is |
 | `runs` | `runs`, those that are let in now |
 | `close-run` | `closed`, the id, and `repeat`, true when it was not open |
 
@@ -129,7 +129,6 @@ goes to stderr instead. The library gives the same codes.
 | `unknown_request`, `unknown_run`, `unknown_ai`, `unknown_receiver` | Nothing has this number, id or name |
 | `key_reused` | The key was used for a different call |
 | `too_often` | This work called too much within the hour |
-| `under_way` | The text to erase is still needed, and nothing was erased |
 | `run_ended` | The run was closed, or its day is over |
 | `service_refused` | The service refused; its own code is in the message |
 | `missing_permission` | The app or key to connect lacks permissions, which the message names |

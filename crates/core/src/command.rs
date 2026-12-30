@@ -207,6 +207,7 @@ impl Gate {
                     state: asked.text("state").map(Into::into),
                     key: None,
                     limit: asked.limit(),
+                    ..Filter::default()
                 };
                 let (calls, more) = self.some_calls(&self.person(), filter)?;
                 Ok(json!({ "calls": calls, "more": more }))

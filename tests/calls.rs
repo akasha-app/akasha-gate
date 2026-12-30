@@ -652,7 +652,9 @@ async fn a_text_goes_for_good_and_the_bare_record_stays() {
         person(&gate, find()).await.unwrap()["items"],
         json!([{ "id": name, "under_way": true }])
     );
-    assert_eq!(code(person(&gate, ids.clone()).await), "under_way");
+    let kept = person(&gate, ids.clone()).await.unwrap();
+    assert_eq!(kept["under_way"], json!([name]));
+    assert_eq!(kept["erased"], json!([]));
     let put = judge.next().await;
     put.answer(rewrite(json!({ "to": "#proofs", "text": "a recipe" })));
     until_state(&gate, &call, "done").await;
@@ -675,6 +677,85 @@ async fn a_text_goes_for_good_and_the_bare_record_stays() {
     let unknown = json!({ "op": "erase", "ids": ["call:99", "nothing"] });
     let answer = person(&gate, unknown).await.unwrap();
     assert_eq!(answer["unknown"], json!(["call:99", "nothing"]));
+}
+
+#[tokio::test]
+async fn what_can_be_erased_goes_beside_what_is_still_needed() {
+    let judge = Judge::open("judge", &[About::Out]);
+    let (_board, desk, gate) = studio_with(&[&judge]).await;
+    let run = run_for_task(&gate, "12");
+    let over = begin(&gate, &run, pin("a", "#proofs", "the old secret")).await;
+    judge.next().await.pass();
+    until_state(&gate, &over, "done").await;
+    let open = begin(&gate, &run, pin("b", "#proofs", "the new secret")).await;
+    let put = judge.next().await;
+
+    let name = |call: &Value| format!("call:{}", call["id"].as_str().unwrap());
+    let ids = json!({ "op": "erase", "ids": [name(&open), "call:99", name(&over)] });
+    let removed = person(&gate, ids).await.unwrap();
+    assert_eq!(
+        removed,
+        json!({ "erased": [name(&over)], "under_way": [name(&open)], "unknown": ["call:99"] })
+    );
+    nowhere_on_disk(desk.dir.path(), "the old secret");
+    // What is still needed is carried out as it was asked for.
+    put.pass();
+    until_state(&gate, &open, "done").await;
+    assert_eq!(shown(&gate, &open)["arguments"]["text"], "the new secret");
+}
+
+#[tokio::test]
+async fn readings_can_be_left_out_before_the_calls_are_counted() {
+    let (_board, _desk, gate) = studio().await;
+    let run = run_for_task(&gate, "12");
+    let pinned = act(&gate, &run, pin("a", "#proofs", "dry")).await;
+    for key in ["b", "c"] {
+        let read = request("studio", "messages.list", key, json!({ "to": "#proofs" }));
+        act(&gate, &run, read).await;
+    }
+    let listed = |but_readings| {
+        let filter = Filter {
+            but_readings,
+            limit: Some(1),
+            ..Filter::default()
+        };
+        let calls = gate.calls(&gate.akasha(), filter).unwrap();
+        calls
+            .into_iter()
+            .map(|one| one.call.tool)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(false), ["messages.list"]);
+    assert_eq!(listed(true), ["note.pin"]);
+    let filter = Filter {
+        but_readings: true,
+        ..Filter::default()
+    };
+    let calls = gate.calls(&gate.akasha(), filter).unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].call.id, id_of(&pinned));
+}
+
+#[tokio::test]
+async fn the_places_calls_went_to_are_known_while_the_service_is_away() {
+    let (board, desk, gate) = studio().await;
+    let account = gate.accounts()[0].id.clone();
+    assert_eq!(gate.places(&account).unwrap(), []);
+    let run = run_for_task(&gate, "12");
+    act(&gate, &run, pin("a", "#proofs", "dry")).await;
+    act(&gate, &run, pin("b", "#payroll", "paid")).await;
+    // The person gave the first one a new name since.
+    board.0.lock().unwrap().names[0].0 = "#prints".into();
+    act(&gate, &run, pin("c", "#prints", "wet")).await;
+    act(&gate, &run, pin("d", "#payroll", "again")).await;
+
+    board.set(Mood::Away);
+    let gate = desk.again(gate).await;
+    let known = gate.places(&account).unwrap();
+    let known: Vec<_> = known.iter().map(|one| (&*one.id, &*one.name)).collect();
+    assert_eq!(known, [("P2", "#payroll"), ("P1", "#prints")]);
+    let nobody = gate.places(&"another".into());
+    assert_eq!(nobody.unwrap_err().code(), "unknown_account");
 }
 
 #[tokio::test]
@@ -756,6 +837,7 @@ async fn calls_are_found_by_their_state_and_their_key() {
             state: state.map(Into::into),
             key: key.map(Into::into),
             limit: None,
+            ..Filter::default()
         };
         let calls = gate.calls(&run, filter).unwrap();
         calls

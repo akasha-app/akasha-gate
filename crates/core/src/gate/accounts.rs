@@ -279,6 +279,25 @@ impl Gate {
             .collect()
     }
 
+    /// The places calls went to, without asking the service. The latest comes
+    /// first, and each has the name it had then.
+    pub fn places(&self, account: &AccountId) -> Result<Vec<Target>> {
+        self.running()?;
+        self.0.store.read(|session| {
+            let mut accounts = session.accounts()?.into_iter();
+            if !accounts.any(|one| one.connection == account.as_str()) {
+                return Err(GateError::UnknownAccount);
+            }
+            let places = session.places(account.as_str())?.into_iter();
+            Ok(places
+                .map(|one| Target {
+                    thread: None,
+                    ..one
+                })
+                .collect())
+        })
+    }
+
     /// What a name stands for at the service, as a call would find it.
     pub async fn target(&self, account: &AccountId, name: &str) -> Result<Option<Target>> {
         let live = self.live_by(account)?;

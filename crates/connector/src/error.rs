@@ -40,8 +40,6 @@ pub enum GateError {
     KeyReused,
     #[error("too much was asked for this work within an hour; go on later")]
     TooOften,
-    #[error("what is under way keeps its text; wait for its end first")]
-    UnderWay,
     #[error("the service refused ({0})")]
     ServiceRefused(String),
     #[error(
@@ -86,7 +84,6 @@ impl GateError {
             Self::RunEnded => "run_ended",
             Self::KeyReused => "key_reused",
             Self::TooOften => "too_often",
-            Self::UnderWay => "under_way",
             Self::ServiceRefused(_) => "service_refused",
             Self::MissingPermission(_) => "missing_permission",
             Self::ServiceUnreachable => "service_unreachable",

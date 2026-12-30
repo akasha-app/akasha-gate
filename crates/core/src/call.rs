@@ -237,6 +237,8 @@ pub struct Filter {
     /// A state by its name, such as `waiting`.
     pub state: Option<String>,
     pub key: Option<String>,
+    /// Leaves out what surely only reads.
+    pub but_readings: bool,
     /// 50 where it is unset.
     pub limit: Option<usize>,
 }

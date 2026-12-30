@@ -296,6 +296,14 @@ impl Gate {
         self.centre.disconnect(account, by).await
     }
 
+    /// The places calls for this account went to, whatever became of them, the
+    /// latest first. It asks no service, so that it works while one is out of
+    /// reach, and a place has the name it had at the last call. One that things
+    /// only arrived from is not among them.
+    pub fn places(&self, account: &AccountId) -> Result<Vec<Target>> {
+        self.centre.places(account)
+    }
+
     /// What a name stands for at the service, as a call would find it.
     pub async fn target(&self, account: &AccountId, name: &str) -> Result<Option<Target>> {
         self.centre.target(account, name).await
