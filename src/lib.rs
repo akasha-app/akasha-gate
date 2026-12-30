@@ -41,6 +41,14 @@
 //! ```compile_fail,E0423
 //! let _ = akasha_gate::Confirmed(());
 //! ```
+//!
+//! Nor does anybody bring the code for a service, which is handed the keys. What
+//! a test needs in its place is in the module `testing`, with the feature of
+//! that name:
+//!
+//! ```compile_fail,E0423
+//! let _ = akasha_gate::Connector(todo!());
+//! ```
 
 mod gate;
 mod harden;
@@ -48,6 +56,8 @@ mod services;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod support;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use akasha_gate_connector::error::{GateError, Result};
 pub use akasha_gate_connector::service::{ActsAs, Reach, Reference, SignedInAs, Target, Task, Who};

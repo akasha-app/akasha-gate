@@ -18,10 +18,11 @@ fmt-check:
 # Lint with every warning as an error.
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Run the tests.
 test:
-    cargo test --workspace
+    cargo test --workspace --all-features
 
 # Stamp a copy of the manifests the way a release does, so a placeholder the
 # release workflow would no longer find fails here, on every OS.
