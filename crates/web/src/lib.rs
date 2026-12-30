@@ -1,15 +1,17 @@
 //! The paths of Gate that are part of somebody else's site: where an AI calls,
-//! and where the person hands in a key that the program around Gate is not to
-//! see. Each checks for itself who comes.
+//! where one asks to be let in, and where the person hands in a key that the
+//! program around Gate is not to see. Each checks for itself who comes.
 
 mod answer;
 mod form;
 mod mcp;
+mod oauth;
 mod origin;
 mod places;
 mod underway;
 
 pub use form::*;
+pub use oauth::Redirect;
 pub use origin::*;
 
 use akasha_gate_core::Gate;
@@ -28,6 +30,7 @@ pub struct Entrance {
 }
 
 impl Entrance {
+    /// `origin` also knows where the person is asked about an AI.
     pub fn new(gate: Gate, origin: Origin) -> Self {
         Self {
             gate,
@@ -48,5 +51,6 @@ impl Entrance {
         Router::new()
             .route("/mcp", mcp)
             .route(&format!("{}{{ticket}}", form::KEYS), keys)
+            .merge(self.granting())
     }
 }

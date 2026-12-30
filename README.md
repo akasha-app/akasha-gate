@@ -196,8 +196,11 @@ Then call tools, open runs for an assistant, and fetch and confirm what arrived.
 [calls](docs/spec/calls.md), [hooks](docs/spec/hooks.md) and
 [events](docs/spec/events.md) say what it promises. Its `router()` goes into
 the site of your program: the assistant finds its tools there over MCP, and you
-connect accounts from a page of yours that never sees a key; see [within a
-program's site](docs/spec/site.md). Call `harden()` first: it
+connect accounts from a page of yours that never sees a key. An AI you did not
+start, such as an assistant in another application, can ask there to be let in,
+and you say which tools it is shown. Your program brings the page that asks you,
+and has to keep [what it promises](docs/spec/site.md#what-the-page-has-to-do);
+see [within a program's site](docs/spec/site.md). Call `harden()` first: it
 keeps other programs from reading the keys out of yours, as far as the system
 allows.
 
@@ -264,6 +267,9 @@ GitHub was built from its documentation and tried only against a stand-in: not
 with a real account, a real token or its limits. It does not say what it changes
 in an item by itself after Gate wrote there. Where that is more than the time of
 the update, your assistant hears of something it did itself as if it were news.
+
+Letting an AI in was tried with the official MCP client for JavaScript, against
+a Gate with a made-up service, and with no application yet.
 
 Nor were these tried: workspaces that are shared or have very many members,
 Slack's rate limits in practice, and a confined, signed-in assistant working

@@ -28,13 +28,16 @@ impl Asker {
         Ok(match &self.0 {
             Who::Akasha => ("akasha".into(), Caller::Akasha),
             Who::Person => ("person".into(), Caller::Person),
-            Who::Ai { id, name } => (
-                format!("ai:{id}"),
-                Caller::Ai {
-                    id: id.clone(),
-                    name: name.clone(),
-                },
-            ),
+            Who::Ai(id) => {
+                let ai = session.ai(id, now)?;
+                (
+                    format!("ai:{id}"),
+                    Caller::Ai {
+                        id: id.clone(),
+                        name: ai.client.name.unwrap_or_default(),
+                    },
+                )
+            }
             Who::Run(id) => {
                 let run = session.run(id.as_str())?;
                 if !run.is_open(now) {
@@ -80,14 +83,6 @@ impl Gate {
     /// The person at a surface of Gate's own.
     pub fn person(&self) -> Asker {
         Asker(Who::Person)
-    }
-
-    /// An AI the person let in.
-    pub fn ai(&self, id: impl Into<crate::AiId>, name: impl Into<String>) -> Asker {
-        Asker(Who::Ai {
-            id: id.into(),
-            name: name.into(),
-        })
     }
 
     /// Asks for something to be done or read, and waits at most `patience` for
@@ -265,6 +260,7 @@ impl Gate {
         let now = self.now();
         let (subject, caller, before) = self.0.store.read(|session| {
             let (subject, caller) = asker.caller(session, now)?;
+            asker.check_shown(session, &account, &tool, now)?;
             let before = repeated(session, &subject, key, &as_asked)?;
             Ok((subject, caller, before.map(|id| leaving.join(id))))
         })?;
@@ -335,8 +331,10 @@ impl Gate {
         };
         let kept = self.0.store.write(|session| {
             self.running()?;
-            // The run may have ended meanwhile.
+            // The run or the AI may have ended meanwhile, or the AI be shown
+            // something else.
             asker.caller(session, now)?;
+            asker.check_shown(session, &call.account.name, &call.tool, now)?;
             // Another connection may have taken the place of the one asked.
             let account = session.account(&call.account.name)?;
             if account.connection != call.account.id.as_str() {

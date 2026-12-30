@@ -1,10 +1,10 @@
-//! Carries over what a Gate kept that still judged for itself. Everything
-//! happens in one transaction, so that a stop leaves the old or the new.
+//! Carries over what an earlier Gate kept. Everything happens in one
+//! transaction, so that a stop leaves the old or the new.
 
 use crate::call::{AccountRef, Author, Caller, Known, Said};
 use crate::event::EventKind;
 use crate::request::{Kept, KeptEvent, Stage, whose};
-use crate::store::{Account, CALLS_AND_EVENTS, Session, decode, encode, time};
+use crate::store::{AIS, Account, CALLS_AND_EVENTS, Session, decode, encode, time};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::service::{ActsAs, Reach, Reference, Target, Who};
 use akasha_gate_vault::root;
@@ -18,17 +18,25 @@ use std::path::Path;
 const NAMES: &str = "rules-names.json";
 
 pub(crate) fn from(session: &Session, format: i64, home: &Path, now: Timestamp) -> Result<()> {
-    let tx = &session.tx;
     match format {
-        2..5 => tx.execute_batch(
+        2..=5 => judgements(session, format, home, now)?,
+        6 => {}
+        _ => return Err(GateError::UnsupportedData),
+    }
+    Ok(session.tx.execute_batch(AIS)?)
+}
+
+/// From a Gate that still judged for itself.
+fn judgements(session: &Session, format: i64, home: &Path, now: Timestamp) -> Result<()> {
+    let tx = &session.tx;
+    if format < 5 {
+        tx.execute_batch(
             "CREATE TABLE left_as (
                  connection TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL,
                  body TEXT NOT NULL, PRIMARY KEY (connection, item));
              DROP TABLE IF EXISTS signs;
              DROP TABLE IF EXISTS latest;",
-        )?,
-        5 => {}
-        _ => return Err(GateError::UnsupportedData),
+        )?;
     }
     tx.execute_batch(CALLS_AND_EVENTS)?;
     tx.execute_batch(

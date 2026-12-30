@@ -50,7 +50,7 @@ kept when the texts are erased.
 | --- | --- |
 | `what` | `created`, `commented`, `reviewed`, `approved` or `changes_requested` for what a review came to, or `changed` for everything else |
 | `item` | What it happened to, below |
-| `place` | `id` and `name` of what the item lies in, and the ids of what that lies `within` |
+| `place` | `id` and `name` of what the item lies in, and the ids of what that lies `within`. `unsure` is there, true, when it can lie in more than that |
 | `by` | Whose account did it: `person`, `other`, or null when a program did or nobody can tell. A program can use the person's account too, so this gives nothing any weight |
 | `text` | What was written: the comment, or the description of a new item. Empty where nothing was |
 | `cut` | True when `text` is only the beginning of it |

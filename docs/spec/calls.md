@@ -14,11 +14,13 @@ A program that runs Gate within itself calls as itself, or for a run it
 opened. A run is for one task or one conversation, and its calls belong to
 that work. Gate gives the program a token for each run, which stands for the
 run until it is closed, for at most a day. Gate keeps no copy of the token and
-cannot show it again. Nobody can say of themselves who they are.
+cannot show it again. An AI that the person [let in](site.md#letting-an-ai-in)
+calls for itself. Nobody can say of themselves who they are.
 
 Later runs for the same work see its calls and can withdraw them. Runs for
-other work do not. The program itself and the person see every call. How often
-the work of runs can act and read within an hour is limited.
+other work do not, and an AI sees its own calls alone. The program itself and
+the person see every call. How often the work of a run or an AI can act and read
+within an hour is limited.
 
 ## How a call ends
 
@@ -59,9 +61,10 @@ hooks know; without a hook to ask, the earlier one is given back instead.
 
 ## The ledger and the texts
 
-Every call, answer of a hook about one, outcome, run and change of an account is
-recorded with its time, and so is every event that a hook stopped or wrote anew. The ledger can only grow and holds no text: not what was sent,
-read or said, nor what a hook said about it. The person and the program that
+Every call, answer of a hook about one, outcome, run, change of an account and
+change of what an AI is let in to is recorded with its time, and so is every
+event that a hook stopped or wrote anew. The ledger can only grow and holds no text: not what was
+sent, read or said, nor what a hook said about it. The person and the program that
 runs Gate see it. It names what was made, by the service's own reference, also
 where a hook kept the result from whoever called.
 

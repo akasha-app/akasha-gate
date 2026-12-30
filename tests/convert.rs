@@ -374,3 +374,28 @@ async fn carrying_over_that_does_not_come_to_its_end_leaves_everything_as_it_was
     let gate = old.desk.gate().await;
     assert_eq!(arrivals(&gate).await.len(), 2);
 }
+
+#[tokio::test]
+async fn a_gate_that_let_in_only_runs_is_carried_over_and_can_let_an_ai_in() {
+    let (workspace, desk, gate) = office().await;
+    act(&gate, &run_for_task(&gate, "1"), say("a", "Dry.")).await;
+    let account = gate.accounts().remove(0).id;
+    gate.stop().await;
+    drop(gate);
+    let db = Connection::open(Old::path(&desk)).unwrap();
+    db.execute_batch("DROP TABLE ais; PRAGMA user_version = 6;")
+        .unwrap();
+    let gate = desk.gate().await;
+    let version = "PRAGMA user_version";
+    let version: i64 = db.query_row(version, [], |row| row.get(0)).unwrap();
+    assert_eq!(version, 7);
+    assert_eq!(gate.accounts().remove(0).id, account);
+    assert_eq!(call(&gate, 1)["state"], "done");
+    assert!(gate.ais().is_empty());
+    let post = support::ai::tools_of(&gate, "studio", &["message.post"]);
+    let ai = support::ai::let_in(&gate, "Helper", post);
+    let gate = desk.again(gate).await;
+    assert_eq!(gate.ais().len(), 1);
+    act(&gate, &ai, say("b", "Wet.")).await;
+    assert_eq!(workspace.texts(DIRECT), ["Dry.", "Wet."]);
+}

@@ -37,7 +37,9 @@ pub fn foreign() -> Response {
 
 pub fn failure(error: &GateError) -> Response {
     let status = match error {
-        GateError::RunEnded | GateError::UnknownRun => StatusCode::UNAUTHORIZED,
+        GateError::RunEnded | GateError::UnknownRun | GateError::UnknownAi => {
+            StatusCode::UNAUTHORIZED
+        }
         GateError::UnknownSetup => StatusCode::NOT_FOUND,
         GateError::NotRunning => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,

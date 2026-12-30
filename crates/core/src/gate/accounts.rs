@@ -303,9 +303,8 @@ impl Gate {
         Ok(tools.collect())
     }
 
-    /// What an AI can call, account by account. It is the same until an
-    /// account is connected, replaced or removed.
-    pub fn offered(&self) -> Result<Vec<Offered>> {
+    /// Every tool there is, account by account.
+    pub(super) fn all_offered(&self) -> Result<Vec<Offered>> {
         self.running()?;
         let live = self.0.live.read().unwrap_or_else(PoisonError::into_inner);
         Ok(live
@@ -408,6 +407,13 @@ impl Gate {
     /// Takes the account out, and ends what was asked for over it.
     fn end_connection(&self, session: &Session, account: &Account, now: Timestamp) -> Result<()> {
         session.remove_account(account)?;
+        for mut ai in session.ais()? {
+            if ai.is_shown_any_of(&account.connection) {
+                let gone = account.connection.as_str();
+                ai.shown.retain(|one| one.account.as_str() != gone);
+                session.save_ai(&ai)?;
+            }
+        }
         for mut call in session.open_calls()? {
             if call.account.id.as_str() == account.connection && call.stage == Stage::Asking {
                 call.code = Some("account_removed".into());

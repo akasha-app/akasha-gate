@@ -1,8 +1,8 @@
 //! What another program can do with Gate, by nothing but what it is given.
 
 use akasha_gate::{
-    Confirmed, Filter, Gate, GateError, KeySource, MasterKey, NewAccount, Request, Settings,
-    Subject, Web, connectors, erase,
+    Confirmed, Filter, Gate, GateError, GrantAnswer, KeySource, MasterKey, NewAccount, Request,
+    Settings, Subject, Web, connectors, erase,
 };
 use axum::Router;
 use axum::routing::get;
@@ -19,6 +19,7 @@ fn settings(dir: &Path, key: &str) -> Settings {
         receivers: vec!["program".into()],
         web: Web {
             origin: "http://localhost:4173".into(),
+            grant_page: "/allow".into(),
         },
     }
 }
@@ -173,11 +174,87 @@ async fn a_program_has_the_paths_of_gate_within_its_own_site() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_site_others_can_listen_in_on_starts_nothing() {
+async fn a_program_lets_an_ai_in_from_a_page_of_its_own() {
+    // The example of RFC 7636, appendix B.
+    const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    const BACK: &str = "https://ai.example/back";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let origin = origin.replace("127.0.0.1", "localhost");
     let dir = tempfile::tempdir().unwrap();
     let mut settings = settings(dir.path(), &MasterKey::generate());
-    settings.web.origin = "http://akasha.example".into();
-    let refused = Gate::start(settings).await.err().unwrap();
-    assert_eq!(refused.code(), "invalid_configuration");
+    settings.web.origin = origin.clone();
+    let gate = Gate::start(settings).await.unwrap();
+    let site = gate.router();
+    tokio::spawn(async move { axum::serve(listener, site).await });
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let json = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
+
+    let registering = http
+        .post(format!("{origin}/oauth/register"))
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"client_name":"Helper","redirect_uris":["{BACK}"]}}"#
+        ));
+    let registered = registering.send().await.unwrap().text().await.unwrap();
+    let client = json(registered)["client_id"].as_str().unwrap().to_owned();
+    let mut address = reqwest::Url::parse(&format!("{origin}/oauth/authorize")).unwrap();
+    let resource = format!("{origin}/mcp");
+    address.query_pairs_mut().extend_pairs([
+        ("response_type", "code"),
+        ("client_id", &client),
+        ("redirect_uri", BACK),
+        ("code_challenge", CHALLENGE),
+        ("code_challenge_method", "S256"),
+        ("resource", &resource),
+    ]);
+    let sent = http.get(address).send().await.unwrap();
+    let page = sent.headers()["location"].to_str().unwrap();
+    let id = page.strip_prefix(&format!("{origin}/allow?id=")).unwrap();
+
+    let asked = gate.grant_asked(id).unwrap();
+    assert_eq!(asked.calls_itself.as_deref(), Some("Helper"));
+    assert_eq!(asked.redirect, BACK);
+    let allow = GrantAnswer::Allow { tools: Vec::new() };
+    let to = gate.grant(id, Confirmed::by_the_person(), allow).unwrap();
+    assert!(!format!("{to:?}").contains("ai.example"));
+    let to = reqwest::Url::parse(&to.to).unwrap();
+    let (_, code) = to.query_pairs().find(|(name, _)| name == "code").unwrap();
+    let fetching = http.post(format!("{origin}/oauth/token")).form(&[
+        ("grant_type", "authorization_code"),
+        ("client_id", &client),
+        ("code", &code),
+        ("code_verifier", VERIFIER),
+        ("resource", &resource),
+    ]);
+    assert_eq!(fetching.send().await.unwrap().status(), StatusCode::OK);
+
+    let ai = gate.ais().remove(0);
+    gate.change_ai(&ai.id, Confirmed::by_the_person(), Vec::new())
+        .unwrap();
+    assert!(gate.end_ai(&ai.id).unwrap());
+    assert!(gate.ais().remove(0).ended.is_some());
+    gate.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_others_can_listen_in_on_or_answer_for_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = MasterKey::generate();
+    for (origin, grant_page) in [
+        ("http://akasha.example", "/allow"),
+        ("http://localhost:4173", "https://evil.example/allow"),
+        ("http://localhost:4173", "//evil.example/allow"),
+    ] {
+        let mut settings = settings(dir.path(), &key);
+        settings.web.origin = origin.into();
+        settings.web.grant_page = grant_page.into();
+        let refused = Gate::start(settings).await.err().unwrap();
+        assert_eq!(refused.code(), "invalid_configuration", "{grant_page}");
+    }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }

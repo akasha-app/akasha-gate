@@ -38,7 +38,11 @@ impl Site {
     pub async fn holding(gate: &Gate, held: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let origin = Origin::parse(&format!("http://localhost:{}", address.port())).unwrap();
+        let origin = Origin::parse(
+            &format!("http://localhost:{}", address.port()),
+            "/allow?at=desk",
+        )
+        .unwrap();
         let entrance = Entrance::new(gate.clone(), origin).holding(held);
         let router = entrance.router();
         let serving = tokio::spawn(async move { axum::serve(listener, router).await });

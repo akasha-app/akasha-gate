@@ -53,13 +53,13 @@ pub use akasha_gate_connector::error::{GateError, Result};
 pub use akasha_gate_connector::service::{ActsAs, Reach, Reference, SignedInAs, Target, Task, Who};
 pub use akasha_gate_core::erase;
 pub use akasha_gate_core::{
-    About, Account, AccountId, AccountRef, AiId, Answer, Asked, Asker, Author, Call, CallId,
+    About, Account, AccountId, AccountRef, Ai, AiId, Answer, Asked, Asker, Author, Call, CallId,
     CallView, Caller, CaughtUp, Code, Confirmed, Ended, Entry, Event, EventId, EventKind,
-    EventMark, Filter, HeldEvent, Hook, Known, LedgerFilter, NewAccount, Note, Outcome, Provenance,
-    Question, ReceiverName, Request, RunId, RunToken, Said, SignInAnswer, State, Status, Subject,
-    Tool, Waiting,
+    EventMark, Filter, Grant, GrantAnswer, HeldEvent, Hook, Known, LedgerFilter, NewAccount, Note,
+    Outcome, Provenance, Question, ReceiverName, Request, RunId, RunToken, Said, SignInAnswer,
+    State, Status, Subject, Tool, ToolRef, Waiting,
 };
 pub use akasha_gate_vault::MasterKey;
-pub use akasha_gate_web::KeyForm;
+pub use akasha_gate_web::{KeyForm, Redirect};
 pub use gate::*;
 pub use harden::harden;

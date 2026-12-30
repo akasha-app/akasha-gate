@@ -1,9 +1,10 @@
 //! What Gate keeps: accounts, runs, calls, events and the record.
 
+use crate::ai::KeptAi;
 use crate::call::AccountRef;
 use crate::convert;
 use crate::ledger::Entry;
-use crate::names::{AccountId, CallId, ReceiverName};
+use crate::names::{AccountId, AiId, CallId, ReceiverName};
 use crate::request::{Content, Kept, KeptEvent, Stage};
 use akasha_gate_connector::error::{GateError, Result};
 use jiff::{SignedDuration, Timestamp};
@@ -15,7 +16,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const FORMAT: i64 = 6;
+const FORMAT: i64 = 7;
 
 /// Called after each commit. Tests stop the process there, to see that Gate
 /// can be stopped between any two steps.
@@ -88,6 +89,7 @@ impl Store {
                 0 => {
                     session.tx.execute_batch(SCHEMA)?;
                     session.tx.execute_batch(CALLS_AND_EVENTS)?;
+                    session.tx.execute_batch(AIS)?;
                 }
                 FORMAT => {}
                 older => convert::from(&session, older, home, now)?,
@@ -194,7 +196,7 @@ BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;
 CREATE TRIGGER record_is_never_removed BEFORE DELETE ON record
 BEGIN SELECT RAISE(ABORT, 'the record is only added to'); END;";
 
-/// What the format before did not have.
+/// What a Gate that judged for itself did not have.
 pub(crate) const CALLS_AND_EVENTS: &str = "
 CREATE TABLE calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, state TEXT NOT NULL,
@@ -215,6 +217,20 @@ CREATE TABLE receivers (name TEXT PRIMARY KEY);
 CREATE TABLE awaiting (
     receiver TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (receiver, n)) WITHOUT ROWID;
 CREATE INDEX awaiting_event ON awaiting (n);";
+
+/// What no Gate had that let in only runs. The columns beside the body are
+/// digests, to find an AI by.
+pub(crate) const AIS: &str = "
+CREATE TABLE ais (
+    id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, access TEXT UNIQUE, family TEXT UNIQUE,
+    body TEXT NOT NULL);";
+
+/// What an AI can be found by.
+pub(crate) enum AiBy {
+    Code,
+    Access,
+    Family,
+}
 
 /// Stands for whoever is named first, as long as no receiver ever was.
 const NOBODY: &str = "";
@@ -382,6 +398,53 @@ impl Session<'_> {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn save_ai(&self, ai: &KeptAi) -> Result<()> {
+        let passes = ai.passes.as_ref();
+        self.tx.execute(
+            "INSERT INTO ais (id, code, access, family, body) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (id) DO UPDATE SET access = excluded.access,
+             family = excluded.family, body = excluded.body",
+            params![
+                ai.id,
+                ai.code,
+                passes.map(|passes| &passes.access),
+                passes.map(|passes| &passes.family),
+                encode(ai)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The AI of this id, while it is let in.
+    pub fn ai(&self, id: &AiId, now: Timestamp) -> Result<KeptAi> {
+        self.some_ais("id = ?1", [id.as_str()])?
+            .pop()
+            .filter(|ai| ai.is_let_in(now))
+            .ok_or(GateError::UnknownAi)
+    }
+
+    /// The AI one of whose secrets has this digest.
+    pub fn ai_by(&self, by: AiBy, digest: &str) -> Result<Option<KeptAi>> {
+        let which = match by {
+            AiBy::Code => "code = ?1",
+            AiBy::Access => "access = ?1",
+            AiBy::Family => "family = ?1",
+        };
+        Ok(self.some_ais(which, [digest])?.pop())
+    }
+
+    /// Every AI, those that ended among them.
+    pub fn ais(&self) -> Result<Vec<KeptAi>> {
+        self.some_ais("TRUE", [])
+    }
+
+    fn some_ais(&self, which: &str, values: impl rusqlite::Params) -> Result<Vec<KeptAi>> {
+        let sql = format!("SELECT body FROM ais WHERE {which}");
+        let mut statement = self.tx.prepare(&sql)?;
+        let rows = statement.query_map(values, |row| row.get::<_, String>(0))?;
+        rows.map(|row| decode(&row?)).collect()
     }
 
     pub fn add_call(&self, call: &mut Kept, content: &Content) -> Result<()> {

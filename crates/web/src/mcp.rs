@@ -2,6 +2,7 @@
 
 use crate::Origin;
 use crate::answer::{failure, foreign, read, refusal, refuse};
+use crate::oauth::challenge;
 use crate::places::Places;
 use crate::underway::{Underway, given_up_by};
 use akasha_gate_connector::error::{GateError, Result};
@@ -9,7 +10,7 @@ use akasha_gate_core::{Asker, CallId, Filter, Gate, OF_GATE, Offered, Request, S
 use axum::body::Body;
 use axum::extract;
 use axum::http::StatusCode;
-use axum::http::header::AUTHORIZATION;
+use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::http::request::Parts;
 use axum::response::Response;
 use jiff::Timestamp;
@@ -110,7 +111,15 @@ pub(crate) async fn answer(
     }
     let asker = match line.asker(&parts) {
         Ok(asker) => asker,
-        Err(error) => return refuse(body, failure(&error)).await,
+        Err(error) => {
+            let mut answer = failure(&error);
+            if answer.status() == StatusCode::UNAUTHORIZED {
+                let had_a_token = parts.headers.contains_key(AUTHORIZATION);
+                let challenge = challenge(&line.origin, had_a_token);
+                answer.headers_mut().insert(WWW_AUTHENTICATE, challenge);
+            }
+            return refuse(body, answer).await;
+        }
     };
     let crowded = || {
         let message = "too much is under way at once; wait for an answer first";
@@ -169,15 +178,16 @@ impl ServerHandler for Speaker {
     async fn list_tools(
         &self,
         _page: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let offered = self.gate.offered().map_err(internal)?;
+        let offered = self.gate.offered(asker(&context)?).map_err(internal)?;
         let tools = offered
             .into_iter()
             .map(shown)
             .chain(OF_GATE.map(of_gate))
             .collect();
-        // Another account can be there the next time, so nobody keeps it.
+        // Another account can be there the next time, and each is shown what is
+        // theirs, so nobody keeps it.
         Ok(ListToolsResult::with_all_items(tools)
             .with_ttl_ms(0)
             .with_cache_scope(CacheScope::Private))
@@ -188,16 +198,14 @@ impl ServerHandler for Speaker {
         asked: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let parts = context.extensions.get::<Parts>();
-        let asker = parts.and_then(|parts| parts.extensions.get::<Asker>());
-        let asker = asker.ok_or_else(|| internal(GateError::NotAllowed))?;
+        let asker = asker(&context)?;
         let entered = self.underway.enter(asker, context.id.clone());
         let arguments = asked.arguments.unwrap_or_default();
         let answering = async {
             if OF_GATE.contains(&&*asked.name) {
                 return Ok(self.own(asker, &asked.name, arguments).await);
             }
-            let offered = self.gate.offered().map_err(internal)?;
+            let offered = self.gate.offered(asker).map_err(internal)?;
             let offered = offered.into_iter().find(|one| one.name == asked.name);
             let offered = offered
                 .ok_or_else(|| ErrorData::invalid_params("there is no tool of this name", None))?;
@@ -220,6 +228,12 @@ impl ServerHandler for Speaker {
             })
             .into())
     }
+}
+
+fn asker(context: &RequestContext<RoleServer>) -> Result<&Asker, ErrorData> {
+    let parts = context.extensions.get::<Parts>();
+    let asker = parts.and_then(|parts| parts.extensions.get::<Asker>());
+    asker.ok_or_else(|| internal(GateError::NotAllowed))
 }
 
 fn internal(error: GateError) -> ErrorData {
@@ -272,7 +286,7 @@ impl Speaker {
         let answer = match tool {
             "gate__accounts" => {
                 let Nothing {} = parse(arguments)?;
-                json!({ "accounts": self.gate.accounts() })
+                json!({ "accounts": self.gate.accounts_for(asker)? })
             }
             "gate__call" => {
                 let One { call } = parse(arguments)?;
