@@ -1382,3 +1382,126 @@ async fn an_edit_or_a_deletion_belongs_to_the_call_that_made_it_and_not_to_the_p
     .await;
     assert_eq!(gone["provenance"]["call"], removal["id"]);
 }
+
+async fn no_more_channels(gate: &Gate) {
+    let mut left = arrivals(gate).await;
+    left.retain(|one| one["kind"] == "change");
+    assert_eq!(left, Vec::<Value>::new());
+}
+
+async fn new_channel(gate: &Gate, id: &str) -> Value {
+    let made = arrival(gate, |one| one["body"]["item"]["id"] == id).await;
+    confirm(gate, &made);
+    made
+}
+
+/// Whether the channels there are were looked at for this many times.
+async fn looked_at_channels(workspace: &Workspace, times: usize) {
+    eventually("the channels were looked at", async || {
+        (times_looked_at_channels(workspace) >= times).then_some(())
+    })
+    .await;
+    a_while().await;
+}
+
+fn times_looked_at_channels(workspace: &Workspace) -> usize {
+    let room = workspace.room.lock().unwrap();
+    let asked = room.calls.iter();
+    asked
+        .filter(|one| one.contains("conversations.list"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_new_public_channel_arrives_with_who_made_it() {
+    let (workspace, _desk, gate) = office().await;
+    looked_at_channels(&workspace, 1).await;
+    no_more_channels(&gate).await;
+    workspace.make_channel("C7", "plates", "UMIKA", true);
+    let made = new_channel(&gate, "C7").await;
+    assert_eq!(made["kind"], "change");
+    assert_eq!(made["service"], "slack");
+    assert_eq!(
+        made["body"],
+        json!({
+            "what": "created",
+            "item": { "id": "C7", "kind": "channel", "name": "#plates", "title": "plates",
+                      "state": null, "closed": null, "assignees": [], "due": null, "link": null },
+            "place": { "id": "T1", "name": "Studio" },
+            "by": "other", "text": "", "link": null, "for_person": false, "reason": null,
+        })
+    );
+    assert_eq!(made["provenance"]["user"], "UMIKA");
+    assert_eq!(made["provenance"]["name"], "Mika");
+    ids_tell_nothing(&made, &["plates", "Mika"]);
+    for (id, creator, by) in [
+        ("C8", PERSON, json!("person")),
+        ("C9", "UHELPER", Value::Null),
+    ] {
+        workspace.make_channel(id, "ink", creator, true);
+        assert_eq!(new_channel(&gate, id).await["body"]["by"], by);
+    }
+    // The list has them, too, and they are no news again.
+    workspace.hang_up();
+    looked_at_channels(&workspace, 2).await;
+    no_more_channels(&gate).await;
+    assert_eq!(workspace.unconfirmed(), 0);
+}
+
+#[tokio::test]
+async fn a_channel_made_while_nobody_listened_arrives_later() {
+    let (workspace, desk, gate) = office().await;
+    looked_at_channels(&workspace, 1).await;
+    // An app that is not subscribed to new channels learns of one with the next
+    // socket.
+    workspace.make_channel("C7", "plates", "UMIKA", false);
+    workspace.hang_up();
+    new_channel(&gate, "C7").await;
+
+    gate.stop().await;
+    drop(gate);
+    workspace.make_channel("C8", "ink", "UMIKA", false);
+    let gate = desk.gate().await;
+    new_channel(&gate, "C8").await;
+    looked_at_channels(&workspace, 3).await;
+    no_more_channels(&gate).await;
+}
+
+#[tokio::test]
+async fn a_new_channel_is_not_lost_where_slack_showed_none_at_first() {
+    let workspace = Workspace::open().await;
+    workspace.fault("conversations.list", Fault::Limited);
+    workspace.fault("conversations.list", Fault::Error("internal_error"));
+    let desk = Desk::new(vec![workspace.connector()]);
+    let gate = desk.gate().await;
+    connect_slack(&gate).await;
+    looked_at_channels(&workspace, 1).await;
+    workspace.make_channel("C7", "plates", "UMIKA", false);
+    workspace.hang_up();
+    new_channel(&gate, "C7").await;
+}
+
+#[tokio::test]
+async fn slack_is_not_asked_for_channels_before_it_wants_to_be() {
+    let (workspace, _desk, gate) = office().await;
+    looked_at_channels(&workspace, 1).await;
+    workspace.fault("conversations.list", Fault::LimitedForLong);
+    workspace.hang_up();
+    looked_at_channels(&workspace, 2).await;
+    // Longer than it takes until Gate asks again after another failure.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(times_looked_at_channels(&workspace), 2);
+    workspace.says(DIRECT, PERSON, "Hello");
+    arrival_of(&gate, "Hello").await;
+}
+
+#[tokio::test]
+async fn channels_slack_does_not_show_hold_up_no_message() {
+    let (workspace, _desk, gate) = office().await;
+    looked_at_channels(&workspace, 1).await;
+    workspace.fault("conversations.list", Fault::Error("missing_scope"));
+    workspace.hang_up();
+    looked_at_channels(&workspace, 2).await;
+    workspace.says(DIRECT, PERSON, "Hello");
+    arrival_of(&gate, "Hello").await;
+}

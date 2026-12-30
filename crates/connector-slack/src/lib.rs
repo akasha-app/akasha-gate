@@ -1,5 +1,6 @@
 //! One Slack workspace, through an app of the person's own.
 
+mod channels;
 mod client;
 mod doing;
 mod mark;
@@ -172,7 +173,7 @@ impl Connector for Slack {
         account: &str,
         profile: &Value,
         keys: Keys,
-        _memory: Arc<dyn Memory>,
+        memory: Arc<dyn Memory>,
     ) -> Result<Arc<dyn Service>> {
         Ok(Arc::new(Workspace {
             account: account.into(),
@@ -182,6 +183,8 @@ impl Connector for Slack {
             quiet: self.quiet,
             retry: self.retry,
             names: Mutex::default(),
+            memory,
+            look_next: Mutex::default(),
         }))
     }
 
@@ -212,7 +215,17 @@ struct Workspace {
     retry: Duration,
     /// Names of members and channels as last looked up, or that Slack gave
     /// none, with when.
-    names: Mutex<BTreeMap<String, (Instant, Option<String>)>>,
+    names: Mutex<BTreeMap<String, (Instant, Shown)>>,
+    memory: Arc<dyn Memory>,
+    /// Before when the channels are not looked at again.
+    look_next: Mutex<Option<Instant>>,
+}
+
+/// What Slack shows of a member, a channel or the workspace.
+#[derive(Clone, Default)]
+struct Shown {
+    name: Option<String>,
+    is_program: Option<bool>,
 }
 
 /// How long a name is taken for the present one, and how long Gate does not
@@ -754,32 +767,43 @@ impl Workspace {
 
     /// The name of a member or a channel, where Slack gives it in time.
     async fn known_name(&self, id: &str) -> Option<String> {
+        self.known(id).await.name
+    }
+
+    async fn known(&self, id: &str) -> Shown {
         let names = || self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, name)) = names().get(id) {
-            let kept = match name {
+        if let Some((at, shown)) = names().get(id) {
+            let kept = match shown.name {
                 Some(_) => NAME_KEPT,
                 None => NO_NAME_KEPT,
             };
             if at.elapsed() < kept {
-                return name.clone();
+                return shown.clone();
             }
         }
-        let name = tokio::time::timeout(NAME_PATIENCE, self.look_up_name(id)).await;
-        let name = name.ok().and_then(Result::ok).flatten();
-        names().insert(id.into(), (Instant::now(), name.clone()));
-        name
+        let shown = tokio::time::timeout(NAME_PATIENCE, self.look_up_name(id)).await;
+        let shown = shown.ok().and_then(Result::ok).unwrap_or_default();
+        names().insert(id.into(), (Instant::now(), shown.clone()));
+        shown
     }
 
-    async fn look_up_name(&self, id: &str) -> Result<Option<String>, Trouble> {
+    async fn look_up_name(&self, id: &str) -> Result<Shown, Trouble> {
+        let mut is_program = None;
         let name = if is_id(id, "UW") {
             let found = self.client.call("users.info", &[("user", id)]).await?;
+            is_program = found["user"]["is_bot"].as_bool();
             name_of(&found["user"])
+        } else if id == self.profile.team {
+            self.client.who().await?.0["team"].clone()
         } else {
             let form = [("channel", id)];
             let found = self.client.call("conversations.info", &form).await?;
             found["channel"]["name"].clone()
         };
-        Ok(name.as_str().map(Into::into))
+        Ok(Shown {
+            name: name.as_str().map(Into::into),
+            is_program,
+        })
     }
 
     /// In the direct conversation a run keeps to the threads of its own work.

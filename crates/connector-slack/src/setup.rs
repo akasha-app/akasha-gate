@@ -73,7 +73,7 @@ impl Guide for Slack {
                 .map_err(|trouble| match trouble {
                     // Slack makes about one app a minute, so whoever tries
                     // again meets this and has to know that waiting helps.
-                    Trouble::Limited => GateError::refused("ratelimited"),
+                    Trouble::Limited(_) => GateError::refused("ratelimited"),
                     trouble => trouble.into(),
                 })?
                 .0;

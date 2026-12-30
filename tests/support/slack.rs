@@ -92,6 +92,8 @@ pub struct Room {
     /// With the app each belongs to, which is empty for the one made by hand.
     sockets: Vec<(String, tokio::sync::mpsc::UnboundedSender<Option<String>>)>,
     pub deaf: bool,
+    /// Public channels made since.
+    channels: Vec<Value>,
     pub hook: Option<Hook>,
 }
 
@@ -275,6 +277,19 @@ impl Workspace {
         self.room.lock().unwrap().event(event);
     }
 
+    /// Somebody makes a public channel. Slack tells the app of it where that is
+    /// subscribed to such events.
+    pub fn make_channel(&self, id: &str, name: &str, creator: &str, tells: bool) {
+        let mut room = self.room.lock().unwrap();
+        let created = jiff::Timestamp::now().as_second();
+        let channel = json!({ "id": id, "name": name, "creator": creator, "is_channel": true,
+                              "created": created });
+        room.channels.push(channel.clone());
+        if tells {
+            room.event(json!({ "type": "channel_created", "channel": channel }));
+        }
+    }
+
     pub fn unconfirmed(&self) -> usize {
         self.room.lock().unwrap().open.len()
     }
@@ -455,11 +470,14 @@ impl Room {
                 page("members", users, form)
             }
             "conversations.open" => Ok(json!({ "channel": { "id": site.direct } })),
-            "conversations.list" => page(
-                "channels",
-                vec![about("C1").unwrap(), about("C2").unwrap()],
-                form,
-            ),
+            "conversations.list" => {
+                let mut channels = vec![about("C1").unwrap()];
+                if need("types")?.contains("private_channel") {
+                    channels.push(about("C2").unwrap());
+                }
+                channels.extend(self.channels.iter().cloned());
+                page("channels", channels, form)
+            }
             "conversations.info" => about(&channel()?)
                 .map(|channel| json!({ "channel": channel }))
                 .ok_or("channel_not_found".into()),

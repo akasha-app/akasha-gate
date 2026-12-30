@@ -10,8 +10,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub(super) enum Trouble {
     /// Nothing reached Slack.
     NeverLeft,
-    /// Slack takes no more of these for a while, and did not take this one.
-    Limited,
+    /// Slack takes no more of these for so long, and did not take this one.
+    Limited(Duration),
     /// Slack says it did not do it, and why.
     Refused(String),
     /// It may have happened.
@@ -31,7 +31,7 @@ impl From<Trouble> for Sent {
     fn from(trouble: Trouble) -> Self {
         match trouble {
             Trouble::Refused(why) => Sent::Failed(why),
-            Trouble::NeverLeft | Trouble::Limited => Sent::Failed("not_sent".into()),
+            Trouble::NeverLeft | Trouble::Limited(_) => Sent::Failed("not_sent".into()),
             Trouble::Unclear => Sent::Unknown,
         }
     }
@@ -105,13 +105,13 @@ impl Client {
                     .headers()
                     .get("retry-after")
                     .and_then(|wait| wait.to_str().ok()?.parse().ok())
-                    .unwrap_or(1);
+                    .map_or(Duration::from_secs(1), Duration::from_secs);
                 turns += 1;
-                if turns > 3 || wait > 30 {
-                    return Err(Trouble::Limited);
+                if turns > 3 || wait > PATIENCE {
+                    return Err(Trouble::Limited(wait));
                 }
                 // Slack did not take it, so sending it again is the first time.
-                tokio::time::sleep(Duration::from_secs(wait)).await;
+                tokio::time::sleep(wait).await;
                 continue;
             }
             if !answer.status().is_success() {

@@ -122,6 +122,19 @@ delete it on <https://api.slack.com/apps>. To connect anew, also in another
 workspace, add `--replace true` to `set-up`. The account goes on working until the
 new connection stands.
 
+#### An app made before Gate told of new channels
+
+Gate hears of a new public channel only when its connection to Slack is opened anew,
+which can take hours, until the app is subscribed to them. That is one change by hand:
+
+1. On <https://api.slack.com/apps>, choose the app, then *Event Subscriptions*.
+2. Under *Subscribe to bot events*, press *Add Bot User Event* and choose
+   `channel_created`.
+3. Press *Save Changes*.
+
+Slack's documentation asks for no new permission, so the app is not installed again
+and the account stays as it is.
+
 ## Connect GitHub
 
 ### With an app of yours

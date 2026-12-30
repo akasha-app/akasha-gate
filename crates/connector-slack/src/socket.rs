@@ -77,6 +77,10 @@ async fn listen_once(workspace: &Workspace, ear: &Arc<dyn Ear>) -> Result<(), En
     };
     tokio::pin!(catching);
     let mut caught_up = false;
+    // Nothing waits for this one.
+    let looking = workspace.look_for_channels(ear.as_ref());
+    tokio::pin!(looking);
+    let mut looked = false;
     let mut waiting: Vec<Value> = Vec::new();
     // A network that changed under the socket closes nothing: reading alone
     // would wait on the dead connection forever.
@@ -96,6 +100,10 @@ async fn listen_once(workspace: &Workspace, ear: &Arc<dyn Ear>) -> Result<(), En
                     take(workspace, ear.as_ref(), &event).await?;
                     confirm(&mut socket, &event).await?;
                 }
+                continue;
+            }
+            () = &mut looking, if !looked => {
+                looked = true;
                 continue;
             }
             frame = tokio::time::timeout(quiet, socket.next()) => match frame {
@@ -153,10 +161,19 @@ async fn take(workspace: &Workspace, ear: &dyn Ear, event: &Value) -> Result<(),
     let profile = &workspace.profile;
     if event["type"] == "events_api" {
         let message = &payload["event"];
-        if payload["team_id"] == profile.team.as_str() && message["type"] == "message" {
-            workspace
-                .hand_on(ear, std::slice::from_ref(message))
-                .await?;
+        if payload["team_id"] != profile.team.as_str() {
+            return Ok(());
+        }
+        match message["type"].as_str() {
+            Some("message") => {
+                let messages = std::slice::from_ref(message);
+                workspace.hand_on(ear, messages).await?;
+            }
+            Some("channel_created") => {
+                let made = workspace.made(&message["channel"]).await;
+                ear.changed(made.into_iter().collect())?;
+            }
+            _ => {}
         }
     }
     Ok(())

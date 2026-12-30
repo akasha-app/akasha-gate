@@ -29,7 +29,7 @@
   },
   "settings": {
     "event_subscriptions": {
-      "bot_events": ["message.channels", "message.groups", "message.im"]
+      "bot_events": ["channel_created", "message.channels", "message.groups", "message.im"]
     },
     "socket_mode_enabled": true,
     "token_rotation_enabled": false

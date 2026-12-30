@@ -92,6 +92,17 @@ said it. `target` is null where it was not known. `reference` has the `id` and
 when a hook wrote the text anew; then there are also `text_before` and
 `text_sent`.
 
+### New channels
+
+A public channel that somebody makes arrives as a [change](changes.md) with `what`
+`created` and an `item` of the kind `channel`. Its `name` begins with `#`, its `place` is
+the workspace, and `by` tells who made it. It arrives also for a channel the app is not
+in, and what is said there still does not.
+
+One that was made while Gate was away arrives when it is back. An app made by hand before
+Gate told of channels has to be subscribed to `channel_created` once; until then new
+channels arrive only when the connection to Slack is opened anew.
+
 ## What can be done in Slack
 
 | Tool | Arguments |

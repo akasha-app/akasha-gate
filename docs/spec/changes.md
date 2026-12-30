@@ -1,7 +1,7 @@
 # What changes in other services
 
-Some services Gate connects are not chats: things change in them, such as an
-issue or a pull request. What changes there arrives beside what is said, as an
+Things change in the services Gate connects, such as an issue or a pull request, and a
+chat gets a new channel. What changes there arrives beside what is said, as an
 [event](events.md) of the kind `change`.
 
 ## What it counts for
@@ -64,7 +64,7 @@ An `item` has:
 | Field | Value |
 | --- | --- |
 | `id` | Names it within the account, and stays |
-| `kind` | Such as `issue` or `pull_request` |
+| `kind` | Such as `issue`, `pull_request` or `channel` |
 | `name` | What people call it by, such as `acme/press#12`, or null |
 | `title` | Its title |
 | `state` | The service's word for where it stands, or null |
