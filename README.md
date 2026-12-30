@@ -25,8 +25,8 @@ taken care of it.
 It also works in GitHub, in your name, and hands over what changes there.
 
 **First version, experimental.** It was built and tested against
-stand-ins. Slack was tried only briefly with a real workspace, GitHub
-not yet with a real account; see
+stand-ins. Slack was tried only briefly with a real workspace, and GitHub
+with a real account; see
 [what is untested](#what-is-untested).
 
 ## Install
@@ -171,8 +171,9 @@ whole repositories, wherever you can**. Only your hooks limit that, so connect n
 GitHub account that matters without one. What was there before is not handed over;
 what comes from then on is, by your GitHub notifications.
 
-It was not tried with the real GitHub yet. [Trying GitHub](docs/try-github.md)
-leads through the first time, in a repository made for it.
+[Not everything was tried](#what-is-untested) with the real GitHub.
+[Trying GitHub](docs/try-github.md) leads through a first time of your own, in a
+repository made for it.
 
 To undo it, run `akasha-gate disconnect hub`, and revoke the app on
 <https://github.com/settings/applications> or delete the token.
@@ -282,9 +283,9 @@ the vault is lost, and you connect again with new tokens.
 
 ## What is untested
 
-Gate was rebuilt around hooks since it was last tried with a real service;
-what follows was seen with the version before. Since then everything was tried
-only against stand-ins.
+Gate was rebuilt around hooks since it was last tried with a real Slack; what
+follows about Slack was seen with the version before. Since then Slack was tried
+only against a stand-in.
 
 In one real workspace Gate connected, took in a message the person typed,
 answered in its thread, and posted once to a private channel after the person had
@@ -309,10 +310,10 @@ stand-in.
 One thing Gate cannot tell: when another program that holds your own Slack
 token edits a message you typed, the new text counts as yours.
 
-GitHub was built from its documentation and the source of its MCP server, and tried
-only against a stand-in: not with a real account, a real token or its limits. That
-the server takes the token of an app of yours, and has the tools Gate knows, is
-among [what remains to be tried](docs/try-github.md). The documentation does not say what it changes
+GitHub was built from its documentation and the source of its MCP server. It was
+tried by hand with a real account: signing in with an app, reading, and making,
+changing and closing an issue. Opening a pull request, the renewal of a token and
+GitHub's limits were tried only against a stand-in. The documentation does not say what it changes
 in an item by itself after Gate wrote there. Where that is more than the time of
 the update, your assistant hears of something it did itself as if it were news.
 

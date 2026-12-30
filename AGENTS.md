@@ -51,10 +51,9 @@ the person sets.
   stops Gate in between; `tests/crash.rs` holds them.
 - **What was not tried against a service says so.** For Slack it stays in
   `crates/connector-slack/src/mark.rs` and `may_be_a_program` in
-  `crates/connector-slack/src/words.rs`. GitHub was built from its
-  documentation and the source of its MCP server alone; the head of
-  `crates/connector-github/src/lib.rs` names what that leaves open, and
-  `docs/try-github.md` is how a person tries it.
+  `crates/connector-slack/src/words.rs`. For GitHub the
+  head of `crates/connector-github/src/lib.rs` names what was seen there and
+  what was only read, and `docs/try-github.md` is how a person tries it.
 
 ## Never in a test
 

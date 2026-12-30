@@ -27,5 +27,3 @@ through it, with the scope `repo`.
 - The scope `repo` covers reading and writing in every repository in which the
   person may do so and which GitHub lets the app reach. That is far more than most
   work needs, and within it only the hooks limit what an AI may do.
-- That what GitHub issues to such an app opens both its MCP server and the
-  person's notifications has not been tried.

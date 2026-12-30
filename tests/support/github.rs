@@ -144,6 +144,9 @@ pub struct Room {
     pub closed: Option<u16>,
     /// Every call of a tool that arrived, with its arguments.
     pub called: Vec<(String, Value)>,
+    /// Whether `issue_write` answers as the source of the server has it, and
+    /// not as the hosted one did when it was tried.
+    pub names_what_it_wrote: bool,
     /// How often the tools were listed.
     pub listed: usize,
     /// The tokens it knows.
@@ -950,7 +953,17 @@ impl Hub {
         }
         let shown = match method == Method::GET || name == "merge_pull_request" {
             true => found,
-            false => json!({ "id": found["id"].to_string(), "url": found["html_url"] }),
+            false => {
+                let field = match name {
+                    "issue_write" => "url",
+                    _ => "html_url",
+                };
+                let made = json!({ "id": found["id"].to_string(), field: found["html_url"] });
+                match name == "issue_write" && self.room.lock().unwrap().names_what_it_wrote {
+                    true => json!({ "method": given["method"], "issue": made }),
+                    false => made,
+                }
+            }
         };
         (status, shown.to_string())
     }

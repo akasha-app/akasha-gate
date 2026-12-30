@@ -1,7 +1,7 @@
 # Trying GitHub for the first time
 
-Gate's way to GitHub was built from documentation and tried only against a
-stand-in. This leads through the first time with the real one: what to do, what
+Gate's way to GitHub was built from documentation and a stand-in, and tried with
+the real one only by hand. This leads through such a trial: what to do, what
 should be seen, and what it means if it is not. It takes about half an hour, and
 for the last check a night. Write down what was seen at each check; the answers
 belong in the head of `crates/connector-github/src/lib.rs`.
@@ -77,7 +77,7 @@ more.
 tools
 ```
 
-There should be about 48. Every tool with `true` or `false` is known. One with `null`
+There should be about 50. Every tool with `true` or `false` is known. One with `null`
 is new or looks otherwise than when Gate was built. Write down each `null`. A few do
 no harm: a hook sees that nothing is known of them. If most are `null`, or those
 used below are, the table in `crates/connector-github/src/tools.rs` has to follow

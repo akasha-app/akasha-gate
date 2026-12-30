@@ -62,6 +62,14 @@ async fn begun(gate: &Gate, judge: &Judge, tool: &str, input: Value) -> (Value, 
     (call, judge.next().await)
 }
 
+/// Where the ledger says the last thing is that was made.
+fn link_in_the_ledger(gate: &Gate) -> Value {
+    let entries = json!(gate.ledger(Default::default()).unwrap().0);
+    let links = entries.as_array().unwrap().iter();
+    let mut links = links.map(|one| one["reference"]["link"].clone());
+    links.rfind(|link| !link.is_null()).unwrap_or_default()
+}
+
 fn known(put: &Put) -> Value {
     match &put.question.about {
         Asked::Out(call) => json!(call.known),
@@ -174,6 +182,27 @@ async fn nothing_that_arrives_is_the_persons_word_not_even_their_own() {
     assert!(made["body"].get("conversation").is_none());
     let said = arrival(&gate, |one| one["body"]["what"] == "commented").await;
     assert_eq!(said["body"]["by"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_review_tells_whether_a_person_or_a_program_wrote_it() {
+    for (user, by) in [(MIKA, json!("other")), ("helper[bot]", Value::Null)] {
+        let (hub, _desk, gate) = hub().await;
+        let pull = hub.issue("acme/press", 13, RIN, "Thicker paper", ago(90));
+        hub.change(pull, |one| one.pull = Some(false));
+        hub.room.lock().unwrap().reviews = vec![Review {
+            id: 1,
+            issue: pull,
+            user: user.into(),
+            body: "Looks fine".into(),
+            state: "COMMENTED".into(),
+            at: now(),
+        }];
+        hub.notify(pull, "author", now());
+        let said = arrival(&gate, |one| one["body"]["what"] == "reviewed").await;
+        assert_eq!(said["body"]["by"], by);
+        assert_eq!(said["provenance"]["name"], user);
+    }
 }
 
 #[tokio::test]
@@ -349,10 +378,10 @@ async fn a_comment_goes_out_in_the_persons_name_once_its_hook_agrees() {
     assert_eq!(hub.room.lock().unwrap().comments.len(), 0);
     put.pass();
     until_state(&gate, &call, "done").await;
-    assert_eq!(
-        hub.room.lock().unwrap().comments[0].body,
-        "Take 90 g, @mika"
-    );
+    let made = hub.room.lock().unwrap().comments[0].clone();
+    assert_eq!(made.body, "Take 90 g, @mika");
+    let link = format!("https://github.example/comment/{}", made.id);
+    assert_eq!(link_in_the_ledger(&gate), link);
     // It comes back as Gate's own doing.
     hub.notify(issue, "comment", now());
     let own = arrival(&gate, |one| one["body"]["what"] == "commented").await;
@@ -389,6 +418,25 @@ async fn an_issue_is_made_with_labels_and_assignees() {
     assert_eq!(said["body"]["about"]["call"], request["id"]);
     let own = arrival(&gate, |one| one["body"]["what"] == "created").await;
     assert_eq!(own["provenance"]["call"], request["id"]);
+}
+
+#[tokio::test]
+async fn an_issue_is_known_again_however_the_server_names_it() {
+    for names in [false, true] {
+        let (hub, _desk, gate) = hub().await;
+        hub.room.lock().unwrap().names_what_it_wrote = names;
+        let input = json!({ "method": "create", "owner": "acme", "repo": "press",
+                            "title": "Paper is out" });
+        let call = done(&gate, "issue_write", input).await;
+        let made = hub.room.lock().unwrap().issues[0].clone();
+        // Found again by looking for it, it would have no answer.
+        assert!(call["result"]["answer"].is_object(), "{names}: {call}");
+        let link = format!("https://github.example/acme/press/{}", made.number);
+        assert_eq!(link_in_the_ledger(&gate), link);
+        hub.notify(made.id, "author", now());
+        let own = arrival(&gate, |one| one["body"]["what"] == "created").await;
+        assert_eq!(own["provenance"]["call"], call["id"]);
+    }
 }
 
 #[tokio::test]
