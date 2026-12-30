@@ -229,6 +229,10 @@ impl service::Connector for Within {
         &["pin"]
     }
 
+    fn needs_person(&self) -> bool {
+        true
+    }
+
     fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>> {
         Box::pin(async move {
             not_wrong(keys.get("pin"))?;

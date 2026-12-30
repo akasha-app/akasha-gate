@@ -47,6 +47,24 @@ pub enum KeySource {
     Given(MasterKey),
 }
 
+/// A way to connect an account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Way {
+    pub by: By,
+    /// What the person types into the [`KeyForm`](crate::KeyForm).
+    pub fields: Vec<String>,
+    /// Whether [`NewAccount::person`] has to be said.
+    pub needs_person: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// [`Gate::begin_sign_in`], with the person's leave at the service.
+    SignIn,
+    /// [`Gate::begin_keys`], with keys the person has.
+    Keys,
+}
+
 /// The code for one kind of service.
 #[derive(Clone)]
 pub struct Connector(Arc<dyn akasha_gate_connector::service::Connector>);
@@ -59,6 +77,29 @@ impl Connector {
 
     pub fn service(&self) -> &str {
         self.0.kind()
+    }
+
+    /// The ways to connect an account, the easiest for the person first.
+    pub fn ways(&self) -> Vec<Way> {
+        let named = |fields: &[&str]| fields.iter().map(|one| (*one).to_owned()).collect();
+        let sign_in = self.0.guide().map(|guide| Way {
+            by: By::SignIn,
+            fields: named(guide.keys()),
+            needs_person: false,
+        });
+        let keys = Way {
+            by: By::Keys,
+            fields: named(self.0.keys()),
+            needs_person: self.0.needs_person(),
+        };
+        sign_in.into_iter().chain([keys]).collect()
+    }
+
+    /// What the person makes the app from that a service wants to see before it
+    /// gives out keys, as that service takes it: JSON for Slack. Signing in makes
+    /// the app by itself.
+    pub fn app_definition(&self) -> Option<&'static str> {
+        self.0.app_definition()
     }
 }
 

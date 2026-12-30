@@ -35,6 +35,17 @@ pub trait Connector: Send + Sync {
     /// The names of the keys an account of this kind needs.
     fn keys(&self) -> &'static [&'static str];
 
+    /// Whether these keys leave open who the person is, who then has to say so.
+    fn needs_person(&self) -> bool {
+        false
+    }
+
+    /// The definition of the app the person makes at the service before they
+    /// have its keys, in the form the service takes.
+    fn app_definition(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Whether more than one account of this kind can be connected.
     fn many(&self) -> bool {
         true
