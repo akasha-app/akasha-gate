@@ -362,13 +362,7 @@ impl Gate {
                     }
                     return Ok(leaving.join(before.id));
                 }
-                // It may have been carried out. Where no hook could stop it
-                // from being done twice, it is not done again.
                 Some(before) if before.stage == Stage::Unknown => {
-                    if !self.has_hooks(About::Out) {
-                        set_key(before.id)?;
-                        return Ok(leaving.join(before.id));
-                    }
                     call.earlier = Some(before.id);
                 }
                 _ => {}

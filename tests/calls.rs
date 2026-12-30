@@ -547,7 +547,7 @@ async fn the_same_under_a_new_key_is_judged_as_what_may_be_done_twice() {
 }
 
 #[tokio::test]
-async fn where_no_hook_could_stop_it_what_may_have_been_done_is_not_done_again() {
+async fn without_a_hook_to_ask_what_may_have_been_done_is_done_again_only_under_another_key() {
     // This one is never asked before something goes out.
     let judge = Judge::deciding("judge", &[About::Event], |_| Some(Answer::Pass));
     let (board, _desk, gate) = studio_with(&[&judge]).await;
@@ -555,12 +555,19 @@ async fn where_no_hook_could_stop_it_what_may_have_been_done_is_not_done_again()
     board.set(Mood::Breaks);
     let lost = act(&gate, &run, pin("a", "#proofs", "for all")).await;
     board.set(Mood::Fine);
-    let again = act(&gate, &run, pin("b", "#proofs", "for all")).await;
+    let same = act(&gate, &run, pin("a", "#proofs", "for all")).await;
     assert_eq!(
-        (&again["id"], &again["state"]),
+        (&same["id"], &same["state"]),
         (&lost["id"], &json!("unknown"))
     );
     assert!(board.pinned().is_empty());
+
+    let again = act(&gate, &run, pin("b", "#proofs", "for all")).await;
+    assert_eq!(
+        (&again["earlier"], &again["state"]),
+        (&lost["id"], &json!("done"))
+    );
+    assert_eq!(board.pinned(), ["for all"]);
 }
 
 #[tokio::test]
