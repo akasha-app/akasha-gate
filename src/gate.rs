@@ -1,9 +1,11 @@
 use akasha_gate_core as core;
 use akasha_gate_vault::keys::{Given, KeyStore, keychain};
+use akasha_gate_web::{Entrance, KeyForm, Origin};
+use axum::Router;
 use core::{
-    Account, AccountId, Asker, CallId, CallView, CaughtUp, Entry, Event, EventId, EventMark,
-    Filter, Hook, LedgerFilter, ReceiverName, Request, RunId, RunToken, State, Status, Subject,
-    Tool,
+    Account, AccountId, Asker, CallId, CallView, CaughtUp, Confirmed, Entry, Event, EventId,
+    EventMark, Filter, Hook, LedgerFilter, NewAccount, ReceiverName, Request, RunId, RunToken,
+    SignInAnswer, State, Status, Subject, Tool,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +25,15 @@ pub struct Settings {
     /// Whoever gets what arrives. A new name gets what arrives from then on,
     /// and one that was given once goes on being kept for.
     pub receivers: Vec<ReceiverName>,
+    pub web: Web,
+}
+
+/// The site that [`Gate::router`] becomes a part of.
+#[derive(Debug, Clone)]
+pub struct Web {
+    /// Where a browser finds it: an `https` origin, or an `http` one on
+    /// `localhost`, such as `http://localhost:4173`.
+    pub origin: String,
 }
 
 /// Where the key comes from that opens the vault.
@@ -56,7 +67,10 @@ pub fn connectors() -> Vec<Connector> {
 
 /// A running Gate. Every method can be used from any runtime or thread.
 #[derive(Clone)]
-pub struct Gate(core::Gate);
+pub struct Gate {
+    centre: core::Gate,
+    entrance: Entrance,
+}
 
 impl Gate {
     /// Carries over what an earlier version kept, opens the vault, connects the
@@ -70,34 +84,36 @@ impl Gate {
     /// a multi-threaded one. It goes on until [`Gate::stop`] or the end of that
     /// runtime, whether or not anybody holds the `Gate`.
     pub async fn start(settings: Settings) -> Result<Self> {
+        let origin = Origin::parse(&settings.web.origin)?;
         let keys: Box<dyn KeyStore> = match settings.key {
             KeySource::Keychain => keychain(&settings.dir)?,
             KeySource::Given(key) => Box::new(Given(key)),
         };
         let connectors = settings.connectors.into_iter().map(|one| one.0).collect();
-        let gate = core::Gate::start(core::Settings {
+        let centre = core::Gate::start(core::Settings {
             hooks: settings.hooks,
             receivers: settings.receivers,
             ..core::Settings::new(settings.dir, keys, connectors)
         })
         .await?;
-        Ok(Self(gate))
+        let entrance = Entrance::new(centre.clone(), origin);
+        Ok(Self { centre, entrance })
     }
 
     /// Takes nothing new, lets what is being sent finish for at most ten
     /// seconds, and leaves everything else as it is kept.
     pub async fn stop(&self) {
-        self.0.stop().await;
+        self.centre.stop().await;
     }
 
     /// How Gate stands. It can be asked after a stop as well.
     pub fn status(&self) -> Status {
-        self.0.status()
+        self.centre.status()
     }
 
     /// Who the program is that runs Gate within itself.
     pub fn akasha(&self) -> Asker {
-        self.0.akasha()
+        self.centre.akasha()
     }
 
     /// Asks for something to be done or read, and waits at most `patience` for
@@ -107,22 +123,22 @@ impl Gate {
     /// The same asked again under the same key, or while the first is still
     /// open, is the first. Another call under a key that was used is refused.
     pub async fn call(&self, asker: &Asker, request: Request, patience: Duration) -> Result<State> {
-        self.0.call(asker, request, patience).await
+        self.centre.call(asker, request, patience).await
     }
 
     pub fn call_state(&self, asker: &Asker, id: CallId) -> Result<CallView> {
-        self.0.call_state(asker, id)
+        self.centre.call_state(asker, id)
     }
 
     /// The calls whoever asks may see, latest first.
     pub fn calls(&self, asker: &Asker, filter: Filter) -> Result<Vec<CallView>> {
-        self.0.calls(asker, filter)
+        self.centre.calls(asker, filter)
     }
 
     /// Takes a call back that is still before the hooks. False where it is too
     /// late for that.
     pub async fn withdraw(&self, asker: &Asker, id: CallId) -> Result<bool> {
-        self.0.withdraw(asker, id).await
+        self.centre.withdraw(asker, id).await
     }
 
     /// The oldest events `who` has not confirmed, once there are some or `wait`
@@ -133,49 +149,111 @@ impl Gate {
         limit: usize,
         wait: Duration,
     ) -> Result<Vec<Event>> {
-        self.0.events(who, limit, wait).await
+        self.centre.events(who, limit, wait).await
     }
 
     /// Notes that `who` has these for good. Returns those it was never offered
     /// or had confirmed before.
     pub fn confirm(&self, who: &ReceiverName, ids: &[EventId]) -> Result<Vec<EventId>> {
-        self.0.confirm(who, ids)
+        self.centre.confirm(who, ids)
     }
 
     /// Waits until `who` has confirmed every event up to `mark` that it could,
     /// and names those that were not let through yet.
     pub async fn caught_up(&self, who: &ReceiverName, mark: EventMark) -> Result<CaughtUp> {
-        self.0.caught_up(who, mark).await
+        self.centre.caught_up(who, mark).await
     }
 
     /// Lets a run in, for one piece of work and at most a day.
     pub fn open_run(&self, subject: Subject) -> Result<(RunId, RunToken)> {
-        self.0.open_run(subject)
+        self.centre.open_run(subject)
     }
 
     /// Ends what the run's token is good for. Its calls go on. False where it
     /// had ended before.
     pub fn close_run(&self, id: &RunId) -> Result<bool> {
-        self.0.close_run(id)
+        self.centre.close_run(id)
     }
 
     pub fn accounts(&self) -> Vec<Account> {
-        self.0.accounts()
+        self.centre.accounts()
+    }
+
+    /// The paths of Gate for the site of [`Web::origin`], to merge with its own.
+    /// They need nothing of it, and hold a call for up to 50 seconds.
+    ///
+    /// - `/mcp`: the tools, for whoever has the token of an open run. It lets in
+    ///   whoever names the site itself or, with any port, `localhost`,
+    ///   `127.0.0.1` or `[::1]` as the `Host`. A proxy that leads a run there
+    ///   sets one of these and drops the `Origin`; any but that of the site is
+    ///   refused.
+    /// - `/gate/keys/…`: where a [`KeyForm`] is posted. It lets in only a page of
+    ///   the site, by the `Host` and the `Origin` of the browser. A page with the
+    ///   referrer policy `no-referrer` names no origin and is refused.
+    ///
+    /// Stop Gate before the server this is a part of. A call whose connection
+    /// breaks while Gate runs counts as taken back by whoever made it.
+    ///
+    /// The library for the protocol, `rmcp`, writes what is called into the log
+    /// at the level `trace`. Leave that out of a log somebody else reads.
+    pub fn router(&self) -> Router {
+        self.entrance.router()
+    }
+
+    /// Begins to connect an account by the leave the person gives at the
+    /// service. The answer to the form sends the browser there, and the service
+    /// sends it to `back` with a `state` and either a `code` or an `error`, for
+    /// [`Gate::finish_sign_in`].
+    ///
+    /// `back` is an address of the site, whole or from its `/` on. Where it did
+    /// not come so far, the browser is sent there with `failed`, a code of
+    /// [`GateError::code`](crate::GateError::code), and with `why` where the
+    /// service gave a word for it.
+    pub fn begin_sign_in(&self, new: NewAccount, back: &str, by: Confirmed) -> Result<KeyForm> {
+        self.entrance.begin_sign_in(new, back, by)
+    }
+
+    /// Connects the account with the code the browser came back with. Nothing
+    /// where the person refused.
+    pub async fn finish_sign_in(
+        &self,
+        state: &str,
+        answer: SignInAnswer,
+    ) -> Result<Option<AccountId>> {
+        self.centre.finish_sign_in(state, answer).await
+    }
+
+    /// Begins to connect an account with keys the person has. The browser is
+    /// sent to `back` with `connected`, the id of the account, or with `failed`
+    /// as by [`Gate::begin_sign_in`].
+    pub fn begin_keys(&self, new: NewAccount, back: &str, by: Confirmed) -> Result<KeyForm> {
+        self.entrance.begin_keys(new, back, by)
+    }
+
+    /// The same to give an account new keys.
+    pub fn begin_rekey(&self, account: &AccountId, back: &str, by: Confirmed) -> Result<KeyForm> {
+        self.entrance.begin_rekey(account, back, by)
+    }
+
+    /// Removes an account with its keys, and ends its calls that were not sent
+    /// yet. False where there is none any more.
+    pub async fn disconnect(&self, account: &AccountId, by: Confirmed) -> Result<bool> {
+        self.centre.disconnect(account, by).await
     }
 
     /// What a name stands for at the service, as a call would find it.
     pub async fn target(&self, account: &AccountId, name: &str) -> Result<Option<Target>> {
-        self.0.target(account, name).await
+        self.centre.target(account, name).await
     }
 
     pub fn tools(&self, account: &AccountId) -> Result<Vec<Tool>> {
-        self.0.tools(account)
+        self.centre.tools(account)
     }
 
     /// What happened, the latest of it and oldest first, and whether there is
     /// more before.
     pub fn ledger(&self, filter: LedgerFilter) -> Result<(Vec<Entry>, bool)> {
-        self.0.ledger(filter)
+        self.centre.ledger(filter)
     }
 }
 

@@ -9,6 +9,7 @@ mod doing;
 mod offering;
 mod runs;
 mod setting_up;
+mod tickets;
 
 use crate::account::Status;
 use crate::config::Config;
@@ -113,6 +114,9 @@ struct Centre {
     /// One setup beginning at a time. It is not `changing`, because a service
     /// can take long to begin one. Whoever needs both takes this one first.
     beginning: tokio::sync::Mutex<()>,
+    tickets: Mutex<Vec<tickets::Issued>>,
+    /// How many wait for what comes of a call right now.
+    attended: Mutex<HashMap<i64, usize>>,
     workers: Mutex<JoinSet<()>>,
     broken: Mutex<BTreeSet<&'static str>>,
     /// Keeps a second Gate off this directory while this one runs.
@@ -165,6 +169,8 @@ impl Gate {
             spent: Mutex::default(),
             changing: tokio::sync::Mutex::default(),
             beginning: tokio::sync::Mutex::default(),
+            tickets: Mutex::default(),
+            attended: Mutex::default(),
             workers: Mutex::default(),
             broken: Mutex::default(),
             lock: Mutex::new(Some(lock)),

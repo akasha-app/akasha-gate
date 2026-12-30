@@ -1,7 +1,7 @@
 //! Calls as whoever makes them sees them.
 
 use super::{Gate, LISTED, lock, place_of};
-use crate::call::{AccountRef, CallView, Caller, Filter, Known, Request, State};
+use crate::call::{AccountRef, CallView, Caller, Filter, Known, Request, State, Told};
 use crate::hash;
 use crate::hook::About;
 use crate::names::CallId;
@@ -98,8 +98,37 @@ impl Gate {
         let until = super::after(patience);
         let (gate, asker) = (self.clone(), asker.clone());
         self.over(async move {
-            let id = gate.take(&asker, request).await?;
-            gate.attend(id, until).await
+            let (_, leaving) = gate.take(&asker, request, Leaving::goes_on).await?;
+            gate.attend(leaving, until).await
+        })
+        .await
+    }
+
+    /// The same for somebody at the end of a line. Hanging up before an answer
+    /// takes the call back, while it is before the hooks and nobody else waits
+    /// for it or was told that it does.
+    pub async fn call_on_a_line(
+        &self,
+        asker: &Asker,
+        request: Request,
+        patience: Duration,
+    ) -> Result<Told> {
+        let until = super::after(patience);
+        let (gate, asker) = (self.clone(), asker.clone());
+        self.over(async move {
+            // The service may take long to say what the call would do. Nothing
+            // is kept before that, so there is no call yet to wait for.
+            let taking = gate.take(&asker, request, Leaving::takes_back);
+            let (id, leaving) = tokio::time::timeout_at(until, taking)
+                .await
+                .map_err(|_| GateError::ServiceUnreachable)??;
+            let state = gate.attend(leaving, until).await?;
+            let content = gate.0.store.read(|session| session.content(id))?;
+            Ok(Told {
+                call: id.into(),
+                state,
+                notes: content.map_or_else(Vec::new, |content| content.notes),
+            })
         })
         .await
     }
@@ -206,8 +235,9 @@ impl Gate {
         Ok(())
     }
 
-    /// Keeps the call and starts on it, unless it was made before.
-    async fn take(&self, asker: &Asker, request: Request) -> Result<i64> {
+    /// Keeps the call and starts on it, unless it was made before. Whoever asks
+    /// waits for it from the moment it is found or kept.
+    async fn take(&self, asker: &Asker, request: Request, left: Left) -> Result<(i64, Leaving)> {
         let Request {
             account,
             tool,
@@ -231,14 +261,15 @@ impl Gate {
         }
         let as_asked = hash(&json!([account, tool, arguments, null]).to_string());
         let key = said.key.as_deref();
+        let mut leaving = Leaving::new(self, left);
         let now = self.now();
         let (subject, caller, before) = self.0.store.read(|session| {
             let (subject, caller) = asker.caller(session, now)?;
             let before = repeated(session, &subject, key, &as_asked)?;
-            Ok((subject, caller, before))
+            Ok((subject, caller, before.map(|id| leaving.join(id))))
         })?;
         if let Some(before) = before {
-            return Ok(before);
+            return Ok((before, leaving));
         }
 
         let live = self.live(&account)?;
@@ -302,7 +333,7 @@ impl Gate {
             looked: false,
             earlier: None,
         };
-        let id = self.0.store.write(|session| {
+        let kept = self.0.store.write(|session| {
             self.running()?;
             // The run may have ended meanwhile.
             asker.caller(session, now)?;
@@ -314,7 +345,7 @@ impl Gate {
             let key = call.said.key.clone();
             // Somebody else may have asked for the same meanwhile.
             if let Some(before) = repeated(session, &call.subject, key.as_deref(), &as_asked)? {
-                return Ok(before);
+                return Ok(leaving.join(before));
             }
             let before = session.same_call(&call.subject, &call.digest)?;
             let set_key = |id| match &key {
@@ -330,14 +361,14 @@ impl Gate {
                         before.said.goes_on = true;
                         session.save_call(&before)?;
                     }
-                    return Ok(before.id);
+                    return Ok(leaving.join(before.id));
                 }
                 // It may have been carried out. Where no hook could stop it
                 // from being done twice, it is not done again.
                 Some(before) if before.stage == Stage::Unknown => {
                     if !self.has_hooks(About::Out) {
                         set_key(before.id)?;
-                        return Ok(before.id);
+                        return Ok(leaving.join(before.id));
                     }
                     call.earlier = Some(before.id);
                 }
@@ -358,21 +389,25 @@ impl Gate {
                 entry["arguments"] = content.payload.clone();
             }
             session.record(now, "called", Some(call.id), &entry)?;
-            Ok(call.id)
-        })?;
+            Ok(leaving.join(call.id))
+        });
+        let id = match kept {
+            Ok(id) => id,
+            Err(error) => {
+                // The error is an answer, and nothing was joined after all.
+                leaving.answered = true;
+                return Err(error);
+            }
+        };
         if id == call.id {
             self.carry_on(id);
         }
-        Ok(id)
+        Ok((id, leaving))
     }
 
     /// Waits a while for what becomes of a call, and tells it.
-    async fn attend(&self, id: i64, until: Instant) -> Result<State> {
-        let mut leaving = Leaving {
-            gate: self.clone(),
-            id,
-            answered: false,
-        };
+    async fn attend(&self, mut leaving: Leaving, until: Instant) -> Result<State> {
+        let id = leaving.id.ok_or(GateError::UnknownRequest)?;
         let mut moved = self.0.moved.subscribe();
         let mut stopping = self.0.stopping.subscribe();
         loop {
@@ -462,28 +497,87 @@ impl Gate {
     }
 }
 
-/// Notes that nobody waits any more, also when whoever called just went away.
+/// What becomes of a call when somebody goes away. It is told whether anybody
+/// else waits.
+type Left = fn(&Leaving, bool, &Session, Kept) -> Result<()>;
+
+/// Somebody who waits for a call, and may just go away.
 struct Leaving {
     gate: Gate,
-    id: i64,
+    /// Nothing until there is a call to wait for.
+    id: Option<i64>,
     answered: bool,
+    left: Left,
+}
+
+impl Leaving {
+    fn new(gate: &Gate, left: Left) -> Self {
+        Self {
+            gate: gate.clone(),
+            id: None,
+            answered: false,
+            left,
+        }
+    }
+
+    /// Counts them among those who wait for the call. Only the transaction that
+    /// finds or keeps the call may do so: whoever leaves counts in one as well,
+    /// so nobody joins a call that is just being taken back.
+    fn join(&mut self, id: i64) -> i64 {
+        *lock(&self.gate.0.attended).entry(id).or_default() += 1;
+        self.id = Some(id);
+        id
+    }
+
+    /// Whether anybody else still waits.
+    fn part(&self, id: i64) -> bool {
+        let mut attended = lock(&self.gate.0.attended);
+        let left = attended.get(&id).map_or(0, |count| count - 1);
+        match left {
+            0 => attended.remove(&id),
+            _ => attended.insert(id, left),
+        };
+        left > 0
+    }
+
+    fn goes_on(&self, _others: bool, session: &Session, mut call: Kept) -> Result<()> {
+        if call.is_open() && !call.unattended {
+            call.unattended = true;
+            session.save_call(&call)?;
+        }
+        Ok(())
+    }
+
+    fn takes_back(&self, others: bool, session: &Session, mut call: Kept) -> Result<()> {
+        if others {
+            return Ok(());
+        }
+        // Where Gate stops, it was not the caller who hung up.
+        let stops = self.gate.running().is_err();
+        if call.stage != Stage::Asking || call.unattended || stops {
+            return self.goes_on(others, session, call);
+        }
+        let now = self.gate.now();
+        self.gate.change(session, &mut call, Stage::Withdrawn, now)
+    }
 }
 
 impl Drop for Leaving {
     fn drop(&mut self) {
-        if self.answered {
-            return;
+        let Some(id) = self.id else { return };
+        let mut counted = true;
+        if !self.answered {
+            // Where this cannot be written, the next start notes it.
+            let _ = self.gate.0.store.write(|session| {
+                let others = self.part(id);
+                counted = false;
+                let call = session.call(id)?;
+                (self.left)(self, others, session, call)
+            });
         }
-        let (gate, id) = (&self.gate, self.id);
-        // Where this cannot be written, the next start notes it.
-        let _ = gate.0.store.write(|session| {
-            let mut call = session.call(id)?;
-            if call.is_open() && !call.unattended {
-                call.unattended = true;
-                session.save_call(&call)?;
-            }
-            Ok(())
-        });
+        if counted {
+            self.part(id);
+        }
     }
 }
 
@@ -525,4 +619,80 @@ fn repeated(
 fn reach_in_short(reach: &service::Reach) -> Value {
     json!({ "kind": reach.kind, "public": reach.public, "people": reach.people, "outside": reach.outside,
             "apps": reach.apps })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call::Said;
+    use crate::gate::Settings;
+    use akasha_gate_vault::MasterKey;
+    use akasha_gate_vault::keys::KeyStore;
+
+    struct Pocket(String);
+
+    impl KeyStore for Pocket {
+        fn load(&self) -> Result<Option<MasterKey>> {
+            MasterKey::parse(&self.0).map(Some)
+        }
+        fn save(&self, _key: &str) -> Result<()> {
+            unreachable!("the pocket has a key already")
+        }
+    }
+
+    fn asked(gate: &Gate) -> i64 {
+        let now = gate.now();
+        let known = json!({ "reads_only": false, "targets": [{ "id": "P1", "name": "#proofs" }] });
+        let mut call: Kept = serde_json::from_value(json!({
+            "id": 0, "subject": "akasha", "caller": { "kind": "akasha" }, "service": "board",
+            "account": { "id": "b1", "name": "studio" }, "tool": "note.pin", "known": known,
+            "said": Said::default(), "stage": Stage::Asking, "round": 1, "answered": [],
+            "asked": now, "planned": now, "rewritten_by": [], "withheld": false, "mark": "m",
+            "digest": "d", "created": now, "updated": now, "unattended": false,
+            "put_off": false, "looked": false,
+        }))
+        .unwrap();
+        let content = Content {
+            arguments: json!({}),
+            payload: json!({}),
+            shows: String::new(),
+            before: None,
+            result: None,
+            notes: Vec::new(),
+        };
+        let kept = gate.0.store.write(|session| {
+            session.add_call(&mut call, &content)?;
+            Ok(call.id)
+        });
+        kept.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whoever_joins_while_another_leaves_keeps_the_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Box::new(Pocket(MasterKey::generate()));
+        let gate = Gate::start(Settings::new(dir.path().into(), keys, Vec::new()));
+        let gate = gate.await.unwrap();
+        let id = asked(&gate);
+        let [mut first, mut second] = [(); 2].map(|()| Leaving::new(&gate, Leaving::takes_back));
+        let joined = gate.0.store.write(|_| Ok(first.join(id)));
+        assert_eq!(joined.unwrap(), id);
+        let leaving = gate
+            .0
+            .store
+            .write(|_| {
+                let leaving = std::thread::spawn(move || drop(first));
+                // Time enough to get as far as it can without the store.
+                std::thread::sleep(Duration::from_millis(400));
+                second.join(id);
+                Ok(leaving)
+            })
+            .unwrap();
+        leaving.join().unwrap();
+        let stage = |gate: &Gate| gate.0.store.read(|session| Ok(session.call(id)?.stage));
+        assert_eq!(stage(&gate).unwrap(), Stage::Asking);
+        drop(second);
+        assert_eq!(stage(&gate).unwrap(), Stage::Withdrawn);
+        gate.stop().await;
+    }
 }

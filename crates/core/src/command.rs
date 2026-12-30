@@ -2,9 +2,11 @@
 //! written.
 
 use crate::gate::Gate;
-use crate::{CallId, Filter, LedgerFilter};
+use crate::store::Account;
+use crate::{CallId, Filter, LedgerFilter, NewAccount};
 use akasha_gate_connector::error::{GateError, Result};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 struct Operation {
     name: &'static str,
@@ -126,11 +128,23 @@ impl Asked {
             .collect()
     }
 
-    pub fn object(&self, field: &str) -> Value {
-        self.fields
-            .get(field)
-            .cloned()
-            .unwrap_or_else(|| Map::new().into())
+    /// The keys. What is no text is as good as nothing.
+    fn keys(&self) -> BTreeMap<String, String> {
+        let keys = self.fields.get("keys").and_then(Value::as_object);
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        keys.into_iter()
+            .flatten()
+            .map(|(name, value)| (name.clone(), text(value)))
+            .collect()
+    }
+
+    fn new_account(&self, service: &str) -> Result<NewAccount> {
+        Ok(NewAccount {
+            name: self.need("account")?.into(),
+            service: service.into(),
+            person: self.text("person").map(Into::into),
+            replace: self.flag("replace"),
+        })
     }
 
     /// The call named.
@@ -156,11 +170,38 @@ impl Gate {
                 Ok(status)
             }
             "accounts" => Ok(json!({ "accounts": self.accounts() })),
-            "connect" => self.connect(&asked).await,
-            "set-up" => self.set_up(&asked).await,
-            "set-up-done" => self.finish_setup(&asked).await,
-            "rekey" => self.rekey(&asked).await,
-            "disconnect" => self.disconnect(&asked).await,
+            "connect" => {
+                let new = asked.new_account(asked.need("kind")?)?;
+                self.connect(&new, &asked.keys()).await.map(connected)
+            }
+            "set-up" => {
+                let kind = match asked.text("kind") {
+                    Some(kind) => kind,
+                    None => self.guided()?,
+                };
+                let (new, back) = (asked.new_account(kind)?, asked.need("back")?);
+                let allowing = self.set_up(&new, &asked.keys(), back).await?;
+                Ok(json!({ "link": allowing.link, "until": allowing.until }))
+            }
+            "set-up-done" => {
+                let code = match (asked.text("code"), asked.text("refused")) {
+                    (Some(code), None) => Some(code),
+                    (None, Some(_)) => None,
+                    _ => return Err(GateError::malformed("give either code or refused")),
+                };
+                let account = self.finish_setup(asked.need("state")?, code).await?;
+                Ok(account.map_or_else(|| json!({}), connected))
+            }
+            "rekey" => {
+                let name = asked.need("account")?;
+                let of = |account: &Account| account.name == name;
+                self.rekey(of, &asked.keys()).await.map(connected)
+            }
+            "disconnect" => {
+                let name = asked.need("account")?;
+                self.remove(|account| account.name == name).await?;
+                Ok(json!({ "removed": name }))
+            }
             "requests" => {
                 let filter = Filter {
                     state: asked.text("state").map(Into::into),
@@ -198,6 +239,10 @@ impl Gate {
             _ => Err(GateError::malformed("unknown operation; see --help")),
         }
     }
+}
+
+fn connected(account: Account) -> Value {
+    json!({ "account": { "name": account.name, "signed_in": account.shows } })
 }
 
 /// Refuses what does not belong to the operation.

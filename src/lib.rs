@@ -35,6 +35,12 @@
 //! ```compile_fail,E0423
 //! let _ = akasha_gate::Asker(());
 //! ```
+//!
+//! Nor does anybody but the program itself say that the person agreed:
+//!
+//! ```compile_fail,E0423
+//! let _ = akasha_gate::Confirmed(());
+//! ```
 
 mod gate;
 mod harden;
@@ -48,10 +54,12 @@ pub use akasha_gate_connector::service::{ActsAs, Reach, Reference, SignedInAs, T
 pub use akasha_gate_core::erase;
 pub use akasha_gate_core::{
     About, Account, AccountId, AccountRef, AiId, Answer, Asked, Asker, Author, Call, CallId,
-    CallView, Caller, CaughtUp, Code, Ended, Entry, Event, EventId, EventKind, EventMark, Filter,
-    HeldEvent, Hook, Known, LedgerFilter, Note, Outcome, Provenance, Question, ReceiverName,
-    Request, RunId, RunToken, Said, State, Status, Subject, Tool, Waiting,
+    CallView, Caller, CaughtUp, Code, Confirmed, Ended, Entry, Event, EventId, EventKind,
+    EventMark, Filter, HeldEvent, Hook, Known, LedgerFilter, NewAccount, Note, Outcome, Provenance,
+    Question, ReceiverName, Request, RunId, RunToken, Said, SignInAnswer, State, Status, Subject,
+    Tool, Waiting,
 };
 pub use akasha_gate_vault::MasterKey;
+pub use akasha_gate_web::KeyForm;
 pub use gate::*;
 pub use harden::harden;

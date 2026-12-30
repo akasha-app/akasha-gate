@@ -194,7 +194,10 @@ the connectors you want, your hooks and the names of whoever takes the events.
 Then call tools, open runs for an assistant, and fetch and confirm what arrived.
 [`tests/embedding.rs`](tests/embedding.rs) shows it at its smallest;
 [calls](docs/spec/calls.md), [hooks](docs/spec/hooks.md) and
-[events](docs/spec/events.md) say what it promises. Call `harden()` first: it
+[events](docs/spec/events.md) say what it promises. Its `router()` goes into
+the site of your program: the assistant finds its tools there over MCP, and you
+connect accounts from a page of yours that never sees a key; see [within a
+program's site](docs/spec/site.md). Call `harden()` first: it
 keeps other programs from reading the keys out of yours, as far as the system
 allows.
 
@@ -273,7 +276,8 @@ only that its log no longer named any.
 - [Concept](docs/concept.md): what Gate is, for whom and what it leaves to
   others
 - Specification: [calls](docs/spec/calls.md), [hooks](docs/spec/hooks.md),
-  [events](docs/spec/events.md) and [the command](docs/spec/command.md)
+  [events](docs/spec/events.md), [within a program's site](docs/spec/site.md) and
+  [the command](docs/spec/command.md)
 - [Decisions](docs/adr/) behind them
 
 ## Develop

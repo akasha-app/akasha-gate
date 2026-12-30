@@ -3,14 +3,16 @@
 use super::Gate;
 use super::arriving::Hearing;
 use crate::account::{self, Tool};
-use crate::command::Asked;
+use crate::connecting::NewAccount;
 use crate::names::{AccountId, Code};
+use crate::offer::{self, Offered};
 use crate::request::Stage;
 use crate::store::{Account, Session};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::service::{Connector, Keys, Memory, Place, Service, Target};
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, Weak};
 use tokio::sync::watch;
 
@@ -21,6 +23,8 @@ pub(super) struct Live {
     pub kind: String,
     pub service: Arc<dyn Service>,
     pub hearing: Arc<Hearing>,
+    /// What an AI is offered, as it was when the account was opened.
+    pub offered: Arc<Vec<Offered>>,
     /// Says that another connection took its place, or none.
     left: Arc<watch::Sender<bool>>,
 }
@@ -127,6 +131,7 @@ impl Gate {
         let accounts = self.0.store.read(|session| session.accounts())?;
         // Some are left when Gate stopped while connecting.
         self.drop_stray_keys()?;
+        let mut opened = Vec::new();
         for account in accounts {
             let Ok(connector) = self.connector(&account.kind) else {
                 continue;
@@ -140,7 +145,12 @@ impl Gate {
                 let memory = self.memory(&account.connection);
                 connector.open(&account.name, &account.profile, keys, memory)?
             };
-            self.go_live(&account, service);
+            let offered = offer::of(&account, service.as_ref())?;
+            opened.push((account, service, offered));
+        }
+        // Only now, since what fails before leaves nothing at work.
+        for (account, service, offered) in opened {
+            self.go_live(&account, service, offered);
         }
         Ok(())
     }
@@ -190,7 +200,7 @@ impl Gate {
         Ok(Some(keys))
     }
 
-    fn go_live(&self, account: &Account, service: Arc<dyn Service>) {
+    fn go_live(&self, account: &Account, service: Arc<dyn Service>, offered: Vec<Offered>) {
         let hearing = Arc::new(Hearing::new(self, account));
         let left = Arc::new(watch::Sender::new(false));
         let listening = Arc::clone(&service)
@@ -209,6 +219,7 @@ impl Gate {
             kind: account.kind.clone(),
             service,
             hearing,
+            offered: Arc::new(offered),
             left,
         };
         let before = self
@@ -292,32 +303,29 @@ impl Gate {
         Ok(tools.collect())
     }
 
-    pub(super) fn keys_for(&self, names: &[&str], asked: &Asked) -> Result<Keys> {
-        let given = asked.object("keys");
-        let mut keys = Keys::default();
-        for name in names {
-            let key = given[name]
-                .as_str()
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| GateError::malformed(format!("keys needs `{name}`")))?;
-            keys.0.insert((*name).into(), key.into());
-        }
-        if given.as_object().map_or(0, serde_json::Map::len) != keys.0.len() {
-            return Err(GateError::malformed("keys holds a name this kind has not"));
-        }
-        Ok(keys)
+    /// What an AI can call, account by account. It is the same until an
+    /// account is connected, replaced or removed.
+    pub fn offered(&self) -> Result<Vec<Offered>> {
+        self.running()?;
+        let live = self.0.live.read().unwrap_or_else(PoisonError::into_inner);
+        Ok(live
+            .values()
+            .flat_map(|live| live.offered.iter().cloned())
+            .collect())
     }
 
-    pub(crate) async fn connect(&self, asked: &Asked) -> Result<Value> {
-        let name = asked.need("account")?;
-        check_name(name)?;
-        let connector = Arc::clone(self.connector(asked.need("kind")?)?);
-        let keys = self.keys_for(connector.keys(), asked)?;
+    pub(crate) async fn connect(
+        &self,
+        new: &NewAccount,
+        given: &BTreeMap<String, String>,
+    ) -> Result<Account> {
+        check_name(&new.name)?;
+        let connector = Arc::clone(self.connector(&new.service)?);
+        let keys = exactly(connector.keys(), given)?;
         let _changing = self.0.changing.lock().await;
-        self.check_vacant(name, connector.as_ref(), false)?;
-        let person = asked.text("person").unwrap_or_default();
-        self.join(name, connector.as_ref(), keys, person).await
+        self.check_vacant(&new.name, connector.as_ref(), new.replace)?;
+        let person = new.person.as_deref().unwrap_or_default();
+        self.join(&new.name, connector.as_ref(), keys, person).await
     }
 
     /// Whether an account of this name and kind can be added, or put in the
@@ -348,7 +356,7 @@ impl Gate {
         connector: &dyn Connector,
         keys: Keys,
         person: &str,
-    ) -> Result<Value> {
+    ) -> Result<Account> {
         let signed_in = connector.sign_in(&keys, person).await?;
         let connection = crate::random::<10>();
         let service = {
@@ -367,6 +375,7 @@ impl Gate {
             caught_up: signed_in.position,
             heard: None,
         };
+        let offered = offer::of(&account, service.as_ref())?;
         let kept = keys
             .0
             .iter()
@@ -387,13 +396,13 @@ impl Gate {
                 })
             });
         if kept.is_ok() {
-            self.go_live(&account, service);
+            self.go_live(&account, service, offered);
         }
         // What cannot be deleted now is when Gate starts again. Whether the
         // account is connected does not depend on it.
         let _ = self.drop_stray_keys();
         kept?;
-        Ok(json!({ "account": { "name": name, "signed_in": account.shows } }))
+        Ok(account)
     }
 
     /// Takes the account out, and ends what was asked for over it.
@@ -408,12 +417,17 @@ impl Gate {
         Ok(())
     }
 
-    pub(crate) async fn rekey(&self, asked: &Asked) -> Result<Value> {
-        let name = asked.need("account")?;
+    /// Gives the account new keys that `of` tells from the others.
+    pub(crate) async fn rekey(
+        &self,
+        of: impl Fn(&Account) -> bool,
+        given: &BTreeMap<String, String>,
+    ) -> Result<Account> {
         let _changing = self.0.changing.lock().await;
-        let account = self.0.store.read(|session| session.account(name))?;
+        let account = self.kept(of)?;
+        let name = account.name.as_str();
         let connector = Arc::clone(self.connector(&account.kind)?);
-        let keys = self.keys_for(connector.keys(), asked)?;
+        let keys = exactly(connector.keys(), given)?;
         let person = account.profile["person"].as_str().unwrap_or_default();
         let signed_in = connector.sign_in(&keys, person).await?;
         if signed_in.identity != account.identity {
@@ -423,6 +437,7 @@ impl Gate {
             let memory = self.memory(&account.connection);
             connector.open(name, &account.profile, keys.clone(), memory)?
         };
+        let offered = offer::of(&account, service.as_ref())?;
         let now = self.now();
         for (key, value) in &keys.0 {
             self.0.vault.put(&key_name(&account, key), value, now)?;
@@ -437,25 +452,49 @@ impl Gate {
             )?;
             session.account(name)
         })?;
-        self.go_live(&account, service);
+        self.go_live(&account, service, offered);
         // Those under an old name are when Gate starts again, if not now.
         let _ = self.drop_stray_keys();
-        Ok(json!({ "account": { "name": name, "signed_in": account.shows } }))
+        Ok(account)
     }
 
-    pub(crate) async fn disconnect(&self, asked: &Asked) -> Result<Value> {
-        let name = asked.need("account")?;
+    pub(crate) async fn remove(&self, of: impl Fn(&Account) -> bool) -> Result<()> {
         let _changing = self.0.changing.lock().await;
-        let account = self.0.store.read(|session| session.account(name))?;
+        let account = self.kept(of)?;
+        let name = account.name.as_str();
         let now = self.now();
         self.0.store.write(|session| {
             self.end_connection(session, &account, now)?;
             session.record(now, "account_removed", None, &json!({ "account": name }))
         })?;
         self.leave(name);
-        self.drop_stray_keys()?;
-        Ok(json!({ "removed": name }))
+        self.drop_stray_keys()
     }
+
+    fn kept(&self, of: impl Fn(&Account) -> bool) -> Result<Account> {
+        let accounts = self.0.store.read(|session| session.accounts())?;
+        accounts
+            .into_iter()
+            .find(of)
+            .ok_or(GateError::UnknownAccount)
+    }
+}
+
+/// The keys of these names, where they and nothing else were given.
+pub(super) fn exactly(names: &[&str], given: &BTreeMap<String, String>) -> Result<Keys> {
+    let mut keys = Keys::default();
+    for name in names {
+        let key = given
+            .get(*name)
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| GateError::malformed(format!("keys needs `{name}`")))?;
+        keys.0.insert((*name).into(), key.into());
+    }
+    if given.len() != keys.0.len() {
+        return Err(GateError::malformed("keys holds a name this kind has not"));
+    }
+    Ok(keys)
 }
 
 pub(super) fn check_name(name: &str) -> Result<()> {
