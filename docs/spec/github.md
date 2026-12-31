@@ -74,7 +74,8 @@ A search has no place: it can find things anywhere.
 
 What is done on a board happens on that board alone, also where an issue is put on it:
 the place is the board, by an id that stays and the name it has now, and it lies within
-its owner. So a hook can allow changes on exactly one board. Removing an item or a view
+its owner. So a hook can allow changes on exactly one board. A program finds it again
+by that id, as it does a repository and an owner by theirs. Removing an item or a view
 cannot be undone. Where a call sets a field that belongs to the issue and that the board
 only shows, the place is unknown. A public board has the `reach` `public`. **Who sees a
 private one is unknown**: GitHub shows that to nobody. Gate does not tell what the

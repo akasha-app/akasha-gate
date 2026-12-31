@@ -15,19 +15,21 @@ pub const CHANGES: &str = "project";
 /// The one it takes to look at one.
 pub const LOOKS: &str = "read:project";
 
-const BOARD: &str = "query Board($owner: String!, $number: Int!) {
+const BY_NUMBER: &str = "query Board($owner: String!, $number: Int!) {
   repositoryOwner(login: $owner) {
+    ... on ProjectV2Owner { projectV2(number: $number) { ...Shown } }
+  }
+}";
+const BY_ID: &str = "query BoardById($id: ID!) { node(id: $id) { ...Shown } }";
+const SHOWN: &str = "fragment Shown on ProjectV2 {
+  id title url public
+  owner {
     ... on User { databaseId }
     ... on Organization { databaseId }
-    ... on ProjectV2Owner {
-      projectV2(number: $number) {
-        fullDatabaseId title url public
-        fields(first: 100) {
-          nodes {
-            ... on ProjectV2FieldCommon { databaseId name isIssueField }
-          }
-        }
-      }
+  }
+  fields(first: 100) {
+    nodes {
+      ... on ProjectV2FieldCommon { databaseId name isIssueField }
     }
   }
 }";
@@ -116,15 +118,15 @@ struct Field {
 }
 
 impl Board {
-    fn of(owner: &Value) -> Result<Self> {
-        let shown = &owner["projectV2"];
-        if shown.is_null() {
+    fn of(shown: &Value) -> Result<Self> {
+        // Something else than a board has nothing of what was asked for.
+        if shown.as_object().is_none_or(|shown| shown.is_empty()) {
             return Err(GateError::UnknownTarget);
         }
         let (Some(id), Some(title), Some(owner)) = (
-            whole(&shown["fullDatabaseId"]),
+            shown["id"].as_str(),
             shown["title"].as_str(),
-            owner["databaseId"].as_u64(),
+            shown["owner"]["databaseId"].as_u64(),
         ) else {
             return Err(GateError::refused("incomplete_answer"));
         };
@@ -138,6 +140,8 @@ impl Board {
         };
         Ok(Self {
             target: Target {
+                // GitHub finds a board by this one alone, and not by its number
+                // in the database.
                 id: format!("project:{id}"),
                 name: title.into(),
                 within: vec![format!("owner:{owner}")],
@@ -201,8 +205,18 @@ impl Hub {
         parts(&format!("{owner}/x"))?;
         let number: u32 = number.parse().map_err(|_| GateError::UnknownTarget)?;
         let given = json!({ "owner": owner, "number": number });
-        let found = self.access.query(BOARD, given).await.map_err(or_missing)?;
-        Board::of(&found["repositoryOwner"])
+        let found = self.look_up(BY_NUMBER, given).await?;
+        Board::of(&found["repositoryOwner"]["projectV2"])
+    }
+
+    pub(super) async fn board_by_id(&self, id: &str) -> Result<Board> {
+        let found = self.look_up(BY_ID, json!({ "id": id })).await?;
+        Board::of(&found["node"])
+    }
+
+    async fn look_up(&self, query: &str, given: Value) -> Result<Value> {
+        let query = format!("{query}\n{SHOWN}");
+        self.access.query(&query, given).await.map_err(or_missing)
     }
 
     pub(super) async fn plan_on_board(

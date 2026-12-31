@@ -2,7 +2,9 @@
 
 #![cfg(feature = "testing")]
 
-use akasha_gate::testing::{Board, Next, Speaker, end};
+mod support;
+
+use akasha_gate::testing::{self, Board, Next, Speaker, end};
 use akasha_gate::{
     Answer, Asked, Author, Confirmed, Ended, Event, EventKind, Gate, GateError, Hook, KeySource,
     MasterKey, NewAccount, Question, Request, Said, Settings, SignInAnswer, State, Task, Waiting,
@@ -12,6 +14,7 @@ use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use support::github::{Hub, TOKEN};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -743,6 +746,22 @@ async fn a_program_connects_an_account_from_its_page_to_the_end() {
         }
         assert_eq!(ids().count(), 2);
     }
+    gate.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_brings_a_stand_in_for_github() {
+    let (dir, there) = (tempfile::tempdir().unwrap(), Hub::open().await);
+    let port = there.api().rsplit(':').next().unwrap().parse().unwrap();
+    let hub = testing::Hub::at(port);
+    let gate = Gate::start(Settings {
+        connectors: vec![hub.connector()],
+        ..settings(dir.path(), given(), &Board::new())
+    });
+    let gate = gate.await.unwrap();
+    let account = hub.connect(&gate, "hub", TOKEN).await.unwrap();
+    let press = gate.target(&account, "acme/press").await.unwrap();
+    assert_eq!(press.unwrap().id, "repo:3");
     gate.stop().await;
 }
 

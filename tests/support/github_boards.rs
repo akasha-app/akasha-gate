@@ -164,6 +164,18 @@ impl Hub {
             return no("INSUFFICIENT_SCOPES");
         }
         match name {
+            "BoardById" => {
+                let id = given["id"].as_str().unwrap();
+                // What is there and is no board has nothing that was asked for.
+                if id.starts_with("PVTI_") {
+                    return json!({ "data": { "node": {} } });
+                }
+                let is_it = |one: &&Board| format!("PVT_{}", one.id) == id;
+                match room.boards.iter().find(is_it) {
+                    Some(board) => json!({ "data": { "node": self.board_of(board) } }),
+                    None => no("NOT_FOUND"),
+                }
+            }
             "Board" => {
                 let owner = given["owner"].as_str().unwrap();
                 if id_of(owner) == 9 {
@@ -175,7 +187,7 @@ impl Hub {
                     .find(|one| one.owner == owner && given["number"] == one.number);
                 match found {
                     Some(board) => json!({ "data": { "repositoryOwner": {
-                        "databaseId": id_of(owner), "projectV2": self.board_of(board) } } }),
+                        "projectV2": self.board_of(board) } } }),
                     None => no("NOT_FOUND"),
                 }
             }

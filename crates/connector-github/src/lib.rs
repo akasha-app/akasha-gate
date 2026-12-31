@@ -279,6 +279,14 @@ fn parts(name: &str) -> Result<[&str; 2]> {
     }
 }
 
+/// An id as GitHub counts what is there.
+fn digits(id: &str) -> Result<&str> {
+    match !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
+        true => Ok(id),
+        false => Err(GateError::UnknownTarget),
+    }
+}
+
 /// What GitHub does not show is no target. It says the same about what is not
 /// there and what the token may not see.
 fn or_unknown(trouble: Trouble) -> GateError {
@@ -341,7 +349,19 @@ impl Hub {
         Repo::of(&found.map_err(or_unknown)?.body)
     }
 
+    async fn repo_by_id(&self, id: &str) -> Result<Repo> {
+        let found = self.access.get(&["repositories", digits(id)?], &[]).await;
+        Repo::of(&found.map_err(or_unknown)?.body)
+    }
+
     async fn find_target(&self, name: &str) -> Result<Target> {
+        // No name has a colon.
+        match name.split_once(':') {
+            Some(("project", id)) => return Ok(self.board_by_id(id).await?.target),
+            Some(("repo", id)) => return Ok(self.repo_by_id(id).await?.target),
+            Some(("owner", id)) => return self.owner(&["user", digits(id)?]).await,
+            _ => {}
+        }
         if let ["users" | "orgs", owner, "projects", number] =
             name.split('/').collect::<Vec<_>>()[..]
         {
@@ -351,7 +371,11 @@ impl Hub {
             return Ok(self.repo(name).await?.target);
         }
         parts(&format!("{name}/x"))?;
-        let found = self.access.get(&["users", name], &[]).await;
+        self.owner(&["users", name]).await
+    }
+
+    async fn owner(&self, path: &[&str]) -> Result<Target> {
+        let found = self.access.get(path, &[]).await;
         let found = found.map_err(or_unknown)?.body;
         match (found["id"].as_u64(), found["login"].as_str()) {
             (Some(id), Some(login)) => Ok(Target {

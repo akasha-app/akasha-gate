@@ -3,7 +3,8 @@
 //! `dev-dependencies`: a Gate built with it never opens the keychain of the
 //! system, and starts with [`KeySource::Given`](crate::KeySource::Given) alone.
 //!
-//! [`Board`] stands in for a service. There is no way to bring a connector of
+//! [`Board`] stands in for a service, and [`Hub`] leads the connector of
+//! GitHub to a stand-in on this machine. There is no way to bring a connector of
 //! one's own, not even for a test: it would be handed the keys of accounts.
 
 use crate::{
@@ -16,6 +17,7 @@ use akasha_gate_connector::service::{
     Setup, SignedIn, Tool, What, Whose,
 };
 use akasha_gate_connector::twins::same_text;
+use akasha_gate_connector_github::GitHub;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -26,6 +28,50 @@ use tokio::sync::watch;
 /// Ends a question as Gate does when it waits no longer for the answer.
 pub fn end(wait: &Waiting, why: Ended) {
     akasha_gate_core::testing::end(wait, why);
+}
+
+/// What the program's own tests let stand in for GitHub. It listens at a port of
+/// this machine and has to answer as GitHub does, with the MCP server at `/mcp/`.
+#[derive(Debug, Clone, Copy)]
+pub struct Hub {
+    port: u16,
+}
+
+impl Hub {
+    pub fn at(port: u16) -> Self {
+        Self { port }
+    }
+
+    /// The connector of GitHub, which finds everything there.
+    pub fn connector(&self) -> Connector {
+        let api = format!("http://127.0.0.1:{}", self.port);
+        Connector::new(Arc::new(GitHub::at(api, Duration::from_millis(30))))
+    }
+
+    /// Connects an account with this token, as [`Board::connect`] does.
+    pub async fn connect(
+        &self,
+        gate: &Gate,
+        name: impl AsRef<str>,
+        token: impl AsRef<str>,
+    ) -> Result<AccountId> {
+        let keys = json!({ "token": token.as_ref() });
+        connect(
+            gate,
+            name.as_ref(),
+            json!({ "kind": "github", "keys": keys }),
+        )
+        .await
+    }
+}
+
+async fn connect(gate: &Gate, name: &str, mut asked: Value) -> Result<AccountId> {
+    asked["op"] = "connect".into();
+    asked["account"] = name.into();
+    gate.centre().command(&asked).await?;
+    let mut accounts = gate.accounts().into_iter();
+    let connected = accounts.find(|one| one.name == name);
+    connected.map(|one| one.id).ok_or(GateError::UnknownAccount)
 }
 
 /// A made-up service, held in memory: a place where people write to each
@@ -109,13 +155,9 @@ impl Board {
     /// started with [`Board::connector`].
     pub async fn connect(&self, gate: &Gate, name: impl AsRef<str>) -> Result<AccountId> {
         let asked = json!({
-            "op": "connect", "account": name.as_ref(), "kind": KIND, "person": PERSON_THERE,
-            "keys": { "pin": self.0.state().new_pin() },
+            "kind": KIND, "person": PERSON_THERE, "keys": { "pin": self.0.state().new_pin() },
         });
-        gate.centre().command(&asked).await?;
-        let mut accounts = gate.accounts().into_iter();
-        let connected = accounts.find(|one| one.name == name.as_ref());
-        connected.map(|one| one.id).ok_or(GateError::UnknownAccount)
+        connect(gate, name.as_ref(), asked).await
     }
 
     /// What Gate posted and did not take away, as it reads now, oldest first.

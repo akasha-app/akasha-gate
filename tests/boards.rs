@@ -47,7 +47,7 @@ async fn a_hook_learns_which_board_a_change_is_on() {
     hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
     let (call, put) = begun(&gate, &judge, "projects_write", add_12()).await;
     let found = known(&put);
-    let board = json!({ "id": "project:77", "name": "Errands", "within": ["owner:7"] });
+    let board = json!({ "id": "project:PVT_77", "name": "Errands", "within": ["owner:7"] });
     for (field, value) in board.as_object().unwrap() {
         assert_eq!(found["targets"][0][field], *value);
     }
@@ -69,11 +69,17 @@ async fn a_hook_learns_which_board_a_change_is_on() {
 
     let id = gate.accounts().remove(0).id;
     for (name, found) in [
-        ("users/rin/projects/4", Some("project:77")),
-        ("orgs/acme/projects/1", Some("project:79")),
+        ("users/rin/projects/4", Some("project:PVT_77")),
+        ("orgs/acme/projects/1", Some("project:PVT_79")),
         ("users/rin/projects/9", None),
         ("users/nobody/projects/4", None),
         ("users/rin/projects/x", None),
+        // What a rule names it by, whoever wrote that.
+        ("project:PVT_77", Some("project:PVT_77")),
+        ("project:PVT_79", Some("project:PVT_79")),
+        ("project:PVT_80", None),
+        ("project:PVTI_1", None),
+        ("project:", None),
     ] {
         let target = gate.target(&id, name).await.unwrap();
         assert_eq!(target.as_ref().map(|one| one.id.as_str()), found, "{name}");
@@ -88,7 +94,7 @@ async fn a_public_board_is_open_to_everyone() {
     input["project_number"] = 5.into();
     let (_, put) = begun(&gate, &judge, "projects_write", input).await;
     let found = known(&put);
-    assert_eq!(found["targets"][0]["id"], "project:78");
+    assert_eq!(found["targets"][0]["id"], "project:PVT_78");
     assert_eq!(found["reach"]["public"], true);
     assert_eq!(found["reaches_others"], true);
 }
@@ -103,43 +109,43 @@ async fn each_change_says_whether_it_can_be_undone() {
         (
             "update_project_items",
             json!({ "items": [{ "item_id": item }], "updated_field": field }),
-            "project:77",
+            "project:PVT_77",
             json!(true),
         ),
         (
             "delete_project_item",
             json!({ "item_id": item }),
-            "project:77",
+            "project:PVT_77",
             json!(false),
         ),
         (
             "create_project_status_update",
             json!({ "body": "Going well", "status": "ON_TRACK" }),
-            "project:77",
+            "project:PVT_77",
             Value::Null,
         ),
         (
             "create_project_view",
             json!({ "name": "Mine", "layout": "board" }),
-            "project:77",
+            "project:PVT_77",
             json!(true),
         ),
         (
             "update_project_view",
             json!({ "view_id": "PVTV_1", "name": "Mine" }),
-            "project:77",
+            "project:PVT_77",
             Value::Null,
         ),
         (
             "delete_project_view",
             json!({ "view_id": "PVTV_1" }),
-            "project:77",
+            "project:PVT_77",
             json!(false),
         ),
         (
             "create_iteration_field",
             json!({ "field_name": "Week", "iteration_duration": 7, "start_date": "2027-01-04" }),
-            "project:77",
+            "project:PVT_77",
             json!(true),
         ),
         (

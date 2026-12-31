@@ -58,6 +58,41 @@ async fn a_token_that_cannot_do_it_is_refused() {
     }
 }
 
+/// A rule names a place by its id, which has to lead there again.
+#[tokio::test]
+async fn a_place_is_found_by_the_id_a_hook_learned() {
+    let (judge, hub, _desk, gate) = judged_hub().await;
+    hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
+    let add = json!({ "method": "add_project_item", "owner": "acme", "project_number": 1,
+                      "item_type": "issue", "item_owner": "acme", "item_repo": "press",
+                      "issue_number": 12 });
+    let account = gate.accounts().remove(0).id;
+    for (tool, input, name) in [
+        ("issue_write", close(), "acme/press"),
+        ("projects_write", add, "Printing"),
+    ] {
+        let (_, put) = begun(&gate, &judge, tool, input).await;
+        let learned = known(&put)["targets"][0].clone();
+        assert_eq!(learned["name"], name);
+        let owner = learned["within"][0].as_str().unwrap();
+        for (id, name) in [(learned["id"].as_str().unwrap(), name), (owner, "acme")] {
+            let found = gate.target(&account, id).await.unwrap();
+            let found = found.unwrap_or_else(|| panic!("nothing has the id {id}"));
+            assert_eq!((found.id.as_str(), found.name.as_str()), (id, name));
+        }
+    }
+    for id in [
+        "repo:99",
+        "owner:99",
+        "repo:",
+        "repo:x",
+        "owner:../user",
+        "team:1",
+    ] {
+        assert_eq!(gate.target(&account, id).await.unwrap(), None, "{id}");
+    }
+}
+
 #[tokio::test]
 async fn what_was_there_before_is_no_news_and_what_comes_after_is() {
     let hub = Hub::open().await;

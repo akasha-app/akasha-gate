@@ -481,6 +481,19 @@ impl Hub {
         if *first != "repos" {
             return match (*first, rest) {
                 ("user", []) => (200, user(RIN)),
+                ("user", [id]) if id.parse::<u64>().is_ok() => {
+                    let logins = [RIN, MIKA, "acme", "elsewhere"];
+                    let mut logins = logins.into_iter();
+                    match logins.find(|one| id_of(one).to_string() == *id) {
+                        Some(login) => (200, user(login)),
+                        None => missing,
+                    }
+                }
+                ("repositories", [id]) => {
+                    let shown = room.repos.iter().map(|one| self.repo_of(one));
+                    let mut shown = shown.filter(|one| one["id"].as_u64() == id.parse().ok());
+                    shown.next().map_or(missing, |one| (200, one))
+                }
                 ("user", ["repos"]) => {
                     found(room.repos.iter().map(|one| self.repo_of(one)).collect())
                 }
