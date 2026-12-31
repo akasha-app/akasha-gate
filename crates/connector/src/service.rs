@@ -211,7 +211,8 @@ pub trait Service: Send + Sync {
     /// In whose name what Gate does appears there.
     fn acts_as(&self) -> ActsAs;
 
-    /// Looks up what a name stands for.
+    /// Looks up what a name stands for. The id of a target it gave stands for
+    /// that one, whatever it is called by now: rules name it so.
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>>;
 
     /// Resolves and renders an action and establishes the facts about it.
