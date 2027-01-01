@@ -79,7 +79,8 @@ impl Connector {
         self.0.kind()
     }
 
-    /// The ways to connect an account, the easiest for the person first.
+    /// The ways to connect an account, the easiest for the person first. Keys are
+    /// not among them where the service gives out none that last.
     pub fn ways(&self) -> Vec<Way> {
         let named = |fields: &[&str]| fields.iter().map(|one| (*one).to_owned()).collect();
         let sign_in = self.0.guide().map(|guide| Way {
@@ -87,12 +88,12 @@ impl Connector {
             fields: named(guide.keys()),
             needs_person: false,
         });
-        let keys = Way {
+        let keys = self.0.has_lasting_keys().then(|| Way {
             by: By::Keys,
             fields: named(self.0.keys()),
             needs_person: self.0.needs_person(),
-        };
-        sign_in.into_iter().chain([keys]).collect()
+        });
+        sign_in.into_iter().chain(keys).collect()
     }
 
     /// Whether the person gives [`NewAccount::description`] with each account:

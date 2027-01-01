@@ -48,6 +48,18 @@ fn a_program_learns_how_each_service_is_connected() {
             (By::Keys, "token".into(), false)
         ]
     );
+    assert_eq!(
+        ways("linear"),
+        [
+            (By::SignIn, String::new(), false),
+            (By::Keys, "token".into(), false)
+        ]
+    );
+    // A key of theirs ends within about an hour.
+    for google in ["gmail", "google_calendar"] {
+        let sign_in = (By::SignIn, "client_id client_secret".into(), false);
+        assert_eq!(ways(google), [sign_in]);
+    }
 }
 
 #[test]
