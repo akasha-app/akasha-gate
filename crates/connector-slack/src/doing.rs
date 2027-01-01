@@ -120,6 +120,7 @@ impl Workspace {
                 thread: Some(begun.to_owned()).filter(|begun| begun != time),
                 ..target
             }),
+            claimed: Default::default(),
         })
     }
 
@@ -179,6 +180,7 @@ impl Workspace {
                 thread: Some(thread),
                 ..target
             }),
+            claimed: Default::default(),
         })
     }
 

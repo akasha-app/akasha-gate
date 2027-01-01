@@ -185,8 +185,8 @@ impl Service for Board {
         self.0.lock().unwrap().told.is_some()
     }
 
-    fn acts_as(&self) -> ActsAs {
-        ActsAs::App
+    fn acts_as(&self) -> Option<ActsAs> {
+        Some(ActsAs::App)
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {
@@ -238,6 +238,7 @@ impl Service for Board {
                 // What is written in ink stays as it is.
                 text_at: input["ink"].is_null().then(|| "/text".into()),
                 target: Some(target),
+                claimed: Default::default(),
             })
         })
     }

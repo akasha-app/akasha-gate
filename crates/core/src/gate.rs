@@ -29,6 +29,7 @@ use akasha_gate_vault::root::{self, make_private};
 use asking::Placed;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
+pub(crate) use setting_up::Allowing;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};

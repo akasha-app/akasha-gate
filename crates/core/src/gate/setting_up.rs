@@ -8,7 +8,7 @@ use super::accounts::{check_name, exactly};
 use crate::connecting::NewAccount;
 use crate::store::Account;
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::{Connector, Guide, Keys, Setup};
+use akasha_gate_connector::service::{Begun, Connector, Guide, Keys, Returned, Setup};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -39,7 +39,7 @@ pub(super) struct Open {
 #[derive(Clone)]
 enum Place {
     /// Nothing, or an account that is replaced where this says so.
-    New { replace: bool },
+    New(NewAccount),
     /// The account of this connection, which goes on with the new keys.
     Same(String),
 }
@@ -48,10 +48,11 @@ pub(super) fn digest(state: &str) -> [u8; 32] {
     Sha256::digest(state.as_bytes()).into()
 }
 
-pub(crate) struct Allowing {
+pub(crate) enum Allowing {
     /// Where the person allows it.
-    pub link: String,
-    pub until: Timestamp,
+    At { link: String, until: Timestamp },
+    /// The service asked for no leave, and the account is connected.
+    NotNeeded(Box<Account>),
 }
 
 /// Where the service sends the browser with the code. Anybody on the way could
@@ -103,10 +104,8 @@ impl Gate {
         back: &str,
     ) -> Result<Allowing> {
         check_name(&new.name)?;
-        let connector = Arc::clone(self.connector(&new.service)?);
-        let place = Place::New {
-            replace: new.replace,
-        };
+        let connector = self.connector_with(&new.service, new.description.as_ref())?;
+        let place = Place::New(new.clone());
         self.begin_setup(&new.name, connector, place, given, back)
             .await
     }
@@ -119,7 +118,7 @@ impl Gate {
         back: &str,
     ) -> Result<Allowing> {
         let account = self.kept(of)?;
-        let connector = Arc::clone(self.connector(&account.kind)?);
+        let connector = self.connector_of(&account)?;
         self.guide_again(connector.as_ref())?;
         let place = Place::Same(account.connection);
         self.begin_setup(&account.name, connector, place, given, back)
@@ -156,21 +155,61 @@ impl Gate {
             }
         };
         let mut setups = self.0.changing.lock().await;
+        let (link, setup) = match begun {
+            Begun::Allow { link, setup } => (link, setup),
+            Begun::Ready(keys, person) => {
+                let connector = connector.as_ref();
+                let connected = self.settle_in(name, connector, &place, keys, &person).await;
+                match &connected {
+                    Ok(_) => {
+                        // It would take the place of what is connected now.
+                        if let Some(before) = setups.remove(name) {
+                            self.end_setup(name, before, "replaced").await;
+                        }
+                    }
+                    Err(error) => {
+                        let why = json!({ "why": error.code() });
+                        self.note("setup_ended", name, connector, &why)?;
+                    }
+                }
+                return connected.map(|account| Allowing::NotNeeded(Box::new(account)));
+            }
+        };
         let until = self.now() + LASTS;
         let open = Open {
             state: digest(&state),
             until,
             connector: Arc::clone(&connector),
-            setup: begun.setup,
+            setup,
             place,
         };
         if let Some(before) = setups.insert(name.into(), open) {
             self.end_setup(name, before, "replaced").await;
         }
-        Ok(Allowing {
-            link: begun.link,
-            until,
-        })
+        Ok(Allowing::At { link, until })
+    }
+
+    /// Connects an account with these keys where the setup was for it. The
+    /// caller holds `changing`.
+    async fn settle_in(
+        &self,
+        name: &str,
+        connector: &dyn Connector,
+        place: &Place,
+        keys: Keys,
+        person: &str,
+    ) -> Result<Account> {
+        self.check_place(name, connector, place)?;
+        match place {
+            Place::New(new) => self.join(new, connector, keys, person).await,
+            Place::Same(connection) => {
+                let account = self.kept(|one| one.connection == *connection)?;
+                // It can have been described anew since this began.
+                let connector = self.connector_of(&account)?;
+                self.go_on_with(&account, connector.as_ref(), keys, person)
+                    .await
+            }
+        }
     }
 
     /// Connects the account with the code the browser came back with. Nothing
@@ -178,7 +217,7 @@ impl Gate {
     pub(crate) async fn finish_setup(
         &self,
         state: &str,
-        code: Option<&str>,
+        returned: Option<Returned>,
     ) -> Result<Option<Account>> {
         let state = digest(state);
         let mut setups = self.0.changing.lock().await;
@@ -189,18 +228,16 @@ impl Gate {
             .map(|(name, _)| name.clone())
             .ok_or(GateError::UnknownSetup)?;
         let open = setups.remove(&name).ok_or(GateError::UnknownSetup)?;
-        let Some(code) = code else {
+        let Some(returned) = returned else {
             self.end_setup(&name, open, "refused").await;
             return Ok(None);
         };
         let connected = async {
             let connector = open.connector.as_ref();
-            let same = self.check_place(&name, connector, &open.place)?;
-            let (keys, person) = open.setup.finish(code).await?;
-            match same {
-                Some(account) => self.go_on_with(&account, connector, keys, &person).await,
-                None => self.join(&name, connector, keys, &person).await,
-            }
+            self.check_place(&name, connector, &open.place)?;
+            let (keys, person) = open.setup.finish(&returned).await?;
+            self.settle_in(&name, connector, &open.place, keys, &person)
+                .await
         }
         .await;
         if let Err(error) = &connected {
@@ -209,19 +246,10 @@ impl Gate {
         connected.map(Some)
     }
 
-    /// The account that goes on, where the setup is for one there is.
-    fn check_place(
-        &self,
-        name: &str,
-        connector: &dyn Connector,
-        place: &Place,
-    ) -> Result<Option<Account>> {
+    fn check_place(&self, name: &str, connector: &dyn Connector, place: &Place) -> Result<()> {
         match place {
-            Place::New { replace } => {
-                self.check_vacant(name, connector, *replace)?;
-                Ok(None)
-            }
-            Place::Same(connection) => self.kept(|one| one.connection == *connection).map(Some),
+            Place::New(new) => self.check_vacant(name, connector, new.replace),
+            Place::Same(connection) => self.kept(|one| one.connection == *connection).map(|_| ()),
         }
     }
 

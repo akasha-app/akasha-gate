@@ -98,8 +98,8 @@ impl Connector for Shelf {
     fn keys(&self) -> &'static [&'static str] {
         &["key"]
     }
-    fn reading(&self) -> &'static str {
-        "proof.get"
+    fn reading(&self) -> Option<&'static str> {
+        Some("proof.get")
     }
     fn sign_in<'a>(&'a self, _keys: &'a Keys, _person: &'a str) -> Task<'a, Result<SignedIn>> {
         Box::pin(async {
@@ -187,8 +187,8 @@ impl Service for Shelf {
         ]
     }
 
-    fn acts_as(&self) -> ActsAs {
-        ActsAs::App
+    fn acts_as(&self) -> Option<ActsAs> {
+        Some(ActsAs::App)
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {
@@ -219,6 +219,7 @@ impl Service for Shelf {
                 shows: text.into(),
                 payload: json!({ "text": text }),
                 text_at: None,
+                claimed: Default::default(),
             })
         })
     }

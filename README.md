@@ -22,7 +22,9 @@ Gate is also the secretary's ear. What you write to it in Slack is kept
 before Slack is told that it arrived, and comes up again until somebody has
 taken care of it.
 
-It also works in GitHub, in your name, and hands over what changes there.
+It also works in GitHub, in your name, and hands over what changes there. Any other
+service with an MCP server can be connected by its address from the page of a program
+that runs Gate, and Linear by its name; nothing arrives from these yet.
 
 **First version, experimental.** It was built and tested against
 stand-ins. Slack was tried only briefly with a real workspace, and GitHub
@@ -320,6 +322,10 @@ changing and closing an issue. Opening a pull request, the renewal of a token, t
 boards of GitHub Projects and GitHub's limits were tried only against a stand-in. The documentation does not say what it changes
 in an item by itself after Gate wrote there. Where that is more than the time of
 the update, your assistant hears of something it did itself as if it were news.
+
+Signing in to a server by [its description](docs/spec/described.md), Linear's included,
+was built from the protocol and from what Linear says to anybody, and tried only against
+a stand-in.
 
 Letting an AI in was tried with the official MCP client for JavaScript, against
 a Gate with a made-up service, and with no application yet.

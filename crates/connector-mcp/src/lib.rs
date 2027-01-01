@@ -8,7 +8,7 @@ mod wire;
 
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::rest::Trouble;
-use akasha_gate_connector::service::Tool;
+use akasha_gate_connector::service::{Claimed, Tool};
 use reqwest::Url;
 use reqwest::header::{HeaderMap, HeaderValue};
 use rmcp::handler::client::ClientHandler;
@@ -30,6 +30,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The most an answer may hold, and the list of tools with all its pages.
 const LARGEST: usize = 16 * 1024 * 1024;
 const PAGES: usize = 50;
+/// The server did not do it, since it has to ask the person something first.
+const INPUT_REQUIRED: &str = "input_required";
 
 /// The MCP server of a service.
 pub struct Server {
@@ -93,12 +95,14 @@ impl Server {
 
 /// Anybody on the way could read the key, so it stays on this computer or is
 /// encrypted.
-fn is_private(address: &Url) -> bool {
-    let is_here = || match address.host_str() {
-        Some(host) => host == "localhost" || host == "127.0.0.1" || host == "[::1]",
-        None => false,
-    };
-    address.scheme() == "https" || address.scheme() == "http" && is_here()
+pub fn is_private(address: &Url) -> bool {
+    address.scheme() == "https" || address.scheme() == "http" && is_here(address)
+}
+
+/// Whether it is of this computer.
+pub fn is_here(address: &Url) -> bool {
+    let host = address.host_str();
+    host.is_some_and(|host| ["localhost", "127.0.0.1", "[::1]"].contains(&host))
 }
 
 /// A client that offers the server nothing: no model, no files, no questions
@@ -123,7 +127,7 @@ pub struct Line {
 
 impl Line {
     /// All tools there are now. What the server says of them itself, such as
-    /// that one only reads, is no fact, and is left out.
+    /// that one only reads, is no fact, and is handed on as what it is: a claim.
     pub async fn tools(&self) -> Result<Vec<Tool>, Trouble> {
         let listed = self.running.list_all_tools_with_max_pages(PAGES).await;
         let tools = listed.map_err(|_| self.wire.trouble())?.items;
@@ -132,6 +136,13 @@ impl Line {
             reads_only: None,
             schema: Value::Object((*tool.input_schema).clone()),
             description: tool.description.map(Into::into),
+            claimed: {
+                let hints = tool.annotations.unwrap_or_default();
+                Claimed {
+                    title: tool.title.or(hints.title),
+                    reads_only: hints.read_only_hint,
+                }
+            },
         };
         Ok(tools.into_iter().map(tool).collect())
     }
@@ -147,11 +158,15 @@ impl Line {
             .with_arguments(JsonObject::from_iter(arguments));
         match self.running.call_tool_once(params).await {
             Ok(CallToolResponse::Complete(result)) => Ok(Answer::of(result)),
-            // The server wants to know something first, or goes on by itself.
+            // It wants to know something of the person first, and nobody here
+            // may answer that for them.
+            Ok(CallToolResponse::InputRequired(_)) => Err(Trouble::Refused(INPUT_REQUIRED)),
+            // The server goes on by itself.
             Ok(_) => Err(Trouble::Unclear),
             Err(ServiceError::McpError(error)) => Err(match error.code {
                 ErrorCode::INVALID_PARAMS => Trouble::Refused("invalid"),
                 ErrorCode::METHOD_NOT_FOUND => Trouble::Refused("unknown_tool"),
+                ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY => Trouble::Refused(INPUT_REQUIRED),
                 _ => Trouble::Unclear,
             }),
             Err(_) => Err(self.wire.trouble()),

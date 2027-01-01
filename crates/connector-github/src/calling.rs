@@ -7,7 +7,7 @@ use akasha_gate_connector::polling::state_without;
 use akasha_gate_connector::rest::Trouble;
 use akasha_gate_connector::service::{Facts, Plan, Reference, Sent, Target, Tool, Who};
 use akasha_gate_connector::twins::{Twin, Twins, same_text};
-use akasha_gate_connector::wording::{check_length, fingerprint};
+use akasha_gate_connector::wording::{check_length, fingerprint, shown};
 use akasha_gate_connector_mcp::{Answer, Line};
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -35,17 +35,19 @@ impl Hub {
         if meaning.is_some() && !tools::needs(name).is_empty() {
             boards::check(given)?;
         }
-        match meaning {
+        let mut plan = match meaning {
             None => {
                 let payload = payload_of(&tool, given);
-                Ok(Plan::unknown(name, tools::shown(given), payload))
+                Plan::unknown(name, shown(given), payload)
             }
-            Some(meaning) if meaning.reads => self.plan_reading(&tool, given, &meaning).await,
+            Some(meaning) if meaning.reads => self.plan_reading(&tool, given, &meaning).await?,
             Some(meaning) if meaning.place == Place::Board => {
-                self.plan_on_board(&tool, given, &meaning).await
+                self.plan_on_board(&tool, given, &meaning).await?
             }
-            Some(meaning) => self.plan_doing(&tool, given, &meaning).await,
-        }
+            Some(meaning) => self.plan_doing(&tool, given, &meaning).await?,
+        };
+        plan.claimed = tool.claimed;
+        Ok(plan)
     }
 
     async fn plan_reading(
@@ -75,6 +77,7 @@ impl Hub {
             shows: Value::from(given.clone()).to_string(),
             payload: payload_of(tool, &recorded),
             text_at: None,
+            claimed: Default::default(),
         })
     }
 
@@ -94,7 +97,7 @@ impl Hub {
             check_teams(repo, &names(given, "reviewers"))?;
         }
         let mut what = meaning.what.to_owned();
-        let mut shows = tools::shown(given);
+        let mut shows = shown(given);
         if let Some(repo) = repo.as_ref().map(|repo| repo.target.name.as_str()) {
             let number = match name {
                 "update_issue_comment" => {
@@ -144,6 +147,7 @@ impl Hub {
             payload,
             text_at: (!text(given, "body").is_empty()).then(|| "/body".into()),
             target,
+            claimed: Default::default(),
         })
     }
 

@@ -40,8 +40,10 @@ context and by asking the person.
   nowhere else.
 - **Connectors** hold what differs between services: how to sign in, how news
   arrives, and what each tool means, such as whether it only reads and what its
-  target is. The work itself is done by the service's official MCP server. Slack
-  is the exception, since what it tells as it happens lies outside MCP.
+  target is. Where a service needs no code for this, a description of it is enough, and
+  the person can write one for any MCP server. The work itself is done by the service's
+  official MCP server. Slack is the exception, since what it tells as it happens lies
+  outside MCP.
 - **Tool** is where AIs call. It has a call checked before it is carried out and
   the result before it is handed back.
 - **Event** takes in news, has it checked, and keeps it for each receiver until
@@ -102,18 +104,11 @@ a person in a channel from passing on what was posted there.
 
 ## What works today
 
-Today Gate is still only a component of Akasha. The [specification](spec/)
-describes it as it is, and where this page says otherwise, the specification is
-right about today:
+Most of this page. The [specification](spec/) describes Gate as it is, and where this
+page says otherwise, the specification is right about today:
 
-- Gate runs as a process of its own, which Akasha and its assistant reach over Unix
-  sockets. Gate is not an MCP server yet, and no other AI can register it.
-- Gate judges for itself, by the person's rules, a verdict Akasha gets from a
-  model, and the person's answer. There are no hooks.
-- Each service is reached with code of Gate's own and not through its MCP server.
-- Only Akasha receives what arrives.
-- The person manages Gate with a command and from Akasha's page.
-
-That the assistant never holds a key, that an action whose outcome is unknown is
-not repeated, that what the person said is kept, and that everything is recorded
-holds already.
+- Slack and GitHub are connected by code of their own. Every other service is
+  connected by a description, and nothing arrives from it yet.
+- The web page where the person manages Gate belongs to the program that runs Gate
+  within itself. A Gate that runs as a program of its own has a command alone: no page,
+  and no address for an AI to register.

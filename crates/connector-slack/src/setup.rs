@@ -8,7 +8,7 @@
 use super::client::{Client, Trouble};
 use super::{MANIFEST, Slack};
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::{Begun, Guide, Keys, Setup, Task};
+use akasha_gate_connector::service::{Begun, Guide, Keys, Returned, Setup, Task};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -117,7 +117,7 @@ impl Guide for Slack {
                 ],
             )
             .expect("the address is one");
-            Ok(Begun {
+            Ok(Begun::Allow {
                 link: link.into(),
                 setup: Arc::new(making),
             })
@@ -156,7 +156,7 @@ impl Making {
 }
 
 impl Setup for Making {
-    fn finish<'a>(&'a self, code: &'a str) -> Task<'a, Result<(Keys, String)>> {
+    fn finish<'a>(&'a self, returned: &'a Returned) -> Task<'a, Result<(Keys, String)>> {
         Box::pin(async move {
             let (given, _) = self
                 .client
@@ -165,7 +165,7 @@ impl Setup for Making {
                     &[
                         ("client_id", &self.client_id),
                         ("client_secret", &self.client_secret),
-                        ("code", code),
+                        ("code", &returned.code),
                         ("redirect_uri", &self.back),
                     ],
                     None,

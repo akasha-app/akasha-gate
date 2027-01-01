@@ -39,6 +39,7 @@ mod tools;
 use access::{Access, Held, SCOPES, has_any};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::polling::{self, Opened};
+use akasha_gate_connector::renewing::ENDED;
 use akasha_gate_connector::rest::{Answer, Rest, Trouble};
 use akasha_gate_connector::service::{
     ActsAs, Assignee, Caller, Connector, Ear, Guide, Item, Keys, Memory, Plan, Reach, Reference,
@@ -140,8 +141,8 @@ impl Connector for GitHub {
         &["token"]
     }
 
-    fn reading(&self) -> &'static str {
-        "issue_read"
+    fn reading(&self) -> Option<&'static str> {
+        Some("issue_read")
     }
 
     fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>> {
@@ -534,7 +535,7 @@ impl Service for Hub {
     }
 
     fn trouble(&self) -> Option<&'static str> {
-        self.access.has_ended().then_some(access::ENDED)
+        self.access.has_ended().then_some(ENDED)
     }
 
     fn lacks_for(&self, tool: &str) -> Option<&'static str> {
@@ -543,8 +544,8 @@ impl Service for Hub {
         is_missing.then_some(boards::CHANGES)
     }
 
-    fn acts_as(&self) -> ActsAs {
-        ActsAs::Person
+    fn acts_as(&self) -> Option<ActsAs> {
+        Some(ActsAs::Person)
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {

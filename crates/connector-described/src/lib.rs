@@ -1,0 +1,345 @@
+//! Services that are said by data and not by code: where their MCP server is,
+//! as whom Gate signs in there, and which argument of a tool names its target.
+//!
+//! Some descriptions come with Gate, and the person writes any other. What only
+//! code can find out stays unknown: what a tool does, who sees it, what became
+//! of a call whose answer was lost, and who signed in.
+//!
+//! Nothing here was tried against a service. Of Linear it was read in its
+//! documentation and in what it says to anybody: where the server is, and that
+//! a client can register there by itself. Its tools are shown only to who signed
+//! in, so that its description names no target.
+
+mod access;
+mod description;
+mod sign_in;
+mod web;
+
+use access::{Held, KEY, Way};
+use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::renewing::{ENDED, Renewing};
+use akasha_gate_connector::rest::Trouble;
+use akasha_gate_connector::service::{
+    ActsAs, Caller, Connector, Ear, Guide, Keys, Memory, Plan, Reference, Sent, Service, SignedIn,
+    Target, Task, Tool,
+};
+use akasha_gate_connector::wording::{fingerprint, shown};
+use akasha_gate_connector_mcp::{Answer, Line};
+use description::Description;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+const SHIPPED: [(&str, &str); 1] = [("linear", include_str!("../descriptions/linear.json"))];
+
+/// How often Gate asks which tools there are, and how soon again where there
+/// was no answer.
+const PACE: Duration = Duration::from_secs(60 * 60);
+const SOON: Duration = Duration::from_secs(60);
+
+/// A kind of service that is described.
+#[derive(Clone)]
+pub struct Described {
+    kind: &'static str,
+    /// Whether the person gives the description with each account.
+    by_the_person: bool,
+    /// Unset until they did.
+    description: Option<Description>,
+}
+
+/// Every kind there is: those that come with Gate, and the one for all others.
+pub fn all() -> Vec<Described> {
+    let shipped = SHIPPED.map(|(kind, text)| {
+        let text = serde_json::from_str(text).expect("a description that comes with Gate is JSON");
+        let description = Description::read(&text);
+        Described {
+            kind,
+            by_the_person: false,
+            description: Some(description.expect("a description that comes with Gate fits")),
+        }
+    });
+    let any = Described {
+        kind: "mcp",
+        by_the_person: true,
+        description: None,
+    };
+    shipped.into_iter().chain([any]).collect()
+}
+
+impl Described {
+    fn description(&self) -> Result<&Description> {
+        self.description
+            .as_ref()
+            .ok_or_else(|| GateError::malformed("this kind of service needs a description"))
+    }
+}
+
+/// What Gate knows about the account from signing in.
+#[derive(Default, Serialize, Deserialize)]
+struct Profile {
+    /// The tools there were then.
+    tools: Vec<Tool>,
+}
+
+impl Connector for Described {
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    fn keys(&self) -> &'static [&'static str] {
+        &[KEY]
+    }
+
+    fn takes_description(&self) -> bool {
+        self.by_the_person
+    }
+
+    fn described(&self, description: &Value) -> Result<Arc<dyn Connector>> {
+        if !self.by_the_person {
+            return Err(GateError::malformed(
+                "the description of this kind of service comes with Gate",
+            ));
+        }
+        Ok(Arc::new(Self {
+            description: Some(Description::read(description)?),
+            ..self.clone()
+        }))
+    }
+
+    fn identity(&self) -> Option<&str> {
+        Some(self.description.as_ref()?.address.as_str())
+    }
+
+    fn reading(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>> {
+        Box::pin(async move {
+            if !person.is_empty() {
+                return Err(GateError::malformed(
+                    "leave person out: nobody can tell who signs in there",
+                ));
+            }
+            let address = &self.description()?.address;
+            let (_, tools) = Way::open(address, Held::of(keys)?)?.line().await?;
+            let host = address.host_str().unwrap_or_default();
+            let host = match address.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.into(),
+            };
+            Ok(SignedIn {
+                // The protocol has no way to ask who it is that signed in.
+                identity: address.as_str().into(),
+                profile: json!(Profile { tools }),
+                shows: json!({ "workspace": host }),
+                position: None,
+            })
+        })
+    }
+
+    fn open(
+        &self,
+        _account: &str,
+        profile: &Value,
+        keys: Keys,
+        memory: Arc<dyn Memory>,
+    ) -> Result<Arc<dyn Service>> {
+        let description = self.description()?.clone();
+        let profile = Profile::deserialize(profile)
+            .map_err(|_| GateError::Storage("unreadable profile".into()))?;
+        let way = Way::open(&description.address, Held::of(&keys)?)?;
+        Ok(Arc::new(Account {
+            way: Renewing::new(KEY, way, keys.get(KEY), memory),
+            tools: Mutex::new(profile.tools),
+            description: Mutex::new(description),
+        }))
+    }
+
+    fn guide(&self) -> Option<&dyn Guide> {
+        Some(self)
+    }
+}
+
+struct Account {
+    way: Renewing<Way>,
+    /// Those the server listed last.
+    tools: Mutex<Vec<Tool>>,
+    description: Mutex<Description>,
+}
+
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Tells whether a tool still is what it was, by what it takes and what the
+/// server claims of it: a hook may have gone by either.
+fn shape(tool: &Tool) -> String {
+    fingerprint(&[&tool.schema, &json!(tool.claimed)])
+}
+
+impl Account {
+    /// Opens a line to the server, and takes the tools it has now for those
+    /// there are.
+    async fn open_line(&self) -> Result<(Arc<Way>, Line, Vec<Tool>), Trouble> {
+        let mut way = self.way.door().await?;
+        let mut came = way.line().await;
+        if let Some(renewed) = self.way.instead_of(&way, came.as_ref().err()).await? {
+            way = renewed;
+            came = way.line().await;
+        }
+        self.way.note(&came);
+        let (line, tools) = came?;
+        lock(&self.tools).clone_from(&tools);
+        Ok((way, line, tools))
+    }
+
+    async fn follow_tools(&self) {
+        loop {
+            let wait = match self.open_line().await {
+                Ok(_) => PACE,
+                Err(_) => SOON,
+            };
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Opens a line for this call, if the tool is still what it was when
+    /// whoever judges it was asked.
+    async fn line_for(&self, payload: &Value) -> Result<(Arc<Way>, Line), Trouble> {
+        let (way, line, tools) = self.open_line().await.map_err(|trouble| match trouble {
+            // The call itself has not left.
+            Trouble::Unclear => Trouble::NeverLeft,
+            trouble => trouble,
+        })?;
+        let mut tools = tools.iter();
+        let tool = tools
+            .find(|tool| payload["tool"] == tool.name)
+            .ok_or(Trouble::Refused("tool_gone"))?;
+        match payload["shape"] == shape(tool) {
+            true => Ok((way, line)),
+            false => Err(Trouble::Refused("tool_changed")),
+        }
+    }
+
+    async fn carry_out(&self, payload: &Value) -> Result<Answer, Trouble> {
+        let tool = payload["tool"].as_str().unwrap_or_default();
+        let given = payload["arguments"].as_object().cloned();
+        let given = given.unwrap_or_default();
+        let (way, line) = self.line_for(payload).await?;
+        let mut came = line.call(tool, given.clone()).await;
+        // A server can show its tools to anybody and ask for the key only here. It
+        // did nothing then.
+        if self
+            .way
+            .instead_of(&way, came.as_ref().err())
+            .await?
+            .is_some()
+        {
+            let (_, line) = self.line_for(payload).await?;
+            came = line.call(tool, given).await;
+        }
+        self.way.note(&came);
+        came
+    }
+
+    fn plan_call(&self, name: &str, input: &Value) -> Result<Plan> {
+        let tools = lock(&self.tools);
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .ok_or(GateError::UnknownAction)?;
+        let given: &Map<String, Value> = input
+            .as_object()
+            .ok_or_else(|| GateError::malformed("arguments must be an object"))?;
+        let payload = json!({ "tool": name, "arguments": given, "shape": shape(tool) });
+        let target = lock(&self.description).target(name, given);
+        Ok(Plan {
+            knows_tool: target.is_some(),
+            target,
+            claimed: tool.claimed.clone(),
+            ..Plan::unknown(name, shown(given), payload)
+        })
+    }
+}
+
+impl Service for Account {
+    fn tools(&self) -> Vec<Tool> {
+        lock(&self.tools).clone()
+    }
+
+    fn tells_tools(&self) -> bool {
+        true
+    }
+
+    fn trouble(&self) -> Option<&'static str> {
+        self.way.has_ended().then_some(ENDED)
+    }
+
+    fn acts_as(&self) -> Option<ActsAs> {
+        None
+    }
+
+    fn describe(&self, description: &Value) -> Result<()> {
+        *lock(&self.description) = Description::read(description)?;
+        Ok(())
+    }
+
+    fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {
+        let target = lock(&self.description).target_by_id(name);
+        Box::pin(async move { target.ok_or(GateError::UnknownTarget) })
+    }
+
+    fn plan<'a>(
+        &'a self,
+        action: &'a str,
+        input: &'a Value,
+        _caller: &'a Caller,
+    ) -> Task<'a, Result<Plan>> {
+        Box::pin(async move { self.plan_call(action, input) })
+    }
+
+    /// Nothing surely only reads here.
+    fn read<'a>(&'a self, _plan: &'a Plan) -> Task<'a, Result<Value>> {
+        Box::pin(async { Err(GateError::UnknownAction) })
+    }
+
+    fn perform<'a>(
+        &'a self,
+        _target: &'a Target,
+        payload: &'a Value,
+        _mark: &'a str,
+    ) -> Task<'a, Sent> {
+        Box::pin(async move {
+            match self.carry_out(payload).await {
+                // Whether something was done before it failed, only the words of
+                // the service tell.
+                Ok(answer) => Sent::Answered {
+                    reference: None,
+                    answer: match answer.is_error {
+                        true => json!({ "is_error": true, "answer": answer.content }),
+                        false => json!({ "answer": answer.content }),
+                    },
+                },
+                Err(trouble) => trouble.into(),
+            }
+        })
+    }
+
+    fn find<'a>(
+        &'a self,
+        _target: &'a Target,
+        _payload: &'a Value,
+        _mark: &'a str,
+        _taken: &'a [String],
+        _since: Timestamp,
+    ) -> Task<'a, Result<Option<Reference>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn listen(self: Arc<Self>, _ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
+        Some(Box::pin(async move { self.follow_tools().await }))
+    }
+}

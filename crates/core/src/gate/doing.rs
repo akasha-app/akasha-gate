@@ -407,6 +407,7 @@ impl Gate {
             content.payload = plan.payload;
             session.set_content(call.id, &content)?;
             call.known = known;
+            call.claimed = plan.claimed;
             name_anew(call, &content);
             call.planned = now;
             call.replan = None;
@@ -440,13 +441,14 @@ impl Gate {
                 (Some(known), Some(before)) => known.differs_from(before),
                 (known, before) => known.is_some() != before.is_some(),
             };
-            let grown = differs || plan.shows != content.shows;
+            let grown = differs || plan.claimed != call.claimed || plan.shows != content.shows;
             return self.settle(&call, |session, call| {
                 call.planned = now;
                 if !grown {
                     return session.save_call(call);
                 }
                 call.known = known;
+                call.claimed = plan.claimed;
                 let content = Content {
                     payload: plan.payload,
                     shows: plan.shows,
@@ -493,6 +495,7 @@ impl Gate {
             shows: content.shows,
             payload: content.payload,
             text_at: None,
+            claimed: Default::default(),
         };
         let answer = live.service.read(&plan).await;
         let now = self.now();
@@ -593,9 +596,7 @@ impl Gate {
         }
         let accounts = self.0.store.read(|session| session.accounts())?;
         match accounts.iter().find(|one| same(&one.connection)) {
-            Some(account) if self.connector(&account.kind).is_err() => {
-                Err(GateError::UnknownAction)
-            }
+            Some(account) if self.connector_of(account).is_err() => Err(GateError::UnknownAction),
             Some(_) => Err(GateError::ServiceUnreachable),
             None => Ok(None),
         }

@@ -5,7 +5,7 @@ use crate::call::{
 };
 use crate::event::{Event, EventKind};
 use crate::names::{CallId, Code};
-use akasha_gate_connector::service::{Reference, Target};
+use akasha_gate_connector::service::{Claimed, Reference, Target};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -62,6 +62,9 @@ pub(crate) struct Kept {
     pub tool: String,
     /// Unset where the connector does not know the tool.
     pub known: Option<Known>,
+    /// Empty in what an earlier version kept.
+    #[serde(default)]
+    pub claimed: Claimed,
     pub said: Said,
     pub stage: Stage,
     /// The hook that stopped it or kept its result back.
@@ -165,6 +168,7 @@ impl Kept {
                 shows: content.map(|content| content.shows.clone()),
                 ..known
             }),
+            claimed: self.claimed.clone(),
             earlier: self.earlier.map(CallId::from),
         }
     }

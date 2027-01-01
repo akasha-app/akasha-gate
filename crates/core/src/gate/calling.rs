@@ -1,6 +1,7 @@
 //! Calls as whoever makes them sees them.
 
 use super::{Gate, LISTED, lock, place_of};
+use crate::account::Tool;
 use crate::call::{AccountRef, CallView, Caller, Filter, Known, Request, State, Told};
 use crate::hash;
 use crate::hook::About;
@@ -272,15 +273,14 @@ impl Gate {
 
         let live = self.live(&account)?;
         let offered = live.offered(&account).into_iter();
-        let seems_to_read = offered
+        let Tool { reads_only, .. } = offered
             .map(|one| one.tool)
             .find(|one| one.name == tool)
             .ok_or_else(|| match live.service.lacks_for(&tool) {
                 Some(permission) => GateError::MissingPermission(permission.into()),
                 None => GateError::UnknownAction,
-            })?
-            .reads_only
-            == Some(true);
+            })?;
+        let seems_to_read = reads_only == Some(true);
         let is_limited = matches!(caller, Caller::Run { .. } | Caller::Ai { .. });
         if is_limited {
             self.spend(&subject, seems_to_read)?;
@@ -311,6 +311,7 @@ impl Gate {
             },
             tool,
             known,
+            claimed: plan.claimed,
             said,
             stage: Stage::Asking,
             hook: None,

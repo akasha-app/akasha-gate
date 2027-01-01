@@ -60,7 +60,10 @@ async fn page(
     let why = |error: GateError| format!("It failed: {error}");
     let said = match (given("state"), given("code"), given("failed")) {
         (Some(state), code, _) => {
-            let answer = code.map_or(SignInAnswer::Refused, SignInAnswer::Code);
+            let answer = code.map_or(SignInAnswer::Refused, |code| SignInAnswer::Code {
+                code,
+                issuer: given("iss"),
+            });
             match gate.finish_sign_in(&state, answer).await {
                 Ok(Some(_)) => "Connected. Go on at the terminal.".into(),
                 Ok(None) => "You refused it. Nothing is connected.".into(),
@@ -75,6 +78,7 @@ async fn page(
                 name: ACCOUNT.into(),
                 service: "github".into(),
                 person: None,
+                description: None,
                 replace: false,
             };
             match gate.begin_sign_in(new, "/github", Confirmed::by_the_person()) {

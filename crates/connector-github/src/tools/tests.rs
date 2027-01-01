@@ -14,6 +14,7 @@ fn theirs() -> Vec<Tool> {
             reads_only: tool["annotations"]["readOnlyHint"].as_bool(),
             schema: tool["inputSchema"].clone(),
             description: None,
+            claimed: Default::default(),
         })
         .collect()
 }
@@ -221,7 +222,7 @@ fn everything_that_is_sent_is_shown_in_full() {
     let given = press(json!({
         "body": "Dear Mika,\ntake 90 g", "issue_number": 12, "novel": { "deep": [true] },
     }));
-    let shown = shown(&given);
+    let shown = akasha_gate_connector::wording::shown(&given);
     for part in [
         "acme",
         "press",

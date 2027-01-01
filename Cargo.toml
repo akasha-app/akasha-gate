@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 age = "0.13.0"
 akasha-gate-connector = { path = "crates/connector" }
+akasha-gate-connector-described = { path = "crates/connector-described" }
 akasha-gate-connector-github = { path = "crates/connector-github" }
 akasha-gate-connector-mcp = { path = "crates/connector-mcp" }
 akasha-gate-connector-slack = { path = "crates/connector-slack" }
@@ -63,6 +64,7 @@ testing = ["dep:jiff", "dep:reqwest"]
 
 [dependencies]
 akasha-gate-connector.workspace = true
+akasha-gate-connector-described.workspace = true
 akasha-gate-connector-github.workspace = true
 akasha-gate-connector-slack.workspace = true
 akasha-gate-core.workspace = true

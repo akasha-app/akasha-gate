@@ -64,8 +64,8 @@ notifies is not known, nor is what Copilot does.
 
 Of any other tool nothing is known, and of a call of a known one neither where the
 tool no longer takes what it took, or is given something Gate was not built with.
-The call then reaches the hooks without `known`, whatever the server says of the
-tool itself.
+The call then reaches the hooks without `known`. What the server says of a tool
+itself reaches them as `claimed`, whether the tool is known or not.
 
 Who sees a private repository is looked up where the person may write; elsewhere
 it is unknown. For a public one, `reach` is `public` and counts nobody. A repository

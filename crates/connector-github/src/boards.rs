@@ -7,6 +7,7 @@ use super::{Hub, is_pull, or_unknown, parts, string};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::rest::Trouble;
 use akasha_gate_connector::service::{Plan, Reach, Reference, Target, Tool};
+use akasha_gate_connector::wording::shown;
 use jiff::civil::Date;
 use serde_json::{Value, json};
 
@@ -235,7 +236,7 @@ impl Hub {
             }
             _ => true,
         };
-        let mut shows = tools::shown(given);
+        let mut shows = shown(given);
         if method == "add_project_item" {
             let issue = self.added(given).await?;
             payload["link"] = issue["html_url"].clone();
@@ -259,6 +260,7 @@ impl Hub {
             payload,
             text_at: None,
             target: is_on_board.then_some(board.target),
+            claimed: Default::default(),
         })
     }
 

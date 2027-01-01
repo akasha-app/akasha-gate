@@ -60,7 +60,9 @@ mod support;
 pub mod testing;
 
 pub use akasha_gate_connector::error::{GateError, Result};
-pub use akasha_gate_connector::service::{ActsAs, Reach, Reference, SignedInAs, Target, Task, Who};
+pub use akasha_gate_connector::service::{
+    ActsAs, Claimed, Reach, Reference, SignedInAs, Target, Task, Who,
+};
 pub use akasha_gate_core::erase;
 pub use akasha_gate_core::{
     About, Account, AccountId, AccountRef, Ai, AiId, Answer, Asked, Asker, Author, Call, CallId,

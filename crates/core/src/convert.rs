@@ -6,7 +6,7 @@ use crate::event::EventKind;
 use crate::request::{Kept, KeptEvent, Stage, whose};
 use crate::store::{AIS, Account, CALLS_AND_EVENTS, ENDED_ACCOUNTS, Session, decode, encode, time};
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::{ActsAs, Reach, Reference, Target, Who};
+use akasha_gate_connector::service::{ActsAs, Claimed, Reach, Reference, Target, Who};
 use akasha_gate_vault::root;
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
@@ -224,6 +224,7 @@ fn requests(session: &Session, now: Timestamp) -> Result<()> {
                 shows: None,
                 text_at: None,
             }),
+            claimed: Claimed::default(),
             said: Said {
                 reason: request.reason,
                 key,

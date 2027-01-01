@@ -3,7 +3,7 @@
 
 mod support;
 
-use akasha_gate_connector::service::{Connector, Keys};
+use akasha_gate_connector::service::{Begun, Connector, Keys, Returned};
 use akasha_gate_core::Gate;
 use jiff::SignedDuration;
 use serde_json::{Value, json};
@@ -430,12 +430,16 @@ async fn a_token_an_account_uses_is_never_taken_back() {
     let keys = Keys(names.map(|(name, key)| (name.into(), key.into())).into());
     let guide = connector.guide().unwrap();
     let begun = guide.begin(&keys, BACK, "s1").await.unwrap();
-    let (_, code) = hub.allow(&begun.link);
-    let (keys, who) = begun.setup.finish(&code).await.unwrap();
+    let Begun::Allow { link, setup } = begun else {
+        panic!("nobody is asked for leave");
+    };
+    let (_, code) = hub.allow(&link);
+    let returned = Returned { code, issuer: None };
+    let (keys, who) = setup.finish(&returned).await.unwrap();
     assert_eq!(who, "");
-    assert!(!begun.setup.undo(&[Keys::default(), keys]).await.unwrap());
+    assert!(!setup.undo(&[Keys::default(), keys]).await.unwrap());
     assert_eq!(tokens(&hub).len(), 1);
-    assert!(begun.setup.undo(&[Keys::default()]).await.unwrap());
+    assert!(setup.undo(&[Keys::default()]).await.unwrap());
     assert!(tokens(&hub).is_empty());
 }
 

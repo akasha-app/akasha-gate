@@ -133,7 +133,8 @@ takes the program's word that the person agreed. So the program
 Gate tells which ways there are to connect each service: by signing in there or by
 keys the person has, which fields that takes, and whether the person has to say
 who they are. Where a service makes the person's app from a definition, Gate has
-that.
+that. Where it takes a [description](described.md), the program hands that over with
+the rest, and can give the account another one later, once the person agreed.
 
 The program asks Gate for a form, once the person agreed, and draws it on a page
 of its own. It gets the names of the fields and the path to post them to. **The
@@ -148,7 +149,11 @@ Gate answers by sending the browser on, never with what was typed:
   for its refusal, `why` holds it.
 - to the service, where the person signs in there. The service sends the browser
   to the page the program named, with a `state` and either a `code` or an
-  `error`. The program hands them to Gate, which then connects the account.
+  `error`, and often the service's name as `iss`. The program hands them to Gate, which
+  then connects the account. A service that says it gives its name is refused without
+  it.
+- to the page the program named, as after a form for keys, where the service asks for
+  no sign-in.
 
 A form for new keys, or to sign in again, leaves the account the same, and refuses
 the keys of another. What [the command](command.md#connecting) says of a setup, of replacing

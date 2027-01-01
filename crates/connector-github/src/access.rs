@@ -1,57 +1,30 @@
-//! The key an account is used with. Where the tokens of the person's app end
-//! after some hours, it is renewed before that, or as soon as GitHub takes the
-//! token no more.
-//!
-//! GitHub ends the tokens it renews at once, so what it answers must not be
-//! lost: the renewing goes on when nobody waits for it, and what came is in the
-//! vault before it is used. When Gate is killed in between, the sign-in is
-//! gone, and the person has to sign in again.
+//! The key an account is used with, which is renewed where the tokens of the
+//! person's app end after some hours.
 
 use super::GitHub;
 use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::renewing::{Door, ENDED, NOT_RENEWED, Renewing};
 use akasha_gate_connector::rest::{Answer, Rest, Trouble};
-use akasha_gate_connector::service::{Keys, Memory, Tool};
+use akasha_gate_connector::service::{Keys, Memory, Task, Tool};
 use akasha_gate_connector_mcp::{Line, Server};
 use jiff::{SignedDuration, Timestamp};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The one key of an account.
 const KEY: &str = "token";
 pub const TRADE: [&str; 3] = ["login", "oauth", "access_token"];
-/// The trouble of an account the person has to sign in to again.
-pub const ENDED: &str = "sign_in_ended";
-/// How long after it could not be kept a token is put into the vault again.
-const AGAIN: Duration = Duration::from_millis(500);
 /// Where GitHub says what a token may do.
 pub const SCOPES: &str = "x-oauth-scopes";
 /// The token may not do it.
 pub const NOT_IN_SCOPE: &str = "not_in_scope";
-/// GitHub did not renew it now, for a reason that can pass.
-const NOT_RENEWED: &str = "not_renewed";
-
-/// Whether something was refused because of the key alone, and nothing is known
-/// of what was asked for.
-pub fn is_about_the_key(trouble: &Trouble) -> bool {
-    matches!(trouble, Trouble::Refused(why) if ["unauthorized", ENDED, NOT_RENEWED].contains(why))
-}
-
 /// Whether one of these is among what GitHub granted.
 pub fn has_any(granted: &str, scopes: &[&str]) -> bool {
     let mut granted = granted.split(',').map(str::trim);
     granted.any(|one| scopes.contains(&one))
 }
-
-/// How long before its end a token is renewed. What is under way with it then
-/// takes less.
-const AHEAD: SignedDuration = SignedDuration::from_mins(5);
-/// A token GitHub does not take so soon after it was renewed is refused for
-/// another reason, and renewing it again would not help.
-const FRESH: Duration = Duration::from_secs(10 * 60);
 
 /// What the vault keeps under the name of the token: the token alone, or with
 /// all it takes to renew it. As one key, they are replaced at once.
@@ -121,29 +94,23 @@ impl Held {
             None => self.token.clone(),
         }
     }
-
-    fn ends_soon(&self) -> bool {
-        self.renewal
-            .as_ref()
-            .is_some_and(|renewal| Timestamp::now() + AHEAD >= renewal.ends)
-    }
 }
 
 /// The ways to GitHub with one token.
-struct Door {
+struct Ways {
+    github: GitHub,
     held: Held,
     rest: Rest,
     server: Server,
-    renewed: Option<Instant>,
 }
 
-impl Door {
-    fn open(github: &GitHub, held: Held, renewed: Option<Instant>) -> Result<Self> {
+impl Ways {
+    fn open(github: &GitHub, held: Held) -> Result<Self> {
         Ok(Self {
             rest: github.rest(&held.token)?,
             server: github.server(&held.token)?,
+            github: github.clone(),
             held,
-            renewed,
         })
     }
 
@@ -153,8 +120,60 @@ impl Door {
         Ok((line, tools))
     }
 
-    fn is_fresh(&self) -> bool {
-        self.renewed.is_some_and(|at| at.elapsed() < FRESH)
+    async fn renew(&self) -> Result<Self, Trouble> {
+        let renewal = self.held.renewal.as_ref().ok_or(Trouble::Refused(ENDED))?;
+        let Renewal {
+            client_id,
+            client_secret,
+            refresh_token,
+            ..
+        } = renewal;
+        let fields = [
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+        ];
+        let not_now = |_| Trouble::Refused(NOT_RENEWED);
+        let web = self.github.trade().map_err(not_now)?;
+        let given = match web.submit(&TRADE, &fields).await {
+            Ok(given) => given,
+            // GitHub knows no such app.
+            Err(Trouble::Refused("not_found")) => return Err(Trouble::Refused(ENDED)),
+            Err(Trouble::Refused(_)) => return Err(Trouble::Refused(NOT_RENEWED)),
+            Err(Trouble::Limited) => return Err(Trouble::Limited),
+            // What it was needed for has not left.
+            Err(_) => return Err(Trouble::NeverLeft),
+        };
+        // It is refused with the status of a success.
+        match given.body["error"].as_str() {
+            None => {}
+            Some("bad_refresh_token" | "incorrect_client_credentials") => {
+                return Err(Trouble::Refused(ENDED));
+            }
+            Some(_) => return Err(Trouble::Refused(NOT_RENEWED)),
+        }
+        let held = Held::given(&given.body, client_id, client_secret)
+            .map_err(|_| Trouble::Refused(NOT_RENEWED))?;
+        Self::open(&self.github, held).map_err(not_now)
+    }
+}
+
+impl Door for Ways {
+    fn ends(&self) -> Option<Timestamp> {
+        self.held.renewal.as_ref().map(|renewal| renewal.ends)
+    }
+
+    fn can_be_renewed(&self) -> bool {
+        self.held.renewal.is_some()
+    }
+
+    fn written(&self) -> String {
+        self.held.written()
+    }
+
+    fn renewed(&self) -> Task<'_, Result<Self, Trouble>> {
+        Box::pin(self.renew())
     }
 }
 
@@ -175,28 +194,10 @@ impl Ask<'_> {
     }
 }
 
-pub struct Access(Arc<Inner>);
-
-struct Inner {
-    github: GitHub,
-    /// Where tokens are given out.
-    web: Rest,
-    memory: Arc<dyn Memory>,
-    now: Mutex<Now>,
-    renewing: tokio::sync::Mutex<()>,
-    /// Whether it cannot be renewed any more.
-    has_ended: AtomicBool,
-    /// Whether GitHub did not take the token last. It is asked again all the
-    /// same, since nothing says that this stays so.
-    is_refused: AtomicBool,
+pub struct Access {
+    ways: Renewing<Ways>,
     /// What the token may do, as GitHub said it last with an answer.
     scopes: Mutex<Option<String>>,
-}
-
-struct Now {
-    door: Arc<Door>,
-    /// What the vault holds.
-    kept: String,
 }
 
 impl Access {
@@ -206,30 +207,22 @@ impl Access {
         scopes: Option<String>,
         memory: Arc<dyn Memory>,
     ) -> Result<Self> {
-        let door = Arc::new(Door::open(github, Held::of(keys)?, None)?);
-        let kept = keys.get(KEY).to_owned();
-        Ok(Self(Arc::new(Inner {
-            web: github.trade()?,
-            github: github.clone(),
-            memory,
-            now: Mutex::new(Now { door, kept }),
-            renewing: tokio::sync::Mutex::default(),
-            has_ended: AtomicBool::new(false),
-            is_refused: AtomicBool::new(false),
+        let ways = Ways::open(github, Held::of(keys)?)?;
+        Ok(Self {
+            ways: Renewing::new(KEY, ways, keys.get(KEY), memory),
             scopes: Mutex::new(scopes),
-        })))
+        })
     }
 
     /// Whether the person has to sign in again, as far as is known.
     pub fn has_ended(&self) -> bool {
-        self.0.has_ended.load(Ordering::SeqCst) || self.0.is_refused.load(Ordering::SeqCst)
+        self.ways.has_ended()
     }
 
     /// Whether the token may do one of these, unless GitHub has not said yet.
     pub fn may(&self, scopes: &[&str]) -> Option<bool> {
-        let granted = self.0.scopes();
-        let granted = granted.as_ref()?;
-        Some(has_any(granted, scopes))
+        let granted = self.scopes.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(has_any(granted.as_ref()?, scopes))
     }
 
     pub async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Answer, Trouble> {
@@ -259,177 +252,36 @@ impl Access {
     }
 
     async fn asked(&self, ask: Ask<'_>) -> Result<Answer, Trouble> {
-        let door = self.door().await?;
-        let came = ask.of(&door.rest).await;
-        let came = match self.instead_of(&door, came.as_ref().err()).await? {
-            Some(door) => ask.of(&door.rest).await,
+        let ways = self.ways.door().await?;
+        let came = ask.of(&ways.rest).await;
+        let came = match self.ways.instead_of(&ways, came.as_ref().err()).await? {
+            Some(ways) => ask.of(&ways.rest).await,
             None => came,
         };
-        self.0.note(&came);
+        self.ways.note(&came);
+        let scopes = came.as_ref().ok().and_then(|came| came.header(SCOPES));
+        if let Some(scopes) = scopes {
+            *self.scopes.lock().unwrap_or_else(PoisonError::into_inner) = Some(scopes.into());
+        }
         came
     }
 
     /// Opens a line to the server, with the tools it has now.
     pub async fn line(&self) -> Result<(Line, Vec<Tool>), Trouble> {
-        let door = self.door().await?;
-        let came = door.line().await;
-        match self.instead_of(&door, came.as_ref().err()).await? {
-            Some(door) => door.line().await,
+        let ways = self.ways.door().await?;
+        let came = ways.line().await;
+        match self.ways.instead_of(&ways, came.as_ref().err()).await? {
+            Some(ways) => ways.line().await,
             None => came,
         }
     }
 
     /// Whether another token can have come, or can come, in the place of one.
     pub fn renews(&self) -> bool {
-        self.0.door().held.renewal.is_some()
+        self.ways.current().can_be_renewed()
     }
 
     pub fn path_of(&self, address: &str) -> Option<Vec<String>> {
-        self.0.door().rest.path_of(address)
-    }
-
-    async fn door(&self) -> Result<Arc<Door>, Trouble> {
-        if self.0.has_ended.load(Ordering::SeqCst) {
-            return Err(Trouble::Refused(ENDED));
-        }
-        let door = self.0.door();
-        match door.held.ends_soon() && !door.is_fresh() {
-            true => self.renew(door).await,
-            false => Ok(door),
-        }
-    }
-
-    /// What to ask again with, where GitHub did not take the token: then it did
-    /// nothing yet.
-    async fn instead_of(
-        &self,
-        door: &Arc<Door>,
-        trouble: Option<&Trouble>,
-    ) -> Result<Option<Arc<Door>>, Trouble> {
-        let is_over = trouble == Some(&Trouble::Refused("unauthorized"));
-        match is_over && door.held.renewal.is_some() && !door.is_fresh() {
-            true => self.renew(Arc::clone(door)).await.map(Some),
-            false => Ok(None),
-        }
-    }
-
-    /// Brings what comes in the place of this one.
-    async fn renew(&self, old: Arc<Door>) -> Result<Arc<Door>, Trouble> {
-        let (tell, told) = tokio::sync::oneshot::channel();
-        let inner = Arc::clone(&self.0);
-        let work = Box::pin(async move {
-            let _ = tell.send(inner.renew(&old).await);
-            // What the vault holds is worth nothing any more, and a stop waits
-            // for this.
-            loop {
-                let is_over = inner.keep(&mut inner.now());
-                if is_over {
-                    break;
-                }
-                tokio::time::sleep(AGAIN).await;
-            }
-        });
-        self.0
-            .memory
-            .see_through(work)
-            .map_err(|_| Trouble::NeverLeft)?;
-        told.await.unwrap_or(Err(Trouble::NeverLeft))
-    }
-}
-
-impl Inner {
-    fn now(&self) -> MutexGuard<'_, Now> {
-        self.now.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn door(&self) -> Arc<Door> {
-        Arc::clone(&self.now().door)
-    }
-
-    /// Puts the token into the vault, and says whether that is over. It is not
-    /// where the vault takes nothing now.
-    fn keep(&self, now: &mut Now) -> bool {
-        let written = now.door.held.written();
-        if now.kept != written {
-            match self.memory.renew(KEY, &now.kept, &written) {
-                // Others came in its place, or are to.
-                Ok(()) | Err(GateError::UnknownAccount | GateError::NotRunning) => {
-                    now.kept = written;
-                }
-                Err(_) => return false,
-            }
-        }
-        true
-    }
-
-    fn scopes(&self) -> MutexGuard<'_, Option<String>> {
-        self.scopes.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn note(&self, came: &Result<Answer, Trouble>) {
-        let scopes = came.as_ref().ok().and_then(|came| came.header(SCOPES));
-        if let Some(scopes) = scopes {
-            *self.scopes() = Some(scopes.into());
-        }
-        let is_refused = match came {
-            Ok(_) => false,
-            Err(Trouble::Refused(why)) => *why == "unauthorized",
-            Err(_) => return,
-        };
-        self.is_refused.store(is_refused, Ordering::SeqCst);
-    }
-
-    fn end(&self) -> Trouble {
-        self.has_ended.store(true, Ordering::SeqCst);
-        Trouble::Refused(ENDED)
-    }
-
-    async fn renew(&self, old: &Arc<Door>) -> Result<Arc<Door>, Trouble> {
-        let _alone = self.renewing.lock().await;
-        let now = self.door();
-        if !Arc::ptr_eq(&now, old) {
-            return Ok(now);
-        }
-        let Some(renewal) = old.held.renewal.as_ref() else {
-            return Ok(now);
-        };
-        if self.has_ended.load(Ordering::SeqCst) {
-            return Err(Trouble::Refused(ENDED));
-        }
-        let Renewal {
-            client_id,
-            client_secret,
-            refresh_token,
-            ..
-        } = renewal;
-        let fields = [
-            ("client_id", client_id.as_str()),
-            ("client_secret", client_secret),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-        ];
-        let given = match self.web.submit(&TRADE, &fields).await {
-            Ok(given) => given,
-            // GitHub knows no such app.
-            Err(Trouble::Refused("not_found")) => return Err(self.end()),
-            Err(Trouble::Refused(_)) => return Err(Trouble::Refused(NOT_RENEWED)),
-            Err(Trouble::Limited) => return Err(Trouble::Limited),
-            // What it was needed for has not left.
-            Err(_) => return Err(Trouble::NeverLeft),
-        };
-        // It is refused with the status of a success.
-        match given.body["error"].as_str() {
-            None => {}
-            Some("bad_refresh_token" | "incorrect_client_credentials") => return Err(self.end()),
-            Some(_) => return Err(Trouble::Refused(NOT_RENEWED)),
-        }
-        let held = Held::given(&given.body, client_id, client_secret)
-            .map_err(|_| Trouble::Refused(NOT_RENEWED))?;
-        let door = Door::open(&self.github, held, Some(Instant::now()));
-        let door = Arc::new(door.map_err(|_| Trouble::Refused(NOT_RENEWED))?);
-        let mut now = self.now();
-        now.door = Arc::clone(&door);
-        self.keep(&mut now);
-        Ok(door)
+        self.ways.current().rest.path_of(address)
     }
 }

@@ -1,10 +1,11 @@
 //! What the person asks of a running Gate by its command, and how a request is
 //! written.
 
-use crate::gate::Gate;
+use crate::gate::{Allowing, Gate};
 use crate::store::Account;
 use crate::{CallId, Filter, LedgerFilter, NewAccount};
 use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::service::Returned;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -35,7 +36,7 @@ const OPERATIONS: &[Operation] = &[
         &["account", "back"],
         &["kind", "keys", "replace", "again"],
     ),
-    operation("set-up-done", &["state"], &["code", "refused"]),
+    operation("set-up-done", &["state"], &["code", "issuer", "refused"]),
     operation("rekey", &["account"], &["keys"]),
     operation("disconnect", &["account"], &[]),
     operation("requests", &[], &["state", "limit"]),
@@ -147,6 +148,7 @@ impl Asked {
             name: self.need("account")?.into(),
             service: service.into(),
             person: self.text("person").map(Into::into),
+            description: None,
             replace: self.flag("replace"),
         })
     }
@@ -187,7 +189,7 @@ impl Gate {
                 let (name, back) = (asked.need("account")?, asked.need("back")?);
                 let of = |account: &Account| account.name == name;
                 let allowing = self.set_up_again(of, &asked.keys(), back).await?;
-                Ok(json!({ "link": allowing.link, "until": allowing.until }))
+                Ok(allowed(allowing))
             }
             "set-up" => {
                 let kind = match asked.text("kind") {
@@ -196,15 +198,18 @@ impl Gate {
                 };
                 let (new, back) = (asked.new_account(kind)?, asked.need("back")?);
                 let allowing = self.set_up(&new, &asked.keys(), back).await?;
-                Ok(json!({ "link": allowing.link, "until": allowing.until }))
+                Ok(allowed(allowing))
             }
             "set-up-done" => {
-                let code = match (asked.text("code"), asked.text("refused")) {
-                    (Some(code), None) => Some(code),
+                let returned = match (asked.text("code"), asked.text("refused")) {
+                    (Some(code), None) => Some(Returned {
+                        code: code.into(),
+                        issuer: asked.text("issuer").map(Into::into),
+                    }),
                     (None, Some(_)) => None,
                     _ => return Err(GateError::malformed("give either code or refused")),
                 };
-                let account = self.finish_setup(asked.need("state")?, code).await?;
+                let account = self.finish_setup(asked.need("state")?, returned).await?;
                 Ok(account.map_or_else(|| json!({}), connected))
             }
             "rekey" => {
@@ -254,6 +259,13 @@ impl Gate {
             }
             _ => Err(GateError::malformed("unknown operation; see --help")),
         }
+    }
+}
+
+fn allowed(allowing: Allowing) -> Value {
+    match allowing {
+        Allowing::At { link, until } => json!({ "link": link, "until": until }),
+        Allowing::NotNeeded(account) => connected(*account),
     }
 }
 

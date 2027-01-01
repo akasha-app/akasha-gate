@@ -3,13 +3,15 @@
 //!
 //! A ticket is held in memory alone, and only as a digest.
 
-use super::setting_up::{LASTS, digest};
+use super::setting_up::{Allowing, LASTS, digest};
 use super::{Gate, lock};
 use crate::connecting::{Came, Confirmed, NewAccount, Redeemed, SignInAnswer, Ticket, Wanted};
 use crate::names::AccountId;
 use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::service::Connector;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(super) struct Issued {
     secret: [u8; 32],
@@ -31,12 +33,12 @@ impl Gate {
             Wanted::Keys(new) => self.check_new(new)?.keys(),
             Wanted::SignInAgain(id) => {
                 let account = self.kept(|account| is(account, id))?;
-                let connector = self.connector(&account.kind)?;
+                let connector = self.connector_of(&account)?;
                 self.guide_again(connector.as_ref())?.keys()
             }
             Wanted::Rekey(id) => {
                 let account = self.kept(|account| is(account, id))?;
-                self.connector(&account.kind)?.keys()
+                self.connector_of(&account)?.keys()
             }
         };
         let secret = crate::random::<32>();
@@ -86,12 +88,10 @@ impl Gate {
                     }
                 }
                 Ok(match wanted {
-                    Wanted::SignIn(new) => {
-                        Came::AllowAt(gate.set_up(&new, &given, &to).await?.link)
-                    }
+                    Wanted::SignIn(new) => came_of(gate.set_up(&new, &given, &to).await?),
                     Wanted::SignInAgain(id) => {
                         let of = |account: &_| is(account, &id);
-                        Came::AllowAt(gate.set_up_again(of, &given, &to).await?.link)
+                        came_of(gate.set_up_again(of, &given, &to).await?)
                     }
                     Wanted::Keys(new) => {
                         Came::Connected(gate.connect(&new, &given).await?.connection.into())
@@ -115,11 +115,7 @@ impl Gate {
     ) -> Result<Option<AccountId>> {
         let (gate, state) = (self.clone(), state.to_owned());
         self.see_through(async move {
-            let code = match answer {
-                SignInAnswer::Code(code) => Some(code),
-                SignInAnswer::Refused => None,
-            };
-            let account = gate.finish_setup(&state, code.as_deref()).await?;
+            let account = gate.finish_setup(&state, answer.returned()).await?;
             Ok(account.map(|account| account.connection.into()))
         })
         .await
@@ -151,14 +147,18 @@ impl Gate {
         is_done.await.unwrap_or(Err(GateError::NotRunning))
     }
 
-    fn check_new(
-        &self,
-        new: &NewAccount,
-    ) -> Result<&std::sync::Arc<dyn akasha_gate_connector::service::Connector>> {
+    fn check_new(&self, new: &NewAccount) -> Result<Arc<dyn Connector>> {
         super::accounts::check_name(&new.name)?;
-        let connector = self.connector(&new.service)?;
+        let connector = self.connector_with(&new.service, new.description.as_ref())?;
         self.check_vacant(&new.name, connector.as_ref(), new.replace)?;
         Ok(connector)
+    }
+}
+
+fn came_of(allowing: Allowing) -> Came {
+    match allowing {
+        Allowing::At { link, .. } => Came::AllowAt(link),
+        Allowing::NotNeeded(account) => Came::Connected(account.connection.into()),
     }
 }
 

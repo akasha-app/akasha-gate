@@ -36,9 +36,9 @@ written anew is worked out again, and the hooks after it see only the new one.
   again, and has to be the same.
 - Where it takes longer than a minute from the question to the act, Gate looks
   again. If the call would now go elsewhere, reach more people or notify
-  somebody else, or if something else or less is known of it, all hooks are asked
-  anew, in a new `round`. A reading that is none any more is not carried out. The same happens
-  when Gate starts with other hooks than before.
+  somebody else, or if something else or less is known of it, or the service claims something
+  else of the tool, all hooks are asked anew, in a new `round`. A reading that is none any
+  more is not carried out. The same happens when Gate starts with other hooks than before.
 - A hook of the program that runs Gate can take days, and hears when its answer
   is no longer wanted. It can use Gate while it is asked.
 
@@ -99,6 +99,7 @@ About a call it also has:
 | `tool`, `arguments` | What is called |
 | `said` | What whoever called says about it, which nobody checked: `reason`, `key`, `goes_on`, `until` |
 | `known` | What the connector knows, below, or null where it does not know the tool at all |
+| `claimed` | What the service says of the tool, its `title` and whether it `reads_only`, each null where it says nothing. **Nobody checked it**, and it never stands in `known` |
 | `earlier` | The same call made before, when that one may have been done |
 | `outcome`, `result` | For `result` only: `done`, and what came back |
 

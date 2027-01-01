@@ -465,6 +465,7 @@ impl Workspace {
             payload: json!({ "channel": target.id, "thread": thread, "text": text }),
             text_at: Some("/text".into()),
             target: Some(Target { thread, ..target }),
+            claimed: Default::default(),
         })
     }
 
@@ -562,6 +563,7 @@ impl Workspace {
             shows: String::new(),
             payload,
             text_at: None,
+            claimed: Default::default(),
         })
     }
 
@@ -840,8 +842,8 @@ impl Service for Workspace {
         ]
     }
 
-    fn acts_as(&self) -> ActsAs {
-        ActsAs::App
+    fn acts_as(&self) -> Option<ActsAs> {
+        Some(ActsAs::App)
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {

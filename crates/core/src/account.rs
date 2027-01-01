@@ -5,6 +5,7 @@ use akasha_gate_connector::service::SignedInAs;
 pub use akasha_gate_connector::service::Tool;
 use jiff::Timestamp;
 use serde::Serialize;
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Account {
@@ -21,6 +22,9 @@ pub struct Account {
     pub trouble: Option<Code>,
     /// The tool that reads what is said where things arrive from.
     pub reading: Option<String>,
+    /// What the person wrote of a service Gate has no code for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Value>,
     /// When it was disconnected, or another took its place. Only `id`, `name`
     /// and `service` say something then.
     #[serde(skip_serializing_if = "Option::is_none")]

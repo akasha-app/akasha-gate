@@ -68,6 +68,7 @@ name = "akasha-gate"
 version = "0.0.0"
 dependencies = [
  "akasha-gate-connector",
+ "akasha-gate-connector-described",
  "akasha-gate-connector-github",
  "akasha-gate-connector-slack",
  "akasha-gate-core",
@@ -104,6 +105,23 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "akasha-gate-connector-described"
+version = "0.0.0"
+dependencies = [
+ "akasha-gate-connector",
+ "akasha-gate-connector-mcp",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "jiff",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -3313,6 +3331,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ pub mod hub;
 pub mod log;
 pub mod shelf;
 pub mod slack;
+pub mod wall;
 pub mod web;
 
 use akasha_gate_connector::error::{GateError, Result};
