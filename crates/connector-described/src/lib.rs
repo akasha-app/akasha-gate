@@ -59,6 +59,9 @@ const SHIPPED: [(&str, &str); 5] = [
     ("slite", include_str!("../descriptions/slite.json")),
 ];
 
+/// Google gives a person only keys that end within about an hour.
+const WITHOUT_LASTING_KEYS: [&str; 2] = ["gmail", "google_calendar"];
+
 /// How often Gate asks which tools there are, and how soon again where there
 /// was no answer.
 const PACE: Duration = Duration::from_secs(60 * 60);
@@ -136,6 +139,10 @@ impl Connector for Described {
 
     fn keys(&self) -> &'static [&'static str] {
         &[KEY]
+    }
+
+    fn has_lasting_keys(&self) -> bool {
+        !WITHOUT_LASTING_KEYS.contains(&self.kind)
     }
 
     fn takes_description(&self) -> bool {

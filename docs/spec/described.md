@@ -117,8 +117,9 @@ browser. Where no program can register there by itself, the sign-in is refused w
 page of the program as the address to come back to, says `own` in the description, and
 gives its `client_id` and its `client_secret`.
 
-Where a service hands out keys, such a key connects the account as well. A server that
-asks for no sign-in is connected at once.
+Where a service hands out keys, such a key connects the account as well. That
+way is not offered for the two of Google, whose keys end within about an hour. A server
+that asks for no sign-in is connected at once.
 
 Gate asks for the permissions the description names, or else those the server names,
 and renews the sign-in by itself where the service lets it. For that the vault keeps the

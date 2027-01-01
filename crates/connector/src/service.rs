@@ -35,6 +35,11 @@ pub trait Connector: Send + Sync {
     /// The names of the keys an account of this kind needs.
     fn keys(&self) -> &'static [&'static str];
 
+    /// Whether the person can get such keys there that last.
+    fn has_lasting_keys(&self) -> bool {
+        true
+    }
+
     /// Whether these keys leave open who the person is, who then has to say so.
     fn needs_person(&self) -> bool {
         false
