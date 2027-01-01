@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use support::github::{Hub, TOKEN};
+use support::wall::Wall;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -773,6 +774,25 @@ async fn a_program_brings_a_stand_in_for_github() {
     let account = hub.connect(&gate, "hub", TOKEN).await.unwrap();
     let press = gate.target(&account, "acme/press").await.unwrap();
     assert_eq!(press.unwrap().id, "repo:3");
+    gate.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_has_a_described_service_stand_on_its_own_machine() {
+    let (dir, wall) = (tempfile::tempdir().unwrap(), Wall::open().await);
+    let token = "fictional-token-of-rin";
+    wall.room().tokens.push(token.into());
+    let port = wall.at.rsplit(':').next().unwrap().parse().unwrap();
+    let linear = testing::Described::at("linear", port);
+    assert_eq!(linear.connector().service(), "linear");
+    let gate = Gate::start(Settings {
+        connectors: vec![linear.connector()],
+        ..settings(dir.path(), given(), &Board::new())
+    });
+    let gate = gate.await.unwrap();
+    let account = linear.connect(&gate, "plans", token).await.unwrap();
+    let tools = gate.tools(&account).unwrap();
+    assert!(tools.iter().any(|tool| tool.name == "pin"));
     gate.stop().await;
 }
 
