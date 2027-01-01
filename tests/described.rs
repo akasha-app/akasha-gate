@@ -297,7 +297,7 @@ async fn a_key_the_person_has_is_taken_as_well() {
 #[tokio::test]
 async fn a_sign_in_is_renewed_until_the_service_ends_it_and_then_the_person_signs_in_again() {
     let town = town().await;
-    town.wall.room().lasts = 1;
+    town.wall.room().lasts = Some(1);
     town.sign_in(town.wall.description()).await;
     let id = town.gate.accounts().remove(0).id;
     let first = town.wall.room().tokens.clone();
@@ -310,7 +310,7 @@ async fn a_sign_in_is_renewed_until_the_service_ends_it_and_then_the_person_sign
     assert_eq!(town.call("list_pins", json!({})).await["state"], "done");
 
     // It is used on after a stop as well.
-    town.wall.room().lasts = 86_400;
+    town.wall.room().lasts = Some(86_400);
     let town = town.stop_and_start().await;
     assert_eq!(town.call("list_pins", json!({})).await["state"], "done");
 
@@ -344,6 +344,18 @@ async fn a_key_that_is_refused_only_for_a_call_is_renewed_as_well() {
     town.wall.end_every_sign_in();
     assert_eq!(town.call("pin", note()).await["state"], "failed");
     assert_eq!(town.trouble().unwrap(), "sign_in_ended");
+}
+
+#[tokio::test]
+async fn a_key_of_which_nobody_says_how_long_it_lasts_is_renewed_as_often_as_it_ends() {
+    let town = town().await;
+    town.wall.room().lasts = None;
+    town.sign_in(town.wall.description()).await;
+    for _ in 0..3 {
+        town.wall.room().tokens.clear();
+        assert_eq!(town.call("list_pins", json!({})).await["state"], "done");
+        assert_eq!(town.trouble(), None);
+    }
 }
 
 #[tokio::test]
