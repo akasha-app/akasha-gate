@@ -103,7 +103,7 @@ at the service; the person does that there.
 | Operation | Answer |
 | --- | --- |
 | `status` | `running`, `version`, `accounts`, `hooks` in the order in which they are asked, `receivers`, how many calls are `waiting`, and `broken`, what of Gate's own work ended by a defect until the next start |
-| `accounts` | `accounts`, each with `id`, `name`, `service`, whom Gate `signed_in` as, `listening`, `trouble`, null or a code, the tool for `reading` where its events come from, and the `description` the person wrote of its service |
+| `accounts` | `accounts`, each with `id`, `name`, `service`, whom Gate `signed_in` as, whether Gate is `listening` there now, whether it ever does, as `tells_news`, `trouble`, null or a code, the tool for `reading` where its events come from, and the `description` the person wrote of its service |
 | `connect`, `set-up-done`, `rekey` | `account` with its `name` and whom Gate `signed_in` as. After `refused` nothing |
 | `disconnect` | `removed`, the name |
 | `set-up` | `link`, and `until`, when the setup lapses. Where the service asks for no sign-in, `account`, which is connected already |

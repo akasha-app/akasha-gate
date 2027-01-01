@@ -307,6 +307,11 @@ pub trait Service: Send + Sync {
         None
     }
 
+    /// Whether things arrive from the service as it is connected now.
+    fn tells_news(&self) -> bool {
+        true
+    }
+
     /// Holds the connection that things arrive over, for as long as the
     /// future is kept.
     fn listen(self: Arc<Self>, _ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {

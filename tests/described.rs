@@ -666,11 +666,13 @@ async fn a_watch_is_begun_and_ended_by_describing_the_account_anew() {
     assert_eq!(town.looks(), 0);
     let account = town.gate.accounts().remove(0);
     assert!(!account.listening);
+    assert!(!account.tells_news);
 
     let id = account.id;
     let description = watched(&town.wall);
     town.gate.describe(&id, description, yes()).await.unwrap();
     listens(&town.gate).await;
+    assert!(town.gate.accounts()[0].tells_news);
     town.wall.room().pins.push(pin(2, "open"));
     arrival(&town.gate, |one| one["body"]["item"]["id"] == "2").await;
     assert_eq!(arrivals(&town.gate).await.len(), 1);
@@ -681,6 +683,7 @@ async fn a_watch_is_begun_and_ended_by_describing_the_account_anew() {
         (!town.gate.accounts()[0].listening).then_some(())
     })
     .await;
+    assert!(!town.gate.accounts()[0].tells_news);
     let looks = town.looks();
     a_while().await;
     assert_eq!(town.looks(), looks);
