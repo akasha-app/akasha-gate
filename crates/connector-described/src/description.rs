@@ -23,12 +23,33 @@ pub struct Description {
     pub address: Url,
     #[serde(default)]
     pub client: Client,
+    /// The permissions Gate asks for, in the place of those the service names.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// What else this service wants to be told where the person gives the leave.
+    #[serde(default)]
+    pub authorize: BTreeMap<String, String>,
     /// By the name of the tool.
     #[serde(default)]
     tools: BTreeMap<String, Meaning>,
     /// How Gate finds out what is new there.
     pub watch: Option<Watch>,
 }
+
+/// What Gate itself says where the person gives the leave.
+const SAID_BY_GATE: [&str; 11] = [
+    "response_type",
+    "response_mode",
+    "client_id",
+    "redirect_uri",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+    "resource",
+    "scope",
+    "request",
+    "request_uri",
+];
 
 /// As whom Gate asks the service for the leave of the person.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -161,6 +182,13 @@ impl Description {
         {
             return Err(GateError::malformed(
                 "a target cannot be an argument with a colon in its name",
+            ));
+        }
+        // They would take the place of what keeps the sign-in safe.
+        let mut others = description.authorize.keys();
+        if others.any(|name| SAID_BY_GATE.contains(&name.as_str())) {
+            return Err(GateError::malformed(
+                "authorize names something Gate says itself",
             ));
         }
         let address = &description.address;
@@ -301,6 +329,8 @@ mod tests {
                     "tools": { "pin": { "target": "wall", "secret-field": true } } }),
             json!({ "address": "https://mcp.example/mcp",
                     "tools": { "pin": { "target": "wall:secret" } } }),
+            json!({ "address": "https://mcp.example/mcp",
+                    "authorize": { "redirect_uri": "https://secret.example" } }),
             watching("minutes", json!(0)),
             watching("id", json!("secret")),
             watching("kind", Value::Null),

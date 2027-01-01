@@ -1,0 +1,29 @@
+{
+  "address": "https://calendarmcp.googleapis.com/mcp/v1self",
+  "client": "own",
+  "scopes": [
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    "https://www.googleapis.com/auth/calendar.events.freebusy",
+    "https://www.googleapis.com/auth/calendar.events.readonly",
+    "https://www.googleapis.com/auth/calendar.events"
+  ],
+  "authorize": { "access_type": "offline", "prompt": "consent" },
+  "tools": {
+    "create_event": { "target": "calendarId" },
+    "update_event": { "target": "calendarId" },
+    "respond_to_event": { "target": "calendarId" }
+  },
+  "watch": {
+    "tool": "list_events",
+    "arguments": { "pageSize": 250 },
+    "minutes": 5,
+    "items": "/events",
+    "kind": "appointment",
+    "id": "/id",
+    "changed": "/updated",
+    "title": "/summary",
+    "state": "/status",
+    "text": "/description",
+    "link": "/htmlLink"
+  }
+}

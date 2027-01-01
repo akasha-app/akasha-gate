@@ -239,6 +239,72 @@ mod tests {
         (look.changes.into_iter().map(|one| one.id).collect(), seen)
     }
 
+    /// Answers in the shape the services document, or as Google's servers say it
+    /// of their tools to anybody.
+    #[test]
+    fn what_the_descriptions_that_come_with_gate_watch_is_read_from_what_is_documented() {
+        let mail = json!({ "threads": [{
+            "id": "t1", "messageCount": 2, "viewUrl": "https://mail.example/t1",
+            "messages": [{ "id": "m2", "date": "2027-01-08T03:00:00Z", "sender": "mika@pottery.example",
+                           "subject": "The kiln", "snippet": "It is dry.", "labelIds": ["INBOX"] }],
+        }] });
+        let calendar = json!({ "events": [{
+            "id": "e1", "summary": "Firing", "status": "confirmed", "description": "Bring clay.",
+            "updated": "2027-01-08T03:00:00Z", "htmlLink": "https://calendar.example/e1",
+        }] });
+        let now: Timestamp = "2027-01-08T03:01:00Z".parse().unwrap();
+        for (kind, answer, seen) in [
+            (
+                "gmail",
+                mail,
+                json!([
+                    "mail",
+                    "t1",
+                    "The kiln",
+                    null,
+                    "It is dry.",
+                    "mika@pottery.example",
+                    "https://mail.example/t1"
+                ]),
+            ),
+            (
+                "google_calendar",
+                calendar,
+                json!([
+                    "appointment",
+                    "e1",
+                    "Firing",
+                    "confirmed",
+                    "Bring clay.",
+                    null,
+                    "https://calendar.example/e1"
+                ]),
+            ),
+        ] {
+            let all = crate::all();
+            let description = all.iter().find(|one| one.kind == kind).unwrap();
+            let description = description.description.as_ref().unwrap();
+            let watch = description.watch.as_ref().unwrap();
+            let look = |before, answer| compare(watch, before, answer, None, now).unwrap();
+            // An empty list is left out.
+            let nothing = json!({});
+            let (_, empty) = look(None, &nothing);
+            let change = look(Some(empty), &answer).0.changes.remove(0);
+            let item = &change.item;
+            let found = json!([
+                item.kind,
+                item.id,
+                item.title,
+                item.state,
+                change.text,
+                change.user_name,
+                change.link
+            ]);
+            assert_eq!(found, seen);
+            assert_eq!(change.at.to_string(), "2027-01-08T03:00:00Z");
+        }
+    }
+
     #[test]
     fn a_stop_before_everything_is_noted_loses_no_change() {
         let (found, first) = look(None, "open");

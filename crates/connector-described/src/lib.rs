@@ -6,10 +6,20 @@
 //! code can find out stays unknown: what a tool does, who sees it, what became
 //! of a call whose answer was lost, and who signed in.
 //!
-//! Nothing here was tried against a service. Of Linear it was read in its
-//! documentation and in what it says to anybody: where the server is, and that
-//! a client can register there by itself. Its tools are shown only to who signed
-//! in, so that its description names no target and no watch.
+//! Nothing here was tried against a service: no sign-in, no call and no watch.
+//! What follows was read on 2027-01-01 in their documentation and in what their
+//! servers say to anybody.
+//!
+//! - Linear, ClickUp and Slite let a client register by itself. Their tools are
+//!   shown only to who signed in. ClickUp documents the arguments its targets are
+//!   named by. Neither its documentation nor that of Slite says what a list looks
+//!   like, and that of Linear does not name the arguments, so that there is no watch
+//!   of any of them, and no target in Linear and Slite.
+//! - Google lets no client register by itself. Its servers show their tools to
+//!   anybody, with what they take and give back. Whether its sign-in takes the name
+//!   of the server as the `resource` is not documented. Of its two addresses the one
+//!   is used that does without asking the person back, which Gate cannot answer; it
+//!   sends no mail.
 
 mod access;
 mod description;
@@ -37,7 +47,16 @@ use std::time::Duration;
 use tokio::sync::watch;
 use watching::Watching;
 
-const SHIPPED: [(&str, &str); 1] = [("linear", include_str!("../descriptions/linear.json"))];
+const SHIPPED: [(&str, &str); 5] = [
+    ("linear", include_str!("../descriptions/linear.json")),
+    ("gmail", include_str!("../descriptions/gmail.json")),
+    (
+        "google_calendar",
+        include_str!("../descriptions/google_calendar.json"),
+    ),
+    ("clickup", include_str!("../descriptions/clickup.json")),
+    ("slite", include_str!("../descriptions/slite.json")),
+];
 
 /// How often Gate asks which tools there are, and how soon again where there
 /// was no answer.

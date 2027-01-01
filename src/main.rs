@@ -28,7 +28,8 @@ Run it:
 
 You:
   connect ACCOUNT          sign in; asks for the keys. --person MEMBER for Slack,
-                           --kind github for GitHub, --kind linear for Linear
+                           --kind github for GitHub, or --kind with linear,
+                           gmail, google_calendar, clickup or slite
   set-up ACCOUNT BACK      begin to sign in; asks for what the service wants to begin
                            with and answers with a link to allow it. The service sends
                            the browser to the address BACK. --kind as above

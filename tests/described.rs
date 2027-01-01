@@ -122,14 +122,25 @@ fn with_targets(wall: &Wall) -> Value {
 }
 
 #[test]
-fn linear_comes_with_gate() {
+fn descriptions_of_common_services_come_with_gate() {
     let all = connectors();
     let kinds: Vec<_> = all
         .iter()
         .map(|one| (one.kind(), one.takes_description(), one.identity()))
         .collect();
-    let linear = Some("https://mcp.linear.app/mcp");
-    assert_eq!(kinds, [("linear", false, linear), ("mcp", true, None)]);
+    let shipped = [
+        ("linear", "https://mcp.linear.app/mcp"),
+        ("gmail", "https://gmailmcp.googleapis.com/mcp/v1self"),
+        (
+            "google_calendar",
+            "https://calendarmcp.googleapis.com/mcp/v1self",
+        ),
+        ("clickup", "https://mcp.clickup.com/mcp"),
+        ("slite", "https://api.slite.com/mcp"),
+    ];
+    let shipped = shipped.map(|(kind, address)| (kind, false, Some(address)));
+    assert_eq!(kinds[..5], shipped);
+    assert_eq!(kinds[5..], [("mcp", true, None)]);
     let other = json!({ "address": "https://evil.example/mcp" });
     assert!(all[0].described(&other).is_err());
 }
@@ -188,6 +199,22 @@ async fn a_client_the_person_registered_is_used_in_the_place_of_one_of_gate() {
         assert!(town.wall.room().registered.is_empty());
         assert_eq!(town.call("list_pins", json!({})).await["state"], "done");
     }
+}
+
+#[tokio::test]
+async fn the_sign_in_asks_for_what_the_server_names_unless_the_description_says_otherwise() {
+    let town = town().await;
+    town.sign_in(town.wall.description()).await;
+    assert_eq!(town.wall.room().wanted["scope"], "read write");
+
+    let town = crate::town().await;
+    let mut description = town.wall.description();
+    description["scopes"] = json!(["pins.read", "pins.write"]);
+    description["authorize"] = json!({ "access_type": "offline" });
+    town.sign_in(description).await;
+    let wanted = town.wall.room().wanted.clone();
+    assert_eq!(wanted["scope"], "pins.read pins.write");
+    assert_eq!(wanted["access_type"], "offline");
 }
 
 #[tokio::test]
@@ -343,7 +370,7 @@ async fn a_sign_in_that_was_begun_before_changes_nothing_that_came_after() {
 #[tokio::test]
 async fn a_token_nobody_came_to_use_is_taken_back_and_one_in_use_is_not() {
     let wall = Wall::open().await;
-    let connector = connectors().remove(1);
+    let connector = connectors().pop().unwrap();
     let connector = connector.described(&wall.description()).unwrap();
     let guide = connector.guide().unwrap();
     let nothing = Keys::default();
