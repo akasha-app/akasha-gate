@@ -789,13 +789,8 @@ async fn what_a_program_started_ends_with_it_when_nobody_waits_for_its_answer() 
         WithGate,
     }
     let script = "sleep 60 &\necho $! > \"$0.tmp\"\nmv \"$0.tmp\" \"$0.child\"\nwait";
-    for (how, seconds) in [
-        (Ends::ByTime, 1),
-        (Ends::Withdrawn, 50),
-        (Ends::WithGate, 50),
-    ] {
-        let more = format!("seconds = {seconds}");
-        let (_board, desk, gate, _own) = studio_with_program(script, &more).await;
+    for how in [Ends::ByTime, Ends::Withdrawn, Ends::WithGate] {
+        let (_board, desk, gate, _own) = studio_with_program(script, "seconds = 50").await;
         let run = run_for_task(&gate, "12");
         let call = begin(&gate, &run, pin("a", "#proofs", "hello")).await;
         let child: i32 = eventually("it starts something", async || {
@@ -804,7 +799,13 @@ async fn what_a_program_started_ends_with_it_when_nobody_waits_for_its_answer() 
         })
         .await;
         match how {
-            Ends::ByTime => {}
+            // Were the time really short, a program could be ended before it
+            // started anything: on a busy computer that alone can take a second.
+            Ends::ByTime => {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(50)).await;
+                tokio::time::resume();
+            }
             Ends::Withdrawn => {
                 gate.withdraw(&run, id_of(&call)).await.unwrap();
             }
