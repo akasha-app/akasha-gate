@@ -3,7 +3,7 @@
 use super::Gate;
 use super::arriving::Hearing;
 use crate::account::{self, Tool};
-use crate::connecting::NewAccount;
+use crate::connecting::{Confirmed, NewAccount};
 use crate::names::{AccountId, Code};
 use crate::offer::{self, Offered};
 use crate::request::Stage;
@@ -13,7 +13,7 @@ use akasha_gate_connector::service::{
     Connector, Keys, Memory, Place, Service, SignedInAs, Target, Task,
 };
 use jiff::Timestamp;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, Weak};
 use tokio::sync::watch;
@@ -146,6 +146,26 @@ impl Gate {
             .ok_or_else(|| GateError::malformed("Gate has no code for this kind of service"))
     }
 
+    /// The code for an account of this kind, as its description has it.
+    pub(super) fn connector_with(
+        &self,
+        kind: &str,
+        description: Option<&Value>,
+    ) -> Result<Arc<dyn Connector>> {
+        let connector = self.connector(kind)?;
+        match description {
+            Some(description) => connector.described(description),
+            None if connector.takes_description() => Err(GateError::malformed(
+                "this kind of service needs a description",
+            )),
+            None => Ok(Arc::clone(connector)),
+        }
+    }
+
+    pub(super) fn connector_of(&self, account: &Account) -> Result<Arc<dyn Connector>> {
+        self.connector_with(&account.kind, account.description.as_ref())
+    }
+
     fn memory(&self, connection: &str) -> Arc<dyn Memory> {
         Arc::new(Remembered {
             gate: Arc::downgrade(&self.0),
@@ -157,7 +177,7 @@ impl Gate {
     /// one that has it runs again, or the person removes them.
     pub(super) fn resting_in(&self, session: &Session) -> Result<Vec<Account>> {
         let mut accounts = session.accounts()?;
-        accounts.retain(|account| self.connector(&account.kind).is_err());
+        accounts.retain(|account| self.connector_of(account).is_err());
         Ok(accounts)
     }
 
@@ -167,7 +187,7 @@ impl Gate {
         self.drop_stray_keys()?;
         let mut opened = Vec::new();
         for account in accounts {
-            let Ok(connector) = self.connector(&account.kind) else {
+            let Ok(connector) = self.connector_of(&account) else {
                 continue;
             };
             // The vault stays behind when `data` moves to another computer.
@@ -302,6 +322,7 @@ impl Gate {
             listening: false,
             trouble: None,
             reading: None,
+            description: None,
             ended: Some(one.ended),
         });
         self.shown(connected).chain(ended).collect()
@@ -316,7 +337,7 @@ impl Gate {
     fn shown(&self, accounts: Vec<Account>) -> impl Iterator<Item = account::Account> {
         accounts.into_iter().map(|account| {
             let live = self.live(&account.name).ok();
-            let connector = self.connector(&account.kind).ok();
+            let connector = self.connector_of(&account).ok();
             let trouble = match (&connector, &live) {
                 (None, _) => Some("service_unsupported"),
                 (Some(_), None) => Some("keys_missing"),
@@ -329,7 +350,8 @@ impl Gate {
                 signed_in: serde_json::from_value(account.shows).unwrap_or_default(),
                 listening: live.is_some_and(|live| live.hearing.is_on()),
                 trouble: trouble.map(Code::bare),
-                reading: connector.map(|connector| connector.reading().into()),
+                description: account.description,
+                reading: connector.and_then(|connector| Some(connector.reading()?.into())),
                 ended: None,
             }
         })
@@ -391,12 +413,12 @@ impl Gate {
         given: &BTreeMap<String, String>,
     ) -> Result<Account> {
         check_name(&new.name)?;
-        let connector = Arc::clone(self.connector(&new.service)?);
+        let connector = self.connector_with(&new.service, new.description.as_ref())?;
         let keys = exactly(connector.keys(), given)?;
         let _changing = self.0.changing.lock().await;
         self.check_vacant(&new.name, connector.as_ref(), new.replace)?;
         let person = new.person.as_deref().unwrap_or_default();
-        self.join(&new.name, connector.as_ref(), keys, person).await
+        self.join(new, connector.as_ref(), keys, person).await
     }
 
     /// Whether an account of this name and kind can be added, or put in the
@@ -423,11 +445,12 @@ impl Gate {
     /// one. The caller holds `changing` and has checked that it may.
     pub(super) async fn join(
         &self,
-        name: &str,
+        new: &NewAccount,
         connector: &dyn Connector,
         keys: Keys,
         person: &str,
     ) -> Result<Account> {
+        let name = new.name.as_str();
         let signed_in = connector.sign_in(&keys, person).await?;
         let connection = crate::random::<10>();
         let service = {
@@ -440,6 +463,7 @@ impl Gate {
             kind: connector.kind().into(),
             connection,
             identity: signed_in.identity,
+            description: new.description.clone(),
             profile: signed_in.profile,
             shows: signed_in.shows,
             connected: now,
@@ -503,7 +527,7 @@ impl Gate {
     ) -> Result<Account> {
         let _changing = self.0.changing.lock().await;
         let account = self.kept(of)?;
-        let connector = Arc::clone(self.connector(&account.kind)?);
+        let connector = self.connector_of(&account)?;
         let keys = exactly(connector.keys(), given)?;
         let person = account.profile["person"].as_str().unwrap_or_default();
         self.go_on_with(&account, connector.as_ref(), keys, person)
@@ -551,6 +575,36 @@ impl Gate {
         // Those under an old name are when Gate starts again, if not now.
         let _ = self.drop_stray_keys();
         Ok(account)
+    }
+
+    /// Gives an account whose kind takes one another description. What the
+    /// service is stays: one that is elsewhere is another account.
+    pub async fn describe(
+        &self,
+        account: &AccountId,
+        description: Value,
+        _by: Confirmed,
+    ) -> Result<()> {
+        self.running()?;
+        let _changing = self.0.changing.lock().await;
+        let account = self.kept(|one| one.connection == account.as_str())?;
+        let connector = self.connector_with(&account.kind, Some(&description))?;
+        if connector.identity() != Some(account.identity.as_str()) {
+            return Err(GateError::AccountDiffers);
+        }
+        let now = self.now();
+        self.0.store.write(|session| {
+            let mut account = session.account(&account.name)?;
+            account.description = Some(description.clone());
+            session.save_account(&account)?;
+            let entry = json!({ "account": account.name });
+            session.record(now, "account_described", None, &entry)
+        })?;
+        match self.live(&account.name) {
+            Ok(live) => live.service.describe(&description),
+            // It is opened with this one.
+            Err(_) => Ok(()),
+        }
     }
 
     pub(crate) async fn remove(&self, of: impl Fn(&Account) -> bool) -> Result<()> {

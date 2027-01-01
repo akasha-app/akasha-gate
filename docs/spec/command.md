@@ -24,7 +24,7 @@ akasha-gate manifest
 | `accounts` | | |
 | `connect` | `account` | `kind`, `person` |
 | `set-up` | `account`, `back` | `kind`, `replace` or `again` |
-| `set-up-done` | `state` | `code` or `refused` |
+| `set-up-done` | `state` | `code` and `issuer`, or `refused` |
 | `rekey` | `account` | |
 | `disconnect` | `account` | |
 | `requests` | | `state`, `limit` |
@@ -55,17 +55,20 @@ command takes the place of this one.
 
 `connect`, `set-up` and `rekey` ask for the keys on the terminal. With `-` they
 come in the object `keys`: for Slack `bot` and `app`, for GitHub `token`, and
-for `set-up` `setup` for Slack, `client_id` and `client_secret` for GitHub. `kind` is `slack`, which it is without one, or
-`github`. `person` is needed for Slack, and refused where the key says who the
-person is.
+for `set-up` `setup` for Slack, `client_id` and `client_secret` for GitHub. `kind` is `slack`, which it is without one,
+`github`, or a service whose [description](described.md) comes with Gate, which has
+`token` and needs nothing for `set-up`. A service the person describes is connected on a
+page alone. `person` is needed for Slack, and refused elsewhere.
 
 `set-up` connects an account by the leave the person gives in their browser. For
 Slack, the `kind` without one, `setup` is an app configuration token, with which
 Gate makes an app of the person's own. For GitHub they have registered an
-[OAuth app](github.md#signing-in) themselves. The answer has the `link` where they
+[OAuth app](github.md#signing-in) themselves. At a described service Gate registers
+itself. The answer has the `link` where they
 allow the app. The service then sends their browser to `back`, an `https` address or an `http` one on
 `localhost`, with a `state` and either a `code` or an `error`. `set-up-done`
-hands these over, the `error` as `refused`. With a `code` it connects the
+hands these over, the `error` as `refused`, and as `issuer` the `iss` that some services
+add. With a `code` it connects the
 account as the person who allowed it.
 
 A setup can be finished once, within 15 minutes and until Gate stops. A new one
@@ -100,10 +103,10 @@ at the service; the person does that there.
 | Operation | Answer |
 | --- | --- |
 | `status` | `running`, `version`, `accounts`, `hooks` in the order in which they are asked, `receivers`, how many calls are `waiting`, and `broken`, what of Gate's own work ended by a defect until the next start |
-| `accounts` | `accounts`, each with `id`, `name`, `service`, whom Gate `signed_in` as, `listening`, `trouble`, null or a code, and the tool for `reading` where its events come from |
+| `accounts` | `accounts`, each with `id`, `name`, `service`, whom Gate `signed_in` as, `listening`, `trouble`, null or a code, the tool for `reading` where its events come from, and the `description` the person wrote of its service |
 | `connect`, `set-up-done`, `rekey` | `account` with its `name` and whom Gate `signed_in` as. After `refused` nothing |
 | `disconnect` | `removed`, the name |
-| `set-up` | `link`, and `until`, when the setup lapses |
+| `set-up` | `link`, and `until`, when the setup lapses. Where the service asks for no sign-in, `account`, which is connected already |
 | `requests` | `calls`, the newest first, and `more` |
 | `request` | `call`, with its text while it is kept, and its `record` |
 | `record` | `record`, the newest last, and `more` |

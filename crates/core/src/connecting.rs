@@ -3,7 +3,9 @@
 
 use crate::names::AccountId;
 use akasha_gate_connector::error::Result;
+use akasha_gate_connector::service::Returned;
 use jiff::Timestamp;
+use serde_json::Value;
 
 /// An account that is to be connected.
 #[derive(Debug, Clone)]
@@ -16,6 +18,9 @@ pub struct NewAccount {
     /// Who the person is there, where the keys do not say so. A sign-in at the
     /// service does.
     pub person: Option<String>,
+    /// What the service is like, for a kind that
+    /// [takes it](akasha_gate_connector::service::Connector::takes_description).
+    pub description: Option<Value>,
     /// Whether it may take the place of an account of this name.
     pub replace: bool,
 }
@@ -35,15 +40,29 @@ impl Confirmed {
 
 /// What the browser brought back from the service.
 pub enum SignInAnswer {
-    /// Of no use without the secret that Gate alone holds.
-    Code(String),
+    Code {
+        /// Of no use without the secret that Gate alone holds.
+        code: String,
+        /// What came as `iss` beside it. Without it a service that names itself
+        /// there is not believed.
+        issuer: Option<String>,
+    },
     Refused,
+}
+
+impl SignInAnswer {
+    pub(crate) fn returned(self) -> Option<Returned> {
+        match self {
+            Self::Code { code, issuer } => Some(Returned { code, issuer }),
+            Self::Refused => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for SignInAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Code(_) => "Code(…)",
+            Self::Code { .. } => "Code(…)",
             Self::Refused => "Refused",
         })
     }

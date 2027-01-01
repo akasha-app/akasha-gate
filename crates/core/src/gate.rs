@@ -29,6 +29,7 @@ use akasha_gate_vault::root::{self, make_private};
 use asking::Placed;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
+pub(crate) use setting_up::Allowing;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -253,7 +254,11 @@ impl Gate {
         self.close_accounts();
         let mut workers = std::mem::take(&mut *lock(&self.0.workers));
         workers.shutdown().await;
-        lock(&self.0.lock).take();
+        if let Some(lock) = lock(&self.0.lock).take() {
+            // Closing it is not enough while a program is being started: until that
+            // runs, it holds the file as well.
+            let _ = lock.unlock();
+        }
     }
 
     pub(crate) fn running(&self) -> Result<()> {

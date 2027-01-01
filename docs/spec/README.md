@@ -70,6 +70,8 @@ the reasons live in `docs/adr/`.
 - [What changes in other services](changes.md): what arrives from services that
   are not chats
 - [GitHub](github.md): what Gate reads and does there
+- [Services by their description](described.md): how any other service is used through
+  its MCP server, and what the person can write down about it
 - [Within a program's site](site.md): how an assistant calls over HTTP, and how the
   person lets other AIs in and connects accounts from pages of the program that
   runs Gate

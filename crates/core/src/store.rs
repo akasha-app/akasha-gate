@@ -42,6 +42,9 @@ pub(crate) struct Account {
     /// for another that took its name.
     pub connection: String,
     pub identity: String,
+    /// What the person gave with an account whose kind takes that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Value>,
     pub profile: Value,
     pub shows: Value,
     pub connected: Timestamp,

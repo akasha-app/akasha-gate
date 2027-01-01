@@ -4,7 +4,7 @@ use super::GitHub;
 use super::access::{Held, TRADE};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::rest::Rest;
-use akasha_gate_connector::service::{Begun, Guide, Keys, Setup, Task};
+use akasha_gate_connector::service::{Begun, Guide, Keys, Returned, Setup, Task};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use reqwest::{Method, Url};
@@ -80,7 +80,7 @@ impl Guide for GitHub {
             )
             .map_err(|_| GateError::Configuration("the service has no address"))?;
             let app = STANDARD.encode(format!("{client_id}:{client_secret}"));
-            Ok(Begun {
+            Ok(Begun::Allow {
                 link: link.into(),
                 setup: Arc::new(SigningIn {
                     web: self.trade()?,
@@ -97,12 +97,12 @@ impl Guide for GitHub {
 }
 
 impl Setup for SigningIn {
-    fn finish<'a>(&'a self, code: &'a str) -> Task<'a, Result<(Keys, String)>> {
+    fn finish<'a>(&'a self, returned: &'a Returned) -> Task<'a, Result<(Keys, String)>> {
         Box::pin(async move {
             let fields = [
                 ("client_id", self.client_id.as_str()),
                 ("client_secret", &self.client_secret),
-                ("code", code),
+                ("code", &returned.code),
                 ("redirect_uri", &self.back),
                 ("code_verifier", &self.verifier),
             ];

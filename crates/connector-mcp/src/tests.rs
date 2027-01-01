@@ -100,14 +100,13 @@ async fn answer(State(theirs): State<Theirs>, method: Method, body: Bytes) -> Re
             answer
         }
         "tools/list" => {
-            let tool = |name: &str| {
-                json!({ "name": name, "description": "Does it.",
-                        "annotations": { "readOnlyHint": true },
-                        "inputSchema": { "type": "object" } })
-            };
+            let mut press = json!({ "name": "press", "description": "Does it.",
+                                     "inputSchema": { "type": "object" } });
+            let fold = json!({ "name": "fold", "inputSchema": { "type": "object" } });
+            press["annotations"] = json!({ "title": "Press it", "readOnlyHint": true });
             streamed(event(&give(match sent["params"]["cursor"].as_str() {
-                None => json!({ "tools": [tool("press")], "nextCursor": "2" }),
-                Some(_) => json!({ "tools": [tool("fold")] }),
+                None => json!({ "tools": [press], "nextCursor": "2" }),
+                Some(_) => json!({ "tools": [fold] }),
             })))
         }
         "tools/call" => {
@@ -165,6 +164,10 @@ async fn every_tool_is_listed_and_called_with_a_session_and_without() {
         assert_eq!(names, ["press", "fold"]);
         assert_eq!(tools[0].description.as_deref(), Some("Does it."));
         assert_eq!(tools[0].reads_only, None);
+        let claimed = &tools[0].claimed;
+        assert_eq!(claimed.title.as_deref(), Some("Press it"));
+        assert_eq!(claimed.reads_only, Some(true));
+        assert_eq!(tools[1].claimed, Claimed::default());
         let answer = line.call("press", Map::new()).await.unwrap();
         assert_eq!(answer.content, json!({ "id": "7" }));
         assert!(!answer.is_error);
@@ -193,7 +196,9 @@ async fn a_call_arrives_once_and_only_a_plain_refusal_says_it_was_not_done() {
         (Mood::Refuses(-32601), refused("unknown_tool")),
         (Mood::Refuses(-32603), Trouble::Unclear),
         (Mood::BreaksOff, Trouble::Unclear),
-        (Mood::WantsMore, Trouble::Unclear),
+        // It did nothing yet, and nobody answers it in the person's place.
+        (Mood::WantsMore, refused("input_required")),
+        (Mood::Refuses(-32021), refused("input_required")),
         (Mood::TakesLong, Trouble::Unclear),
         (Mood::TalksOnAndOn, Trouble::Unclear),
     ];

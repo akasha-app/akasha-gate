@@ -29,7 +29,8 @@ its API all the same.
 
 - What an AI can do is up to the service, and can change without a release of
   Gate.
-- News still needs code for each service.
+- What a service tells as it happens lies outside its tools, and a connector has to
+  bring it in.
 - When an answer is lost, Gate can find out what became of the call only as far
   as the service lets it look. Otherwise the outcome stays unknown.
 - This was decided before it was tried with a real service. One whose server

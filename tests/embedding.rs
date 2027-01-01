@@ -200,6 +200,7 @@ async fn a_program_has_the_paths_of_gate_within_its_own_site() {
         name: "studio".into(),
         service: "slack".into(),
         person: None,
+        description: None,
         replace: false,
     };
     let form = gate

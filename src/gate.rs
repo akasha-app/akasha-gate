@@ -95,6 +95,13 @@ impl Connector {
         sign_in.into_iter().chain([keys]).collect()
     }
 
+    /// Whether the person gives [`NewAccount::description`] with each account:
+    /// where the MCP server of a service is that Gate has no code for. It can change
+    /// which fields signing in takes, so that the form has them.
+    pub fn takes_description(&self) -> bool {
+        self.0.takes_description()
+    }
+
     /// What the person makes the app from that a service wants to see before it
     /// gives out keys, as that service takes it: JSON for Slack. Signing in makes
     /// the app by itself.
@@ -271,7 +278,9 @@ impl Gate {
     /// Begins to connect an account by the leave the person gives at the
     /// service. The answer to the form sends the browser there, and the service
     /// sends it to `back` with a `state` and either a `code` or an `error`, for
-    /// [`Gate::finish_sign_in`].
+    /// [`Gate::finish_sign_in`]. Where the service asks for no leave, the account is
+    /// connected at once, and the browser is sent to `back` as by
+    /// [`Gate::begin_keys`].
     ///
     /// `back` is an address of the site, whole or from its `/` on. Where it did
     /// not come so far, the browser is sent there with `failed`, a code of
@@ -313,6 +322,19 @@ impl Gate {
     /// The same to give an account new keys.
     pub fn begin_rekey(&self, account: &AccountId, back: &str, by: Confirmed) -> Result<KeyForm> {
         self.entrance.begin_rekey(account, back, by)
+    }
+
+    /// Gives an account another description, where its kind
+    /// [takes one](Connector::takes_description). Everything else of the account
+    /// stays, and so does the address of the server: another one is
+    /// `account_differs`.
+    pub async fn describe(
+        &self,
+        account: &AccountId,
+        description: serde_json::Value,
+        by: Confirmed,
+    ) -> Result<()> {
+        self.centre.describe(account, description, by).await
     }
 
     /// What the AI says of itself that the browser came to [`Web::grant_page`]

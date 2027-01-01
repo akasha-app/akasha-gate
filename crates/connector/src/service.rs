@@ -2,7 +2,7 @@
 //! tells it. The centre decides, records and keeps; the service names facts
 //! and carries out.
 
-use crate::error::Result;
+use crate::error::{GateError, Result};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,14 +46,34 @@ pub trait Connector: Send + Sync {
         None
     }
 
+    /// Whether the person gives a description with each account of this kind,
+    /// which says what the code for a service otherwise does.
+    fn takes_description(&self) -> bool {
+        false
+    }
+
+    /// The connector this description makes of one that takes it.
+    fn described(&self, _description: &Value) -> Result<Arc<dyn Connector>> {
+        Err(GateError::malformed(
+            "this kind of service takes no description",
+        ))
+    }
+
+    /// What every account of it has for its identity, where that is known
+    /// before one signs in.
+    fn identity(&self) -> Option<&str> {
+        None
+    }
+
     /// Whether more than one account of this kind can be connected.
     fn many(&self) -> bool {
         true
     }
 
-    /// The action that reads what is said where things arrive from.
-    fn reading(&self) -> &'static str {
-        "messages.list"
+    /// The action that reads what is said where things arrive from, where there
+    /// is one.
+    fn reading(&self) -> Option<&'static str> {
+        Some("messages.list")
     }
 
     /// Signs in and returns what Gate keeps about the account. `person` says
@@ -120,17 +140,26 @@ pub trait Guide: Send + Sync {
     ) -> Task<'a, Result<Begun>>;
 }
 
-pub struct Begun {
-    /// Where the person allows it.
-    pub link: String,
-    pub setup: Arc<dyn Setup>,
+pub enum Begun {
+    /// The person has to allow it at `link`.
+    Allow { link: String, setup: Arc<dyn Setup> },
+    /// The service asks for no leave. Holds the keys, and who the person is.
+    Ready(Keys, String),
+}
+
+/// What the browser brought back from the service.
+#[derive(Clone)]
+pub struct Returned {
+    pub code: String,
+    /// Who says that they gave it, where they do.
+    pub issuer: Option<String>,
 }
 
 /// What was made for an account that is not connected yet.
 pub trait Setup: Send + Sync {
     /// Trades the code the browser came back with for the account's keys, and
     /// for who the person is there.
-    fn finish<'a>(&'a self, code: &'a str) -> Task<'a, Result<(Keys, String)>>;
+    fn finish<'a>(&'a self, returned: &'a Returned) -> Task<'a, Result<(Keys, String)>>;
 
     /// Removes what was made, and says whether it did. What one of the
     /// `connected` accounts uses stays, and so it does with an error when that
@@ -170,6 +199,24 @@ pub struct Tool {
     /// What the service says about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Claimed::is_empty")]
+    pub claimed: Claimed,
+}
+
+/// What a service says of its own tool. Nobody checked it, and it is no fact.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Claimed {
+    /// What it calls the tool for people.
+    pub title: Option<String>,
+    /// Whether it only reads. Unset where the service does not say.
+    pub reads_only: Option<bool>,
+}
+
+impl Claimed {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Tool {
@@ -180,6 +227,7 @@ impl Tool {
             reads_only: Some(reads),
             schema,
             description: None,
+            claimed: Claimed::default(),
         }
     }
 }
@@ -208,8 +256,15 @@ pub trait Service: Send + Sync {
         None
     }
 
-    /// In whose name what Gate does appears there.
-    fn acts_as(&self) -> ActsAs;
+    /// In whose name what Gate does appears there. Unset where it is not known.
+    fn acts_as(&self) -> Option<ActsAs>;
+
+    /// Takes another description from now on, of the same account.
+    fn describe(&self, _description: &Value) -> Result<()> {
+        Err(GateError::malformed(
+            "this kind of service takes no description",
+        ))
+    }
 
     /// Looks up what a name stands for. The id of a target it gave stands for
     /// that one, whatever it is called by now: rules name it so.
@@ -365,7 +420,7 @@ pub struct Plan {
     pub target: Option<Target>,
     pub reach: Option<Reach>,
     pub facts: Facts,
-    /// What is done, such as “Post a message”.
+    /// What is done, such as “Post a message”. Empty where it is not known.
     pub summary: String,
     /// Whom the content notifies besides those who read the target. Unset where
     /// it is not known.
@@ -378,6 +433,8 @@ pub struct Plan {
     /// Where in the input the text stands that a person may write anew, as a
     /// JSON pointer.
     pub text_at: Option<String>,
+    /// What the service said of the tool as this was worked out.
+    pub claimed: Claimed,
 }
 
 impl Plan {
@@ -394,6 +451,7 @@ impl Plan {
             shows,
             payload,
             text_at: None,
+            claimed: Claimed::default(),
         }
     }
 }

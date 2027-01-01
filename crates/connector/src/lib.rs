@@ -4,6 +4,7 @@
 pub mod error;
 pub mod input;
 pub mod polling;
+pub mod renewing;
 pub mod rest;
 pub mod service;
 pub mod text;

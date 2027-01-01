@@ -13,8 +13,8 @@ use crate::{
 };
 use akasha_gate_connector::input::{self, Fields};
 use akasha_gate_connector::service::{
-    self, Arrival, Begun, Caller, Ear, Facts, Guide, Keys, Memory, Place, Plan, Sent, Service,
-    Setup, SignedIn, Tool, What, Whose,
+    self, Arrival, Begun, Caller, Ear, Facts, Guide, Keys, Memory, Place, Plan, Returned, Sent,
+    Service, Setup, SignedIn, Tool, What, Whose,
 };
 use akasha_gate_connector::twins::same_text;
 use akasha_gate_connector_github::GitHub;
@@ -532,7 +532,7 @@ impl Guide for Within {
                 .map_err(|_| GateError::refused("no_link"))?;
             link.query_pairs_mut()
                 .extend_pairs([("state", state), ("back", back)]);
-            Ok(Begun {
+            Ok(Begun::Allow {
                 link: link.into(),
                 setup: Arc::new(Allowed(self.clone())),
             })
@@ -543,9 +543,9 @@ impl Guide for Within {
 struct Allowed(Within);
 
 impl Setup for Allowed {
-    fn finish<'a>(&'a self, code: &'a str) -> Task<'a, Result<(Keys, String)>> {
+    fn finish<'a>(&'a self, returned: &'a Returned) -> Task<'a, Result<(Keys, String)>> {
         Box::pin(async move {
-            not_wrong(code)?;
+            not_wrong(&returned.code)?;
             let keys = [("pin".to_owned(), self.0.state().new_pin())];
             Ok((Keys(keys.into()), PERSON_THERE.into()))
         })
@@ -647,6 +647,7 @@ impl Opened {
             },
             text_at: (!reads).then(|| "/text".into()),
             target: Some(target),
+            claimed: Default::default(),
         })
     }
 
@@ -713,6 +714,7 @@ impl Opened {
                 thread: there.thread,
                 ..target
             }),
+            claimed: Default::default(),
         })
     }
 
@@ -752,6 +754,7 @@ impl Opened {
                 thread: Some(thread),
                 ..target
             }),
+            claimed: Default::default(),
         })
     }
 
@@ -809,8 +812,8 @@ impl Service for Opened {
         self.has_ended().then_some(ENDED)
     }
 
-    fn acts_as(&self) -> ActsAs {
-        ActsAs::App
+    fn acts_as(&self) -> Option<ActsAs> {
+        Some(ActsAs::App)
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {

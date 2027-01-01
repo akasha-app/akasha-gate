@@ -578,7 +578,10 @@ async fn a_program_sees_a_sign_in_end_and_has_the_person_sign_in_again() {
     let form = gate.begin_sign_in_again(&studio, "/signed-in", by).unwrap();
     let there = fill_in(&form.post_to, "setup", "4712").await;
     let state = word(&there, "state").unwrap();
-    let answer = SignInAnswer::Code("allowed".into());
+    let answer = SignInAnswer::Code {
+        code: "allowed".into(),
+        issuer: None,
+    };
     let again = gate.finish_sign_in(&state, answer).await.unwrap();
     assert_eq!(again, Some(studio));
     assert_eq!(trouble(&gate, "studio"), None);
@@ -616,6 +619,7 @@ async fn a_key_that_ended_does_not_take_the_place_of_one_that_works() {
         name: "press".into(),
         service: board.connector().service().into(),
         person: Some("jun".into()),
+        description: None,
         replace: false,
     };
     let form = gate.begin_keys(press, "/accounts", Confirmed::by_the_person());
@@ -691,6 +695,7 @@ async fn a_program_connects_an_account_from_its_page_to_the_end() {
         name: name.into(),
         service: board.connector().service().into(),
         person: person.map(Into::into),
+        description: None,
         replace: false,
     };
     let by = Confirmed::by_the_person;
@@ -727,7 +732,10 @@ async fn a_program_connects_an_account_from_its_page_to_the_end() {
     let back = word(&there, "back").unwrap();
     assert_eq!(back, format!("{origin}/signed-in"));
     let state = word(&there, "state").unwrap();
-    let answer = SignInAnswer::Code("allowed".into());
+    let answer = SignInAnswer::Code {
+        code: "allowed".into(),
+        issuer: None,
+    };
     let press = gate.finish_sign_in(&state, answer).await.unwrap();
     let press = press.unwrap();
     let ids = || gate.accounts().into_iter().map(|one| one.id);
@@ -738,7 +746,10 @@ async fn a_program_connects_an_account_from_its_page_to_the_end() {
         let form = gate.begin_sign_in_again(account, "/signed-in", by());
         let there = fill_in(&form.unwrap().post_to, "setup", "4712").await;
         let state = word(&there, "state").unwrap();
-        let answer = SignInAnswer::Code("allowed".into());
+        let answer = SignInAnswer::Code {
+            code: "allowed".into(),
+            issuer: None,
+        };
         let again = gate.finish_sign_in(&state, answer).await;
         match came {
             Ok(()) => assert_eq!(again.unwrap().as_ref(), Some(account)),

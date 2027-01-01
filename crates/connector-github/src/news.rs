@@ -1,9 +1,9 @@
 //! What is new on GitHub, by the notifications of the person.
 
-use super::access::is_about_the_key;
 use super::{Hub, PAGE, Repo, closing_of, is_pull, parts, string, time, version_of};
 use akasha_gate_connector::error::Result;
 use akasha_gate_connector::polling::{Found, Look, Source, Window};
+use akasha_gate_connector::renewing::is_about_the_key;
 use akasha_gate_connector::rest::Trouble;
 use akasha_gate_connector::service::{Change, Item, Target, Task};
 use jiff::Timestamp;

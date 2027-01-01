@@ -828,20 +828,5 @@ fn check_value(schema: &Value, value: &Value, name: &str) -> Result<()> {
     }
 }
 
-/// The whole of what is sent, for the person to read.
-pub fn shown(given: &Map<String, Value>) -> String {
-    let long = |value: &Value| value.as_str().is_some_and(|text| text.contains('\n'));
-    let (long, short): (Vec<_>, Vec<_>) = given.iter().partition(|(_, value)| long(value));
-    let short = short.into_iter().map(|(name, value)| match value {
-        Value::String(text) => format!("{name}: {text}"),
-        Value::Array(_) | Value::Object(_) => format!("{name}:\n{value:#}"),
-        value => format!("{name}: {value}"),
-    });
-    let long = long
-        .into_iter()
-        .map(|(name, value)| format!("{name}:\n{}", value.as_str().unwrap_or_default()));
-    short.chain(long).collect::<Vec<_>>().join("\n")
-}
-
 #[cfg(test)]
 mod tests;

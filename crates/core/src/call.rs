@@ -1,7 +1,7 @@
 //! A call as whoever makes it, judges it or asks about it sees it.
 
 use crate::names::{AccountId, AiId, CallId, Code, RunId};
-use akasha_gate_connector::service::{ActsAs, Plan, Reach, Target, Who};
+use akasha_gate_connector::service::{ActsAs, Claimed, Plan, Reach, Target, Who};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,6 +43,8 @@ pub struct Call {
     pub said: Said,
     /// Unset where the connector does not know the tool.
     pub known: Option<Known>,
+    /// What the service says of the tool itself, which nobody checked.
+    pub claimed: Claimed,
     /// The same was called before, and nobody can tell whether it was done.
     pub earlier: Option<CallId>,
 }
@@ -93,16 +95,16 @@ pub struct Known {
 
 impl Known {
     /// The content is left out: it is kept apart, since it is removed sooner.
-    pub(crate) fn of(plan: &Plan, acts_as: ActsAs) -> Option<Self> {
+    pub(crate) fn of(plan: &Plan, acts_as: Option<ActsAs>) -> Option<Self> {
         plan.knows_tool.then(|| Self {
             reads_only: plan.facts.only_reads,
             reaches_others: plan.facts.reaches_others,
             undo: plan.facts.can_be_undone,
             targets: plan.target.clone().map(|target| vec![target]),
             reach: plan.reach.clone(),
-            acts_as: Some(acts_as),
+            acts_as,
             notifies: plan.notifies.clone(),
-            summary: Some(plan.summary.clone()),
+            summary: Some(plan.summary.clone()).filter(|summary| !summary.is_empty()),
             shows: None,
             text_at: plan.text_at.clone(),
         })

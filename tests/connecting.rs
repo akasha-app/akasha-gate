@@ -28,6 +28,7 @@ fn new(service: &str) -> NewAccount {
         name: "studio".into(),
         service: service.into(),
         person: Some("rin".into()),
+        description: None,
         replace: false,
     }
 }
@@ -329,8 +330,15 @@ async fn allowed(workspace: &Workspace, site: &Site) -> (String, String) {
     workspace.allow(to.as_str())
 }
 
+fn code_alone(code: &str) -> SignInAnswer {
+    SignInAnswer::Code {
+        code: code.into(),
+        issuer: None,
+    }
+}
+
 async fn finish(gate: &Gate, state: &str, code: &str) -> Result<String> {
-    let answer = SignInAnswer::Code(code.into());
+    let answer = code_alone(code);
     let account = gate.finish_sign_in(state, answer).await?;
     Ok(account.unwrap().to_string())
 }
@@ -352,7 +360,7 @@ async fn slack_is_connected_by_a_token_in_the_form_and_a_click_at_slack() {
         nowhere_on_disk(desk.dir.path(), secret);
         assert_eq!(log::lines_with(secret), Vec::<String>::new());
     }
-    assert!(!format!("{:?}", SignInAnswer::Code(one.clone())).contains(&one));
+    assert!(!format!("{:?}", code_alone(&one)).contains(&one));
 }
 
 #[tokio::test]

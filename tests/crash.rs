@@ -721,3 +721,29 @@ async fn catch_up_and_die_at(commit: usize) -> bool {
     assert_eq!(arrived[0]["body"]["text"], "It is here", "commit {commit}");
     killed
 }
+
+#[tokio::test]
+async fn a_stopped_gate_holds_its_folder_no_more_while_a_program_is_being_started() {
+    let desk = Desk::new(Vec::new());
+    let gate = desk.gate().await;
+    // What starts a program is a copy of this process first, with its files.
+    let copy = unsafe { libc::fork() };
+    // Below, a signal to -1 would reach every process there is.
+    assert!(copy >= 0, "no copy could be made");
+    if copy == 0 {
+        unsafe {
+            libc::sleep(30);
+            libc::_exit(0);
+        }
+    }
+    let next = async {
+        gate.stop().await;
+        Gate::start(desk.settings()).await.map(|_| ())
+    }
+    .await;
+    unsafe {
+        libc::kill(copy, libc::SIGKILL);
+        libc::waitpid(copy, std::ptr::null_mut(), 0);
+    }
+    next.unwrap();
+}

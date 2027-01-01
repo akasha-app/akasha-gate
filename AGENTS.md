@@ -35,8 +35,8 @@ the person sets.
   centre with a made-up service.
 - **A crate depends on another only as listed here.** `core` on `connector`
   and `vault`; `vault` on `connector`; `connector-slack` and
-  `connector-mcp` on `connector`; `connector-github` on `connector` and
-  `connector-mcp`; `web` on `core` and `connector`; the package `akasha-gate` on
+  `connector-mcp` on `connector`; `connector-github` and
+  `connector-described` on `connector` and `connector-mcp`; `web` on `core` and `connector`; the package `akasha-gate` on
   all of them. `core`, `vault`, `connector`, `connector-mcp` and `web` know no
   service, and `core` reads neither
   the environment nor a default directory. A program that runs Gate within
@@ -53,7 +53,8 @@ the person sets.
   `crates/connector-slack/src/mark.rs` and `may_be_a_program` in
   `crates/connector-slack/src/words.rs`. For GitHub the
   head of `crates/connector-github/src/lib.rs` names what was seen there and
-  what was only read, and `docs/try-github.md` is how a person tries it.
+  what was only read, and `docs/try-github.md` is how a person tries it. For a described service it is
+  the head of `crates/connector-described/src/lib.rs`.
 
 ## Never in a test
 
@@ -84,6 +85,7 @@ or the keychain is tried there by hand.
 | `crates/connector-slack/` | everything about Slack, with the app's definition |
 | `crates/connector-mcp/` | calling the tools of a service through its own MCP server |
 | `crates/connector-github/` | everything about GitHub, with what its tools mean |
+| `crates/connector-described/` | services said by a description and not by code, with the descriptions that come with Gate |
 | `crates/web/` | Gate's paths in the site of the program that runs it: `/mcp`, letting AIs in, and the form for keys |
 | `src/` | the package `akasha-gate`: the library for a program that runs Gate within itself, the command, and finding Gate's folder |
 | `examples/` | the program a person tries GitHub with |
@@ -127,6 +129,7 @@ Scoped Commits:
 | `slack` | `crates/connector-slack/` |
 | `mcp` | `crates/connector-mcp/` |
 | `github` | `crates/connector-github/` |
+| `described` | `crates/connector-described/` |
 | `web` | `crates/web/` |
 | `build` | every `Cargo.toml`, `flake.nix`, `justfile`, toolchain, `scripts/` |
 | `ci` | `.github/workflows/` |
