@@ -16,6 +16,10 @@ pub struct Account {
     pub signed_in: SignedInAs,
     /// Whether what happens there arrives now.
     pub listening: bool,
+    /// Whether anything ever arrives from there. Where not, it is never `listening`,
+    /// and nothing is wrong. It is unset as well with the troubles `keys_missing` and
+    /// `service_unsupported`, where Gate does not know.
+    pub tells_news: bool,
     /// `keys_missing` where the person has to give the keys again,
     /// `sign_in_ended` where they have to sign in again, and
     /// `service_unsupported` where Gate has no code for the service.

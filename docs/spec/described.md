@@ -97,6 +97,8 @@ in the item counts. What leaves the list is not reported. Gate sees only what th
 lists with these arguments, so a list that is cut short should begin with what changed
 last.
 
+Without `watch` nothing arrives, and the account says so in `tells_news`.
+
 What is in the list when Gate first looks is no news. The same holds when the watch is
 changed.
 

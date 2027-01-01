@@ -102,6 +102,8 @@ async fn what_changed_while_the_service_was_away_is_fetched_when_it_is_back() {
     assert!(listening());
     shelf.0.lock().unwrap().away = true;
     eventually("Gate notices", async || (!listening()).then_some(())).await;
+    let silent = gate.accounts().remove(0);
+    assert!(silent.tells_news && silent.trouble.is_none());
     shelf.put("1", "press", "meanwhile");
     looked(&shelf).await;
     assert!(arrivals(&gate).await.is_empty());

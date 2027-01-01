@@ -429,6 +429,10 @@ impl Service for Account {
         Box::pin(async { Ok(None) })
     }
 
+    fn tells_news(&self) -> bool {
+        self.description.borrow().watch.is_some()
+    }
+
     fn listen(self: Arc<Self>, ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
         Some(Box::pin(async move {
             tokio::join!(self.follow_tools(), Arc::clone(&self).keep_watch(ear));
