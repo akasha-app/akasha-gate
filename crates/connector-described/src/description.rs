@@ -1,11 +1,15 @@
 //! What is written of a service in the place of code.
 
 use akasha_gate_connector::error::{GateError, Result};
-use akasha_gate_connector::service::Target;
+use akasha_gate_connector::service::{Item, Target};
+use akasha_gate_connector::wording::fingerprint;
 use akasha_gate_connector_mcp::is_private;
-use serde::Deserialize;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
+use std::time::Duration;
 use url::Url;
 
 /// More than any id or name takes. What is longer is a text, which belongs
@@ -22,6 +26,8 @@ pub struct Description {
     /// By the name of the tool.
     #[serde(default)]
     tools: BTreeMap<String, Meaning>,
+    /// How Gate finds out what is new there.
+    pub watch: Option<Watch>,
 }
 
 /// As whom Gate asks the service for the leave of the person.
@@ -40,6 +46,105 @@ pub enum Client {
 struct Meaning {
     /// The argument that says where the tool does what it does.
     target: String,
+}
+
+/// A tool that reads, to be called again and again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Watch {
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Map<String, Value>,
+    /// How many minutes lie between two calls.
+    minutes: NonZeroU16,
+    /// Where the list is in what the tool gives back.
+    items: Pointer,
+    /// What an item is, such as `issue`.
+    kind: String,
+    id: Pointer,
+    /// Tells when the item was last changed. Without it everything in the item
+    /// counts.
+    changed: Option<Pointer>,
+    title: Option<Pointer>,
+    state: Option<Pointer>,
+    link: Option<Pointer>,
+    pub text: Option<Pointer>,
+    /// Who did it.
+    pub by: Option<Pointer>,
+}
+
+/// Where something is in what a tool gives back, as a JSON pointer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Pointer(String);
+
+impl TryFrom<String> for Pointer {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        match text.is_empty() || text.starts_with('/') {
+            true => Ok(Self(text)),
+            false => Err("no JSON pointer"),
+        }
+    }
+}
+
+impl Pointer {
+    /// What is there, where that is a text or a number.
+    pub fn text_in(&self, item: &Value) -> Option<String> {
+        match item.pointer(&self.0)? {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        }
+    }
+}
+
+impl Watch {
+    pub fn pace(&self) -> Duration {
+        Duration::from_secs(60 * u64::from(self.minutes.get()))
+    }
+
+    /// Nothing where the answer cannot hold the list. Many services leave out one
+    /// that is empty.
+    pub fn listed<'a>(&self, answer: &'a Value) -> Option<&'a [Value]> {
+        match answer.pointer(&self.items.0) {
+            Some(Value::Array(list)) => Some(list),
+            None | Some(Value::Null) if answer.is_object() => Some(&[]),
+            _ => None,
+        }
+    }
+
+    pub fn id_of(&self, item: &Value) -> Option<String> {
+        self.id.text_in(item).filter(|id| is_name(id))
+    }
+
+    /// A fingerprint of how the item is, and when it came to be so where the
+    /// service tells.
+    pub fn state_of(&self, item: &Value) -> (String, Option<Timestamp>) {
+        let changed = self.changed.as_ref();
+        let changed = changed.and_then(|changed| item.pointer(&changed.0));
+        let at = changed.and_then(Value::as_str);
+        let at = at.and_then(|at| at.parse().ok());
+        (fingerprint(&[changed.unwrap_or(item)]), at)
+    }
+
+    pub fn link_of(&self, item: &Value) -> Option<String> {
+        let link = self.link.as_ref()?.text_in(item)?;
+        link.starts_with("https://").then_some(link)
+    }
+
+    pub fn shown(&self, item: &Value, id: &str) -> Item {
+        let text = |pointer: &Option<Pointer>| pointer.as_ref()?.text_in(item);
+        Item {
+            id: id.into(),
+            kind: self.kind.clone(),
+            title: text(&self.title).unwrap_or_default(),
+            state: text(&self.state),
+            link: self.link_of(item),
+            ..Item::default()
+        }
+    }
 }
 
 impl Description {
@@ -91,12 +196,15 @@ impl Description {
     }
 }
 
+fn is_name(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= LONGEST_NAME
+        && !text.chars().any(char::is_control)
+}
+
 /// The name is as it was written, and nobody asked the service for it.
 fn target(argument: &str, name: &str) -> Option<Target> {
-    let is_name = !name.trim().is_empty()
-        && name.chars().count() <= LONGEST_NAME
-        && !name.chars().any(char::is_control);
-    is_name.then(|| Target {
+    is_name(name).then(|| Target {
         id: format!("{argument}:{name}"),
         name: name.into(),
         // Another name can mean the same place.
@@ -154,6 +262,34 @@ mod tests {
         }
     }
 
+    fn watching(field: &str, value: Value) -> Value {
+        let mut watch = json!({
+            "tool": "list_pins", "minutes": 5, "items": "/pins", "kind": "pin", "id": "/id",
+        });
+        watch[field] = value;
+        json!({ "address": "https://mcp.example/mcp", "watch": watch })
+    }
+
+    #[test]
+    fn a_list_is_empty_where_it_was_left_out_and_unknown_where_it_cannot_be() {
+        let watch = |items: &str| {
+            let description = watching("items", items.into());
+            Description::read(&description).unwrap().watch.unwrap()
+        };
+        for (items, answer, listed) in [
+            ("/pins", json!({ "pins": [1, 2] }), Some(2)),
+            ("/pins", json!({ "pins": null }), Some(0)),
+            ("/pins", json!({}), Some(0)),
+            ("/pins", json!({ "pins": "none" }), None),
+            ("/pins", json!("no pins today"), None),
+            ("", json!([1]), Some(1)),
+            ("", json!({}), None),
+        ] {
+            let found = watch(items).listed(&answer).map(<[Value]>::len);
+            assert_eq!(found, listed, "{items} {answer}");
+        }
+    }
+
     #[test]
     fn a_description_that_says_something_unknown_is_refused_without_quoting_it() {
         for wrong in [
@@ -165,6 +301,10 @@ mod tests {
                     "tools": { "pin": { "target": "wall", "secret-field": true } } }),
             json!({ "address": "https://mcp.example/mcp",
                     "tools": { "pin": { "target": "wall:secret" } } }),
+            watching("minutes", json!(0)),
+            watching("id", json!("secret")),
+            watching("kind", Value::Null),
+            watching("secret-field", json!("/id")),
         ] {
             let refused = Description::read(&wrong).unwrap_err();
             assert!(!refused.to_string().contains("secret"), "{refused}");

@@ -181,6 +181,9 @@ pub struct Answer {
     pub is_error: bool,
     /// Its text, read as JSON where it is that, or a list of its parts.
     pub content: Value,
+    /// The same for a program, where the tool gave it. Its text can then be a
+    /// sentence about it.
+    pub structured: Option<Value>,
 }
 
 impl Answer {
@@ -198,10 +201,11 @@ impl Answer {
         Self {
             is_error: result.is_error == Some(true),
             content: match parts.len() {
-                0 => result.structured_content.unwrap_or_default(),
+                0 => result.structured_content.clone().unwrap_or_default(),
                 1 => parts.remove(0),
                 _ => parts.into(),
             },
+            structured: result.structured_content,
         }
     }
 }

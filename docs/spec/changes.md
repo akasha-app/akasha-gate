@@ -30,8 +30,9 @@ after Gate opened an issue or commented on it.
 ## What arrives
 
 What was there when the account was connected is no news. From then on Gate asks
-the service again and again, about once a minute, and hands over what it finds
-new, each thing once. After a time in which Gate did not run or could not reach
+the service again and again, about once a minute or as often as its
+[description](described.md#news) says, and hands over what it finds new, each
+thing once. After a time in which Gate did not run or could not reach
 the service, it goes on from where it was. Only where that is more than Gate
 takes at once, a `gap` tells for what time something is missing.
 
@@ -74,5 +75,9 @@ An `item` has:
 | `link` | Where to look at it, or null |
 
 The item is as Gate found it when it looked, which can be later than `at`.
+
+From a described service comes only what its description tells of an item, and the
+`place` is empty and `unsure`.
+
 Services can add words for `what` and for the `kind` of an item. Treat one you
 do not know as `changed` and as some item.

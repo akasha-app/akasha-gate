@@ -5,6 +5,7 @@ mod support;
 use akasha_gate_connector::service::{Begun, Connector, Keys, Returned};
 use akasha_gate_core::{About, Answer, Asked, Confirmed, Gate, NewAccount, SignInAnswer};
 use akasha_gate_web::KeyForm;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,9 @@ fn yes() -> Confirmed {
 
 fn connectors() -> Vec<Arc<dyn Connector>> {
     let all = akasha_gate_connector_described::all().into_iter();
-    all.map(|one| Arc::new(one) as _).collect()
+    let often = Duration::from_millis(50);
+    all.map(|one| Arc::new(one.looking_every(often)) as _)
+        .collect()
 }
 
 fn new(description: Value) -> NewAccount {
@@ -273,21 +276,7 @@ async fn a_sign_in_is_renewed_until_the_service_ends_it_and_then_the_person_sign
 
     // It is used on after a stop as well.
     town.wall.room().lasts = 86_400;
-    let Town {
-        wall,
-        desk,
-        gate,
-        site,
-    } = town;
-    drop(site);
-    let gate = desk.again(gate).await;
-    let site = Site::open(&gate).await;
-    let town = Town {
-        wall,
-        desk,
-        gate,
-        site,
-    };
+    let town = town.stop_and_start().await;
     assert_eq!(town.call("list_pins", json!({})).await["state"], "done");
 
     town.wall.end_every_sign_in();
@@ -495,4 +484,277 @@ async fn a_kind_that_needs_a_description_is_not_connected_without_one() {
     let asked = json!({ "op": "connect", "account": "walls", "kind": "mcp",
                         "keys": { "token": "fictional-key" } });
     assert_eq!(code(person(&town.gate, asked).await), "malformed_request");
+}
+
+fn watched(wall: &Wall) -> Value {
+    let mut description = wall.description();
+    description["watch"] = json!({
+        "tool": "list_pins", "arguments": { "newest": true }, "minutes": 5, "items": "/pins",
+        "kind": "pin", "id": "/id", "title": "/title", "state": "/state", "text": "/note/text",
+        "by": "/author", "link": "/url",
+    });
+    description
+}
+
+fn pin(id: u32, state: &str) -> Value {
+    json!({ "id": id, "title": "The kiln", "state": state, "note": { "text": "It is dry." },
+            "author": "mika", "url": format!("https://wall.example/{id}") })
+}
+
+impl Town {
+    fn looks(&self) -> usize {
+        self.wall.room().called.len()
+    }
+
+    /// Waits until Gate has looked again, from beginning to end.
+    async fn looked(&self) {
+        let before = self.looks();
+        eventually("Gate looks again", async || {
+            (self.looks() > before + 1).then_some(())
+        })
+        .await;
+    }
+
+    async fn stop_and_start(self) -> Self {
+        let gate = self.desk.again(self.gate).await;
+        let site = Site::open(&gate).await;
+        Self { gate, site, ..self }
+    }
+}
+
+async fn watched_town(pins: Vec<Value>) -> Town {
+    let town = town().await;
+    town.wall.room().pins = pins;
+    town.sign_in(watched(&town.wall)).await;
+    listens(&town.gate).await;
+    town
+}
+
+#[tokio::test]
+async fn what_differs_from_the_last_time_arrives_once_as_a_change() {
+    let town = watched_town(vec![pin(1, "open"), pin(2, "open")]).await;
+    assert_eq!(
+        town.wall.room().called[0]["arguments"],
+        json!({ "newest": true })
+    );
+    town.looked().await;
+    assert!(arrivals(&town.gate).await.is_empty());
+
+    town.wall.room().pins = vec![pin(3, "open"), pin(1, "done")];
+    town.looked().await;
+    let arrived = arrivals(&town.gate).await;
+    assert_eq!(arrived.len(), 2, "{arrived:?}");
+    let (made, changed) = (&arrived[0], &arrived[1]);
+    assert_eq!(made["kind"], "change");
+    assert_eq!(made["provenance"]["who"], "unknown");
+    assert_eq!(made["provenance"]["name"], "mika");
+    assert_eq!(made["body"]["what"], "created");
+    assert_eq!(made["body"]["text"], "It is dry.");
+    let item = &made["body"]["item"];
+    for (field, expected) in [
+        ("id", "3"),
+        ("kind", "pin"),
+        ("title", "The kiln"),
+        ("state", "open"),
+        ("link", "https://wall.example/3"),
+    ] {
+        assert_eq!(item[field], expected, "{field}");
+    }
+    assert_eq!(changed["body"]["what"], "changed");
+    assert_eq!(changed["body"]["item"]["id"], "1");
+    for one in &arrived {
+        ids_tell_nothing(one, &["kiln", "mika"]);
+    }
+
+    // Back as it was before is a change again, and back in the list is none.
+    town.wall.room().pins = vec![pin(1, "open"), pin(2, "open"), pin(3, "open")];
+    town.looked().await;
+    let arrived = arrivals(&town.gate).await;
+    assert_eq!(arrived.len(), 3, "{arrived:?}");
+    assert_eq!(arrived[2]["body"]["item"]["id"], "1");
+}
+
+#[tokio::test]
+async fn what_changed_while_gate_was_stopped_arrives_when_it_runs_again() {
+    let town = watched_town(vec![pin(1, "open")]).await;
+    town.looked().await;
+    let wall = town.wall.clone();
+    let town = {
+        town.gate.stop().await;
+        wall.room().pins = vec![pin(1, "done")];
+        town.stop_and_start().await
+    };
+    arrival(&town.gate, |one| one["body"]["item"]["id"] == "1").await;
+    town.looked().await;
+    assert_eq!(arrivals(&town.gate).await.len(), 1);
+    town.gate.stop().await;
+    for text in ["The kiln", "It is dry."] {
+        // What arrived is kept with its text until it is confirmed.
+        let kept = files(&town.desk.dir.path().join("local"));
+        let holds = |bytes: &[u8]| bytes.windows(text.len()).any(|one| one == text.as_bytes());
+        assert!(!kept.iter().any(|(_, bytes)| holds(bytes)));
+    }
+}
+
+#[tokio::test]
+async fn where_the_service_says_when_something_changed_only_that_counts() {
+    let ago = |hours| (Timestamp::now() - SignedDuration::from_hours(hours)).to_string();
+    let at = |id: u32, at: &str, state: &str| {
+        let mut pin = pin(id, state);
+        pin["at"] = at.into();
+        pin
+    };
+    let (long_ago, before, now) = (ago(24 * 9), ago(2), ago(0));
+    let town = town().await;
+    town.wall.room().pins = vec![at(1, &before, "open")];
+    let mut description = watched(&town.wall);
+    description["watch"]["changed"] = "/at".into();
+    town.sign_in(description).await;
+    listens(&town.gate).await;
+    town.looked().await;
+    // One that only moved into the list is no news, and one that came late is.
+    town.wall.room().pins = vec![
+        at(1, &before, "seen"),
+        at(2, &long_ago, "open"),
+        at(3, &before, "open"),
+    ];
+    town.looked().await;
+    town.wall.room().pins[0] = at(1, &now, "done");
+    town.looked().await;
+    let arrived = arrivals(&town.gate).await;
+    let items: Vec<_> = arrived
+        .iter()
+        .map(|one| &one["body"]["item"]["id"])
+        .collect();
+    assert_eq!(items, ["3", "1"]);
+    assert_eq!(arrived[1]["at"], now);
+}
+
+#[tokio::test]
+async fn a_watch_is_begun_and_ended_by_describing_the_account_anew() {
+    let town = town().await;
+    town.wall.room().pins = vec![pin(1, "open")];
+    town.sign_in(town.wall.description()).await;
+    a_while().await;
+    assert_eq!(town.looks(), 0);
+    let account = town.gate.accounts().remove(0);
+    assert!(!account.listening);
+
+    let id = account.id;
+    let description = watched(&town.wall);
+    town.gate.describe(&id, description, yes()).await.unwrap();
+    listens(&town.gate).await;
+    town.wall.room().pins.push(pin(2, "open"));
+    arrival(&town.gate, |one| one["body"]["item"]["id"] == "2").await;
+    assert_eq!(arrivals(&town.gate).await.len(), 1);
+
+    let description = town.wall.description();
+    town.gate.describe(&id, description, yes()).await.unwrap();
+    eventually("nobody listens", async || {
+        (!town.gate.accounts()[0].listening).then_some(())
+    })
+    .await;
+    let looks = town.looks();
+    a_while().await;
+    assert_eq!(town.looks(), looks);
+}
+
+#[tokio::test]
+async fn a_tool_that_is_said_to_change_something_is_never_called_by_itself() {
+    let town = town().await;
+    let mut description = watched(&town.wall);
+    description["watch"]["tool"] = "pin".into();
+    town.sign_in(description).await;
+    a_while().await;
+    assert_eq!(town.looks(), 0);
+    assert!(!town.gate.accounts()[0].listening);
+}
+
+#[tokio::test]
+async fn a_look_that_fails_is_made_again_and_nothing_is_lost() {
+    let town = watched_town(vec![]).await;
+    town.looked().await;
+    for next in [Next::Fails, Next::WantsToKnow, Next::LosesTheAnswer] {
+        {
+            let mut room = town.wall.room();
+            let id = 10 + room.pins.len() as u32;
+            room.next = next;
+            room.pins.push(pin(id, "open"));
+        }
+        town.looked().await;
+    }
+    town.looked().await;
+    assert_eq!(arrivals(&town.gate).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_watch_that_comes_back_begins_anew() {
+    let town = watched_town(vec![pin(1, "open")]).await;
+    let id = town.gate.accounts().remove(0).id;
+    let describe = async |description: Value| {
+        town.gate.describe(&id, description, yes()).await.unwrap();
+        a_while().await;
+    };
+    let turn_it = async |state: &str| {
+        town.wall.room().pins = vec![pin(1, state)];
+        town.looked().await;
+    };
+    town.looked().await;
+    turn_it("done").await;
+    assert_eq!(arrivals(&town.gate).await.len(), 1);
+
+    let mut other = watched(&town.wall);
+    other["watch"]["kind"] = "note".into();
+    let mut failing = watched(&town.wall);
+    failing["watch"]["tool"] = "gone".into();
+    for (between, sees) in [(other, 1), (failing, 0), (town.wall.description(), 0)] {
+        let before = arrivals(&town.gate).await.len();
+        describe(between).await;
+        town.wall.room().pins = vec![pin(1, "open")];
+        a_while().await;
+        assert_eq!(arrivals(&town.gate).await.len(), before + sees);
+        describe(watched(&town.wall)).await;
+        town.looked().await;
+        assert_eq!(arrivals(&town.gate).await.len(), before + sees);
+        turn_it("done").await;
+        assert_eq!(arrivals(&town.gate).await.len(), before + sees + 1);
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_is_refused_only_for_a_look_is_renewed_as_well() {
+    let town = watched_town(vec![]).await;
+    {
+        let mut room = town.wall.room();
+        room.shows_tools = true;
+        room.tokens.clear();
+        room.pins.push(pin(1, "open"));
+    }
+    arrival(&town.gate, |one| one["body"]["item"]["id"] == "1").await;
+}
+
+#[tokio::test]
+async fn what_stays_the_same_for_long_is_still_known() {
+    let town = watched_town(vec![pin(1, "open")]).await;
+    town.looked().await;
+    let most_of_what_is_kept = SignedDuration::from_hours(80 * 24);
+    town.desk.watch.turn(most_of_what_is_kept);
+    town.looked().await;
+    town.gate.stop().await;
+    // Gate tidies up when it starts.
+    town.desk.watch.turn(most_of_what_is_kept);
+    town.wall.room().pins = vec![pin(1, "done")];
+    let town = town.stop_and_start().await;
+    arrival(&town.gate, |one| one["body"]["item"]["id"] == "1").await;
+}
+
+#[tokio::test]
+async fn a_list_is_found_where_the_service_keeps_it_for_programs() {
+    let town = watched_town(vec![]).await;
+    {
+        let mut room = town.wall.room();
+        room.talks = true;
+        room.pins.push(pin(1, "open"));
+    }
+    arrival(&town.gate, |one| one["body"]["item"]["id"] == "1").await;
 }
