@@ -442,11 +442,18 @@ async fn the_description_names_the_target_and_only_the_person_changes_it() {
     let id = town.gate.accounts().remove(0).id;
     town.call("pin", note()).await;
     assert_eq!(told(&judge)["known"], Value::Null);
+    let named_by = |name: &str| {
+        let mut tools = town.gate.tools(&id).unwrap().into_iter();
+        tools.find(|tool| tool.name == name).unwrap().target
+    };
+    assert_eq!(named_by("pin"), None);
 
     let described = with_targets(&town.wall);
     let gate = &town.gate;
     gate.describe(&id, described.clone(), yes()).await.unwrap();
     assert_eq!(gate.accounts().remove(0).description, Some(described));
+    assert_eq!(named_by("pin").as_deref(), Some("wall"));
+    assert_eq!(named_by("tidy"), None);
     town.call("pin", note()).await;
     let known = told(&judge)["known"].clone();
     assert_eq!(known["targets"][0]["id"], "wall:north", "{known}");

@@ -136,6 +136,7 @@ impl Line {
             reads_only: None,
             schema: Value::Object((*tool.input_schema).clone()),
             description: tool.description.map(Into::into),
+            target: None,
             claimed: {
                 let hints = tool.annotations.unwrap_or_default();
                 Claimed {

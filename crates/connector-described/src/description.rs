@@ -204,9 +204,14 @@ impl Description {
         }
     }
 
+    /// The argument of this tool that names where a call goes.
+    pub fn argument_for_target(&self, tool: &str) -> Option<&str> {
+        Some(self.tools.get(tool)?.target.as_str())
+    }
+
     /// Where this call goes, as far as the description tells.
     pub fn target(&self, tool: &str, given: &Map<String, Value>) -> Option<Target> {
-        let argument = &self.tools.get(tool)?.target;
+        let argument = self.argument_for_target(tool)?;
         match given.get(argument)? {
             Value::String(name) => target(argument, name),
             Value::Number(number) => target(argument, &number.to_string()),

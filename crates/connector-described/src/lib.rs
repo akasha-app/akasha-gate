@@ -356,7 +356,13 @@ impl Account {
 
 impl Service for Account {
     fn tools(&self) -> Vec<Tool> {
-        lock(&self.tools).clone()
+        // Never one within the other: planning a call takes them the other way round.
+        let mut tools = lock(&self.tools).clone();
+        let description = self.description.borrow();
+        for tool in &mut tools {
+            tool.target = description.argument_for_target(&tool.name).map(Into::into);
+        }
+        tools
     }
 
     fn tells_tools(&self) -> bool {
