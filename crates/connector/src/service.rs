@@ -201,6 +201,11 @@ pub struct Tool {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Claimed::is_empty")]
     pub claimed: Claimed,
+    /// The argument that names the target of a call, where a description of the
+    /// service says so. Without it a call can have a target all the same: for a
+    /// service Gate has code for, only the call itself tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// What a service says of its own tool. Nobody checked it, and it is no fact.
@@ -228,6 +233,7 @@ impl Tool {
             schema,
             description: None,
             claimed: Claimed::default(),
+            target: None,
         }
     }
 }

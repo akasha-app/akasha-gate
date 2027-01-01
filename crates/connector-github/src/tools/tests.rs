@@ -15,6 +15,7 @@ fn theirs() -> Vec<Tool> {
             schema: tool["inputSchema"].clone(),
             description: None,
             claimed: Default::default(),
+            target: None,
         })
         .collect()
 }
