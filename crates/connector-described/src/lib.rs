@@ -7,15 +7,20 @@
 //! of a call whose answer was lost, and who signed in.
 //!
 //! Linear was signed in to on 2027-01-01, its list of tools was read and its inbox
-//! was listed. Nothing else here was tried against a service: no target and no watch.
+//! was listed. Nothing else here was tried against a service: no target and no
+//! watch.
 //! What follows was read on that day in their documentation and in what their servers
 //! say to anybody.
 //!
 //! - Linear, ClickUp and Slite let a client register by itself. Their tools are
 //!   shown only to who signed in. ClickUp documents the arguments its targets are
 //!   named by, and the list of Linear names them. What a list looks like none of
-//!   them says, so that there is no watch of any of them, and no target in Slite.
-//!   The inbox of Linear came as a text that is not JSON, which no watch can read.
+//!   them says, so that there is no watch of ClickUp and Slite, and no target in Slite.
+//! - The inbox of Linear came as a text like YAML, the newest first, with what people
+//!   wrote in it and no quotes around that. So the watch asks for none of it. What an
+//!   inbox gives when it is asked like that was not seen. Another tool gave more than
+//!   it was asked for. Lines of a longer text came indented further than the fields.
+//!   Whether a new comment gives another `id` is not known.
 //! - Linear takes most things as an object with an `id`, a team also with its `key`.
 //!   In most tools that make something the team can be left out. What becomes of it
 //!   then is not said. Tools for one issue, comment or document have no target.
@@ -30,6 +35,7 @@ mod description;
 mod sign_in;
 mod watching;
 mod web;
+mod yaml;
 
 use access::{Held, KEY, Way};
 use akasha_gate_connector::error::{GateError, Result};
@@ -46,6 +52,7 @@ use description::Description;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -214,6 +221,7 @@ impl Connector for Described {
             memory,
             pace: self.pace,
             tools: Mutex::new(profile.tools),
+            structured: Mutex::default(),
             description: watch::Sender::new(description),
         }))
     }
@@ -231,6 +239,8 @@ struct Account {
     /// Those the server listed last.
     tools: Mutex<Vec<Tool>>,
     description: watch::Sender<Description>,
+    /// The tools that gave their answer for a program as well.
+    structured: Mutex<BTreeSet<String>>,
 }
 
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -330,6 +340,14 @@ impl Account {
             came = line.call(name, given.clone()).await;
         }
         self.way.note(&came);
+        // No call hands that on, so that nobody could tell that it was there.
+        if came
+            .as_ref()
+            .is_ok_and(|answer| answer.structured.is_some())
+            && lock(&self.structured).insert(name.into())
+        {
+            eprintln!("akasha-gate: the tool {name:?} gives structured content too");
+        }
         came
     }
 

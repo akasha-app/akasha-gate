@@ -129,6 +129,19 @@ impl Watch {
         Duration::from_secs(60 * u64::from(self.minutes.get()))
     }
 
+    pub fn has_list(&self, answer: &Value) -> bool {
+        answer.pointer(&self.items.0).is_some_and(Value::is_array)
+    }
+
+    /// Whether everything the watch names is in the item.
+    pub fn is_whole(&self, item: &Value) -> bool {
+        let others = [&self.title, &self.state, &self.link, &self.text, &self.by];
+        let mut others = others.into_iter().flatten();
+        self.id_of(item).is_some()
+            && others.all(|one| one.text_in(item).is_some())
+            && (self.changed.is_none() || self.state_of(item).1.is_some())
+    }
+
     /// Nothing where the answer cannot hold the list. Many services leave out one
     /// that is empty.
     pub fn listed<'a>(&self, answer: &'a Value) -> Option<&'a [Value]> {

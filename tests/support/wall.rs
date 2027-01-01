@@ -39,6 +39,8 @@ pub struct Room {
     pub pins: Vec<Value>,
     /// It says in a sentence what it lists, and lists it only for programs.
     pub talks: bool,
+    /// What `list_pins` gives in the place of what is pinned.
+    pub writes: Option<String>,
     /// How long a token lasts, in seconds.
     pub lasts: i64,
     /// Whether a token can be renewed.
@@ -114,6 +116,7 @@ impl Wall {
             tools: tools(),
             pins: Vec::new(),
             talks: false,
+            writes: None,
             lasts: 86_400,
             renews: true,
             next: Next::Done,
@@ -303,6 +306,9 @@ impl Wall {
                         "content": [{ "type": "text", "text": "Here is what is pinned." }],
                         "structuredContent": { "pins": room.pins },
                     })),
+                    Next::Done if lists && room.writes.is_some() => {
+                        said(false, room.writes.as_ref().unwrap())
+                    }
                     Next::Done if lists => said(false, &json!({ "pins": room.pins }).to_string()),
                     Next::Done => said(false, "{\"pinned\":true}"),
                     Next::Fails => said(true, "there is no such wall"),

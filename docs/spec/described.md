@@ -36,7 +36,7 @@ that is elsewhere is another account.
 
 | Kind | Client | What arrives |
 | --- | --- | --- |
-| `linear` | `registered` | Nothing yet |
+| `linear` | `registered` | What is new in the inbox, each with its type, such as `issueMention`, and its link, and without what anybody wrote |
 | `gmail` | `own` | Conversations in the inbox with a new message, yours included, each with the beginning of the newest |
 | `google_calendar` | `own` | What is new or changed among the appointments of the next seven days in the main calendar |
 | `clickup` | `registered` | Nothing yet |
@@ -97,6 +97,17 @@ into the list more than a day after its last change is no news. Without it, ever
 in the item counts. What leaves the list is not reported. Gate sees only what the tool
 lists with these arguments, so a list that is cut short should begin with what changed
 last.
+
+The answer is read from what the server gives for programs, or else from its text, which
+is JSON or YAML. YAML is read only where it is in no doubt and is no larger than 1 MiB.
+Where the same name comes twice, one part refers to another, the list is not there, or
+an item lacks a field that `watch` names, the look has failed, and Gate looks again
+later. Fields that `watch` does not name are left out of what arrives, in JSON as well.
+
+**A server can write what people wrote into YAML without quoting it.** Some of it can
+then be lost, or make the answer one that cannot be read. Where the server does not
+indent it, it can even be taken for another item. So `arguments` should ask only for
+fields nobody writes freely, as Gate does with Linear.
 
 Without `watch` nothing arrives, and the account says so in `tells_news`.
 

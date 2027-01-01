@@ -144,6 +144,7 @@ fn descriptions_of_common_services_come_with_gate() {
         .iter()
         .filter_map(|one| Some((one.kind(), one.reading()?)));
     let watched = [
+        ("linear", "ListInboxNotifications"),
         ("gmail", "search_threads"),
         ("google_calendar", "list_events"),
     ];
@@ -773,6 +774,41 @@ async fn a_look_that_fails_is_made_again_and_nothing_is_lost() {
     }
     town.looked().await;
     assert_eq!(arrivals(&town.gate).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_list_that_is_written_in_yaml_is_read_without_what_nobody_named() {
+    let town = town().await;
+    let write = |text: &str| town.wall.room().writes = Some(text.into());
+    write("pins: []");
+    town.sign_in(watched(&town.wall)).await;
+    listens(&town.gate).await;
+    town.looked().await;
+    for in_doubt in ["pins:\n -\n  id: 1\n  id: 2", "pins:\n -\n  id: 1"] {
+        write(in_doubt);
+        town.looked().await;
+        assert!(!town.gate.accounts()[0].listening, "{in_doubt}");
+        assert!(arrivals(&town.gate).await.is_empty(), "{in_doubt}");
+    }
+    write(
+        "pins:\n -\n  id: 1\n  title: The kiln\n  state: open\n  note:\n   text: It is dry.\n  \
+         author: mika\n  url: https://wall.example/1\n  replies:\n   -\n    by: rin\n    text: |\n     \
+         Hands off\n     -\n      id: 2",
+    );
+    town.looked().await;
+    let arrived = arrivals(&town.gate).await;
+    assert_eq!(arrived.len(), 1, "{arrived:?}");
+    let item = &arrived[0]["body"]["item"];
+    assert_eq!(
+        (&item["id"], &item["title"], &item["link"]),
+        (
+            &json!("1"),
+            &json!("The kiln"),
+            &json!("https://wall.example/1")
+        )
+    );
+    let arrived = json!(arrived).to_string();
+    assert!(!arrived.contains("rin") && !arrived.contains("Hands off"));
 }
 
 #[tokio::test]
