@@ -102,6 +102,12 @@ impl Connector {
         self.0.takes_description()
     }
 
+    /// Whether the person can sign in again to an account there is, by
+    /// [`Gate::begin_sign_in_again`]. Otherwise each sign-in makes another one.
+    pub fn is_for_the_same(&self) -> bool {
+        self.0.guide().is_some_and(|guide| guide.is_for_the_same())
+    }
+
     /// What the person makes the app from that a service wants to see before it
     /// gives out keys, as that service takes it: JSON for Slack. Signing in makes
     /// the app by itself.

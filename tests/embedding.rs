@@ -51,6 +51,16 @@ fn a_program_learns_how_each_service_is_connected() {
 }
 
 #[test]
+fn a_program_learns_where_signing_in_again_keeps_the_account() {
+    let all = connectors().into_iter();
+    let again = all.map(|one| (one.service().to_owned(), one.is_for_the_same()));
+    let others: Vec<_> = again
+        .filter(|(_, is_for_the_same)| !is_for_the_same)
+        .collect();
+    assert_eq!(others, [("slack".to_owned(), false)]);
+}
+
+#[test]
 fn the_app_a_program_hands_out_is_the_one_the_command_prints() {
     let app = |service: &str| {
         let all = connectors();

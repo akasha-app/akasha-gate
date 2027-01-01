@@ -45,6 +45,7 @@ use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
+use url::Url;
 use watching::Watching;
 
 const SHIPPED: [(&str, &str); 5] = [
@@ -98,6 +99,14 @@ pub fn all() -> Vec<Described> {
 }
 
 impl Described {
+    /// A kind that comes with Gate, with its server at another address. There is
+    /// none where no such kind comes with Gate.
+    pub fn at(kind: &str, address: Url) -> Option<Self> {
+        let mut found = all().into_iter().find(|one| one.kind == kind)?;
+        found.description.as_mut()?.address = address;
+        Some(found)
+    }
+
     /// Has every service looked at again after so long.
     pub fn looking_every(self, pace: Duration) -> Self {
         Self {

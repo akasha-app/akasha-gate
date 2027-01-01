@@ -4,7 +4,8 @@
 //! system, and starts with [`KeySource::Given`](crate::KeySource::Given) alone.
 //!
 //! [`Board`] stands in for a service, and [`Hub`] leads the connector of
-//! GitHub to a stand-in on this machine. There is no way to bring a connector of
+//! GitHub to a stand-in on this machine, as [`Described`] does that of a service
+//! whose description comes with Gate. There is no way to bring a connector of
 //! one's own, not even for a test: it would be handed the keys of accounts.
 
 use crate::{
@@ -62,6 +63,44 @@ impl Hub {
             json!({ "kind": "github", "keys": keys }),
         )
         .await
+    }
+}
+
+/// What the program's own tests let stand in for a service whose description
+/// comes with Gate. It listens at a port of this machine and has to answer as an
+/// MCP server does, at `/mcp`. What the description says else holds there too.
+///
+/// The kind `mcp` needs none of this: it takes an address on this machine.
+#[derive(Clone)]
+pub struct Described(akasha_gate_connector_described::Described);
+
+impl Described {
+    /// # Panics
+    ///
+    /// Where no description of this service comes with Gate.
+    pub fn at(service: impl AsRef<str>, port: u16) -> Self {
+        let address = format!("http://127.0.0.1:{port}/mcp");
+        let address = address.parse().expect("an address of this machine is one");
+        let found = akasha_gate_connector_described::Described::at(service.as_ref(), address);
+        let found = found.expect("no description of this service comes with Gate");
+        Self(found.looking_every(Duration::from_millis(30)))
+    }
+
+    /// The connector of the service, which finds its server there.
+    pub fn connector(&self) -> Connector {
+        Connector::new(Arc::new(self.0.clone()))
+    }
+
+    /// Connects an account with this token, as [`Board::connect`] does.
+    pub async fn connect(
+        &self,
+        gate: &Gate,
+        name: impl AsRef<str>,
+        token: impl AsRef<str>,
+    ) -> Result<AccountId> {
+        let keys = json!({ "token": token.as_ref() });
+        let kind = service::Connector::kind(&self.0);
+        connect(gate, name.as_ref(), json!({ "kind": kind, "keys": keys })).await
     }
 }
 
