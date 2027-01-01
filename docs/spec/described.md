@@ -72,8 +72,7 @@ things, and Gate calls it again and again. What differs from the last time arriv
 | `by` | Where the name of who did it is |
 
 Where something is, is a JSON Pointer (RFC 6901): that of the list from the top of the
-answer, every other from the item. **`id` has to be what the service numbers the item
-with**, and no title or name: it is kept when the texts are erased. Only `tool`, `minutes`, `items`, `kind` and `id` are
+answer, every other from the item. Only `tool`, `minutes`, `items`, `kind` and `id` are
 needed.
 
 ```json
@@ -106,6 +105,9 @@ changed.
 
 **What Gate did there itself arrives like anything else**, and names no call. `who`
 stays `unknown`, and a name from `by` is only what the service wrote there.
+
+Gate cannot tell whether such a service names an item by its title. So when the text of
+an event is erased, the id, the state and the link of its item go with it.
 
 The description is the leave for these calls. They are not put before the hooks, though
 what arrives is, like any event. A tool the server says is not only for reading is not

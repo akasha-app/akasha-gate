@@ -618,6 +618,43 @@ async fn what_differs_from_the_last_time_arrives_once_as_a_change() {
 }
 
 #[tokio::test]
+async fn nothing_of_an_item_that_is_named_by_its_title_is_left_when_it_is_erased() {
+    let named = |name: &str| {
+        let link = format!("https://wall.example/{name}");
+        json!({ "id": name, "title": name, "state": name, "url": link, "author": name })
+    };
+    let (old, new) = ("Mikas-old-illness", "Mikas-new-illness");
+    let town = watched_town(vec![named(old)]).await;
+    town.looked().await;
+    town.wall.room().pins = vec![named(new), named(old)];
+    arrival(&town.gate, |one| one["body"]["item"]["id"] == new).await;
+    town.looked().await;
+
+    let find = json!({ "op": "erase", "find": new });
+    let found = person(&town.gate, find).await.unwrap();
+    let ids = vec![found["items"][0]["id"].clone()];
+    let erase = json!({ "op": "erase", "ids": ids });
+    person(&town.gate, erase).await.unwrap();
+    let left = arrivals(&town.gate).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["body"]["erased"], true);
+    assert_eq!(left[0]["body"]["what"], "created");
+    assert_eq!(left[0]["body"]["item"]["kind"], "pin");
+    assert!(!left[0].to_string().contains(new), "{}", left[0]);
+    // It stays known, and does not come back as new.
+    town.looked().await;
+    assert_eq!(arrivals(&town.gate).await.len(), 1);
+    town.gate.stop().await;
+    let holds = |bytes: &[u8], text: &str| {
+        let mut parts = bytes.windows(text.len());
+        parts.any(|one| one == text.as_bytes())
+    };
+    for (path, bytes) in files(&town.desk.dir.path().join("local")) {
+        assert!(!holds(&bytes, new) && !holds(&bytes, old), "{path:?}");
+    }
+}
+
+#[tokio::test]
 async fn what_changed_while_gate_was_stopped_arrives_when_it_runs_again() {
     let town = watched_town(vec![pin(1, "open")]).await;
     town.looked().await;

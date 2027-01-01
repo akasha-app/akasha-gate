@@ -614,6 +614,9 @@ pub struct Change {
     pub reason: Option<String>,
     /// The [`Reference`] a request of Gate's has if this is what it did.
     pub own: Option<String>,
+    /// Whether Gate has no code for the service, so that any field can hold what
+    /// somebody wrote, the ids as well.
+    pub unfamiliar: bool,
 }
 
 /// Whose account something was done with.

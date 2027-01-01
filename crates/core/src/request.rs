@@ -319,6 +319,9 @@ pub(crate) struct KeptEvent {
     pub maybe_own: Option<String>,
     /// The reference of what it answers.
     pub below: Option<String>,
+    /// Whether its ids can hold what somebody wrote as well.
+    #[serde(default)]
+    pub unfamiliar: bool,
     pub rewritten_by: Vec<String>,
     pub round: u32,
     pub answered: Vec<String>,
@@ -352,6 +355,7 @@ impl KeptEvent {
             own: None,
             maybe_own: None,
             below: None,
+            unfamiliar: false,
             rewritten_by: Vec::new(),
             round: 1,
             answered: Vec::new(),

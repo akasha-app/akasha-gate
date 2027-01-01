@@ -45,7 +45,8 @@ Its `body` has the fields below. The `id` of the item is made of what the servic
 numbers things with, and the `id` of the event of that and the name the account
 has in Gate. Neither ever holds
 a title, another text or the name of a person or place there, so both can be
-kept when the texts are erased.
+kept when the texts are erased. Only the item of a
+[service by its description](described.md#news) can be named by anything.
 
 | Field | Value |
 | --- | --- |

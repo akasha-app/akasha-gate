@@ -101,10 +101,21 @@ const NAMES: &[&str] = &[
     "/why",
 ];
 
+/// The same for an event of a service Gate has no code for: what Gate says itself,
+/// and the words of the description.
+const OF_GATE: &[&str] = &["/what", "/by", "/item/kind"];
+
+fn names_in(event: &KeptEvent) -> &'static [&'static str] {
+    match event.unfamiliar {
+        true => OF_GATE,
+        false => NAMES,
+    }
+}
+
 /// What somebody wrote in the body of an event, in place of everything else.
 fn written(event: &KeptEvent) -> Value {
     let mut body = event.body.clone();
-    for name in NAMES {
+    for name in names_in(event) {
         if let Some(value) = body.pointer_mut(name) {
             *value = Value::Null;
         }
@@ -113,8 +124,8 @@ fn written(event: &KeptEvent) -> Value {
 }
 
 /// Takes out of a body what somebody wrote.
-fn emptied(value: &mut Value, at: &str) {
-    if NAMES.contains(&at) {
+fn emptied(value: &mut Value, at: &str, names: &[&str]) {
+    if names.contains(&at) {
         return;
     }
     match value {
@@ -122,7 +133,7 @@ fn emptied(value: &mut Value, at: &str) {
         Value::Array(list) => list.clear(),
         Value::Object(fields) => {
             for (name, value) in fields {
-                emptied(value, &format!("{at}/{name}"));
+                emptied(value, &format!("{at}/{name}"), names);
             }
         }
         _ => {}
@@ -201,7 +212,8 @@ fn erase_call(session: &Session, mut call: Kept) -> Result<()> {
 fn erase_events(session: &Session, which: impl Fn(&KeptEvent) -> bool) -> Result<bool> {
     let mut found = false;
     for mut event in session.all_events()?.into_iter().filter(|one| which(one)) {
-        emptied(&mut event.body, "");
+        let names = names_in(&event);
+        emptied(&mut event.body, "", names);
         event.body["erased"] = true.into();
         event.name = None;
         // A hook that was asked before would write the text back.

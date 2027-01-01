@@ -15,7 +15,7 @@ A description can name one tool that lists things, what to call it with, how oft
 where in its answer the parts of an item are. Gate calls it again and again, compares
 the list with that of the last time, and hands over each difference as a change.
 
-Gate keeps only ids and fingerprints of what it saw, and never the texts.
+Gate keeps only fingerprints of what it saw, and never the texts.
 
 The person who gives the description allows these calls with it. No hook is asked for
 each of them.

@@ -172,6 +172,7 @@ impl Source for Shelf {
                     for_person: false,
                     reason: None,
                     own: Some(format!("note:{}", event.id)),
+                    unfamiliar: false,
                 })
                 .collect();
             Ok(look)
