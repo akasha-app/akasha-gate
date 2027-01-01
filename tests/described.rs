@@ -3,7 +3,7 @@
 mod support;
 
 use akasha_gate_connector::service::{Begun, Connector, Keys, Returned};
-use akasha_gate_core::{About, Answer, Asked, Confirmed, Gate, NewAccount, SignInAnswer};
+use akasha_gate_core::{About, Answer, Asked, Confirmed, Gate, NewAccount, SignInAnswer, Wanted};
 use akasha_gate_web::KeyForm;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -487,6 +487,42 @@ async fn the_description_names_the_target_and_only_the_person_changes_it() {
     let entries = ledger["record"].as_array().unwrap().iter();
     let described = entries.filter(|one| one["event"] == "account_described");
     assert_eq!(described.count(), 1, "{ledger}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_description_is_kept_once_gate_has_stopped() {
+    let town = town().await;
+    town.sign_in(town.wall.description()).await;
+    let id = town.gate.accounts().remove(0).id;
+    // Describing waits for whoever is just connecting.
+    let pause = town.wall.pause.clone().lock_owned().await;
+    let before = town.wall.room().asked.len();
+    let connecting = {
+        let other = NewAccount {
+            name: "other".into(),
+            ..new(town.wall.description())
+        };
+        let ticket = town.gate.issue(Wanted::Keys(other), BACK.into(), yes());
+        let (gate, secret) = (town.gate.clone(), ticket.unwrap().secret);
+        let fields = vec![("token".to_owned(), "guessed".to_owned())];
+        tokio::spawn(async move { gate.redeem(&secret, fields).await.unwrap().came })
+    };
+    eventually("the other is being connected", async || {
+        (town.wall.room().asked.len() > before).then_some(())
+    })
+    .await;
+    let described = with_targets(&town.wall);
+    let mut describing = Box::pin(town.gate.describe(&id, described, yes()));
+    let at_once = tokio::time::timeout(Duration::ZERO, &mut describing).await;
+    assert!(at_once.is_err());
+    drop(pause);
+    assert!(connecting.await.unwrap().is_err());
+
+    town.gate.stop().await;
+    let data = town.desk.dir.path().join("data");
+    let kept = files(&data);
+    let _ = describing.await;
+    assert!(files(&data) == kept);
 }
 
 #[tokio::test]

@@ -24,6 +24,8 @@ pub struct Wall {
     /// Where its parts are, without a `/` at the end.
     pub at: String,
     pub room: Arc<Mutex<Room>>,
+    /// It answers nothing while somebody holds this.
+    pub pause: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub struct Room {
@@ -130,6 +132,7 @@ impl Wall {
         let wall = Self {
             at: format!("http://{}", listener.local_addr().unwrap()),
             room: Arc::new(Mutex::new(room)),
+            pause: Arc::default(),
         };
         let router = Router::new().fallback(answer).with_state(wall.clone());
         tokio::spawn(async move { axum::serve(listener, router).await });
@@ -334,6 +337,7 @@ async fn answer(
     body: Bytes,
 ) -> Response {
     wall.room().asked.push(format!("{method} {}", uri.path()));
+    drop(wall.pause.lock().await);
     let json = || serde_json::from_slice::<Value>(&body).unwrap();
     let form = || {
         let text = format!("http://x/?{}", String::from_utf8(body.to_vec()).unwrap());

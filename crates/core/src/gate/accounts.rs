@@ -587,10 +587,15 @@ impl Gate {
         description: Value,
         _by: Confirmed,
     ) -> Result<()> {
-        self.running()?;
+        let (gate, id) = (self.clone(), account.clone());
+        self.see_through(async move { gate.describe_anew(&id, &description).await })
+            .await
+    }
+
+    async fn describe_anew(&self, account: &AccountId, description: &Value) -> Result<()> {
         let _changing = self.0.changing.lock().await;
         let account = self.kept(|one| one.connection == account.as_str())?;
-        let connector = self.connector_with(&account.kind, Some(&description))?;
+        let connector = self.connector_with(&account.kind, Some(description))?;
         if connector.identity() != Some(account.identity.as_str()) {
             return Err(GateError::AccountDiffers);
         }
@@ -603,7 +608,7 @@ impl Gate {
             session.record(now, "account_described", None, &entry)
         })?;
         match self.live(&account.name) {
-            Ok(live) => live.service.describe(&description),
+            Ok(live) => live.service.describe(description),
             // It is opened with this one.
             Err(_) => Ok(()),
         }

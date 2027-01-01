@@ -136,7 +136,7 @@ impl Gate {
 
     /// Does something that must not be left half done when whoever asked for it
     /// goes away.
-    async fn see_through<T: Send + 'static>(
+    pub(super) async fn see_through<T: Send + 'static>(
         &self,
         work: impl Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
