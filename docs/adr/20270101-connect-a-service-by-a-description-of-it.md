@@ -37,7 +37,8 @@ gets a connector of its own.
 
 - Gate cannot tell who signed in, who sees what is done there, or what became of a
   call whose answer was lost.
-- A target is what the call says it is. Two names for the same place are two targets,
-  so a hook that forbids one does not stop the other.
+- A target is what the call says it is, and two names for the same place are two
+  targets. Gate says with each that it may be another place too, so that a hook that
+  forbids one has to stop the others as well, or ask.
 - The person vouches for a server they name: it gets what is sent to it, and the AI
   reads what it says of its tools.

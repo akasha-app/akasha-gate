@@ -63,7 +63,8 @@ server says of the tool as `claimed`, which nobody checked, and without `known`.
 the description names the target of the tool, and the call has a text or a number
 there, `known` holds that target and nothing else. Its `id` is the name of the argument
 and the value, such as `board:glazes`, as the call has it: Gate does not ask the
-service whether there is such a place, nor whether it has another name.
+service whether there is such a place, nor whether it has another name. So it is never
+`complete`, and a hook that forbids a place cannot take another `id` for another place.
 
 What the hooks let pass is what is sent, to the letter. Where the tool is gone since,
 takes something else, or is said to be something else, nothing is sent, and the call

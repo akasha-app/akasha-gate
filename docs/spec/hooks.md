@@ -106,7 +106,7 @@ About a call it also has:
 | Field of `known` | Value, or null where it is not known |
 | --- | --- |
 | `reads_only`, `reaches_others`, `undo` | Whether it only reads, whether others see it or are told, and whether it can be undone |
-| `targets` | Where it goes: `id`, `name`, the ids of what that lies `within`, whether that list is `complete`, and the `thread` |
+| `targets` | Where it goes: `id`, `name`, the ids of what that lies `within`, whether that is `complete`, and the `thread`. Where it is not, the place may lie in others too, or be one that goes by another `id` as well, so that no place can be ruled out |
 | `reach` | Who sees it there: `kind`, how many `people` and `apps`, how many of them come from `outside`, and `members`. Where `public` is true anybody can see it, and nobody is counted |
 | `as` | In whose name it appears there: `person`, as if the person had done it, or `app` |
 | `notifies` | Whom it notifies, each with an `id` and a `name` |

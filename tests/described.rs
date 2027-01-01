@@ -435,6 +435,8 @@ async fn the_description_names_the_target_and_only_the_person_changes_it() {
     let known = told(&judge)["known"].clone();
     assert_eq!(known["targets"][0]["id"], "wall:north", "{known}");
     assert_eq!(known["targets"][0]["name"], "north");
+    // Another name can mean the same wall.
+    assert_eq!(known["targets"][0]["unsure"], true);
     // What the server claims beside it is still no fact.
     assert_eq!(known["effect"], Value::Null);
     let found = gate.target(&id, "wall:north").await.unwrap().unwrap();

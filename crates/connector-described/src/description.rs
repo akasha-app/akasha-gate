@@ -99,6 +99,8 @@ fn target(argument: &str, name: &str) -> Option<Target> {
     is_name.then(|| Target {
         id: format!("{argument}:{name}"),
         name: name.into(),
+        // Another name can mean the same place.
+        unsure: true,
         ..Target::default()
     })
 }
