@@ -606,6 +606,8 @@ pub struct Change {
     /// Whose account did it, where the service says so.
     pub by: Option<Side>,
     pub text: String,
+    /// Whether the service gave only the beginning of the text.
+    pub cut: bool,
     pub link: Option<String>,
     /// Whether the service says that it is meant for the person.
     pub for_person: bool,

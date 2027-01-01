@@ -144,6 +144,7 @@ fn compare(
             // With the state, since it can change once more before the turn is
             // remembered.
             let key = fingerprint(&[&json!([before.since, id, turn, state])]);
+            let (text, cut) = watch.text_of(item);
             look.changes.push(Change {
                 id: format!("watch:{key}"),
                 at: at.unwrap_or(now),
@@ -156,11 +157,8 @@ fn compare(
                 user: None,
                 user_name: watch.by.as_ref().and_then(|by| by.text_in(item)),
                 by: None,
-                text: watch
-                    .text
-                    .as_ref()
-                    .and_then(|text| text.text_in(item))
-                    .unwrap_or_default(),
+                text,
+                cut,
                 link: watch.link_of(item),
                 for_person: false,
                 reason: None,
@@ -170,9 +168,8 @@ fn compare(
         }
         items.push((id, state));
     }
-    let listed = items.len();
     let gone = before.items.iter().filter(|(id, _)| !ids.contains(id));
-    let gone: Vec<_> = gone.take(MOST.saturating_sub(listed)).cloned().collect();
+    let gone: Vec<_> = gone.take(MOST).cloned().collect();
     items.extend(gone);
     let seen = Seen {
         of: before.of,
@@ -263,6 +260,7 @@ mod tests {
                     "The kiln",
                     null,
                     "It is dry.",
+                    true,
                     "mika@pottery.example",
                     "https://mail.example/t1"
                 ]),
@@ -276,6 +274,7 @@ mod tests {
                     "Firing",
                     "confirmed",
                     "Bring clay.",
+                    false,
                     null,
                     "https://calendar.example/e1"
                 ]),
@@ -297,12 +296,34 @@ mod tests {
                 item.title,
                 item.state,
                 change.text,
+                change.cut,
                 change.user_name,
                 change.link
             ]);
             assert_eq!(found, seen);
             assert_eq!(change.at.to_string(), "2027-01-08T03:00:00Z");
         }
+    }
+
+    #[test]
+    fn what_left_a_long_list_is_not_new_when_it_comes_back() {
+        let watch = json!({
+            "tool": "list_pins", "minutes": 5, "items": "", "kind": "pin", "id": "/id",
+        });
+        let watch = serde_json::from_value(watch).unwrap();
+        let list = |from: usize| {
+            let ids = from..from + MOST;
+            json!(ids.map(|id| json!({ "id": id })).collect::<Vec<_>>())
+        };
+        let look = |before, from| {
+            let now = Timestamp::now();
+            let (look, seen) = compare(&watch, before, &list(from), None, now).unwrap();
+            (look.changes.len(), seen)
+        };
+        let (_, first) = look(None, 1);
+        let (new, moved) = look(Some(first), 2);
+        assert_eq!(new, 1);
+        assert_eq!(look(Some(moved), 1).0, 0);
     }
 
     #[test]

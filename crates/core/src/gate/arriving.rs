@@ -264,7 +264,7 @@ fn happened(change: Change, id: String, account: &Account, now: Timestamp) -> Ke
         "for_person": change.for_person,
         "reason": change.reason,
     });
-    if cut.is_some() {
+    if change.cut || cut.is_some() {
         body["cut"] = true.into();
     }
     KeptEvent {

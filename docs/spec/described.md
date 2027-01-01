@@ -68,10 +68,12 @@ things, and Gate calls it again and again. What differs from the last time arriv
 | `id` | Where the id of an item is |
 | `changed` | Where the time of its last change is |
 | `title`, `state`, `text`, `link` | Where the fields of these names in the change are |
+| `cut` | `true` where `text` is only the beginning of what was written |
 | `by` | Where the name of who did it is |
 
 Where something is, is a JSON Pointer (RFC 6901): that of the list from the top of the
-answer, every other from the item. Only `tool`, `minutes`, `items`, `kind` and `id` are
+answer, every other from the item. **`id` has to be what the service numbers the item
+with**, and no title or name: it is kept when the texts are erased. Only `tool`, `minutes`, `items`, `kind` and `id` are
 needed.
 
 ```json
