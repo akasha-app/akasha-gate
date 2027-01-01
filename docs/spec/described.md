@@ -17,7 +17,7 @@ refused.
 | `client` | As whom Gate asks for the leave of the person: `registered`, which it is without one, as a client Gate registers by itself, or `own`, as one the person registered there |
 | `scopes` | A list of the permissions Gate asks for, in the place of those the server names |
 | `authorize` | What else the service wants to be told where the person allows Gate, by its name. Nothing Gate says there itself can be replaced |
-| `tools` | By the name of a tool, an object whose `target` names the argument that says where the tool does what it does. That name has no `:` |
+| `tools` | By the name of a tool, an object whose `target` names the argument that says where the tool does what it does. That name has no `:`. Where the argument is an object, its `id` or its `key` is the target, and with both there is none |
 | `watch` | How Gate finds out [what is new](#news) |
 
 ```json
@@ -146,11 +146,17 @@ server gives them. Gate asks for the list again when it starts and about once an
 
 Gate knows nothing of what they do. A call reaches the [hooks](hooks.md) with what the
 server says of the tool as `claimed`, which nobody checked, and without `known`. Where
-the description names the target of the tool, and the call has a text or a number
-there, `known` holds that target and nothing else. Its `id` is the name of the argument
+the description names the target of the tool, and the call names one there, `known`
+holds that target and nothing else. Its `id` is the name of the argument
 and the value, such as `board:glazes`, as the call has it: Gate does not ask the
 service whether there is such a place, nor whether it has another name. So it is never
 `complete`, and a hook that forbids a place cannot take another `id` for another place.
+
+**A call without a target can go anywhere**, and `known` is null for it. That is so where
+the call leaves the argument out, and with every tool the description names no target
+of. One that changes an issue by its id does not say in which team the issue is. A hook
+that is to keep a place from being touched has to stop such calls as well, or ask the
+person.
 
 What the hooks let pass is what is sent, to the letter. Where the tool is gone since,
 takes something else, or is said to be something else, nothing is sent, and the call

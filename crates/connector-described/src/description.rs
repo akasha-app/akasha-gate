@@ -223,7 +223,15 @@ impl Description {
     /// Where this call goes, as far as the description tells.
     pub fn target(&self, tool: &str, given: &Map<String, Value>) -> Option<Target> {
         let argument = self.argument_for_target(tool)?;
-        match given.get(argument)? {
+        let place = match given.get(argument)? {
+            Value::Object(place) => match (place.get("id"), place.get("key")) {
+                (Some(name), None) | (None, Some(name)) => name,
+                // Which of two the service goes by, nobody knows.
+                _ => return None,
+            },
+            place => place,
+        };
+        match place {
             Value::String(name) => target(argument, name),
             Value::Number(number) => target(argument, &number.to_string()),
             _ => None,
@@ -277,8 +285,20 @@ mod tests {
     fn a_target_is_what_the_named_argument_holds_where_that_is_a_name() {
         assert_eq!(target_of(json!({ "wall": "north" })).unwrap(), "wall:north");
         assert_eq!(target_of(json!({ "wall": 7 })).unwrap(), "wall:7");
+        // Some take it as an object. One that names two places names none.
+        for (given, named) in [
+            (json!({ "id": "w1" }), "wall:w1"),
+            (json!({ "key": "NORTH" }), "wall:NORTH"),
+            (json!({ "id": 7, "type": "Wall" }), "wall:7"),
+        ] {
+            assert_eq!(target_of(json!({ "wall": given })).unwrap(), named);
+        }
         for nowhere in [
             json!({}),
+            json!({ "wall": {} }),
+            json!({ "wall": { "type": "Wall" } }),
+            json!({ "wall": { "id": "w1", "key": "SOUTH" } }),
+            json!({ "wall": { "id": { "id": "w1" } } }),
             json!({ "wall": null }),
             json!({ "wall": " " }),
             json!({ "wall": ["north", "south"] }),
@@ -288,6 +308,23 @@ mod tests {
         ] {
             assert_eq!(target_of(nowhere.clone()), None, "{nowhere}");
         }
+    }
+
+    #[test]
+    fn what_linear_makes_has_a_target_where_the_call_says_the_team_or_the_project() {
+        let all = crate::all();
+        let linear = all.iter().find(|one| one.kind == "linear").unwrap();
+        let linear = linear.description.as_ref().unwrap();
+        let target = |tool, given: Value| Some(linear.target(tool, given.as_object()?)?.id);
+        let in_team = json!({ "title": "The kiln", "team": { "key": "POT" } });
+        assert_eq!(target("CreateIssue", in_team).unwrap(), "team:POT");
+        let in_project = json!({ "name": "Fired", "project": { "id": "p1" } });
+        let milestone = target("CreateProjectMilestone", in_project);
+        assert_eq!(milestone.unwrap(), "project:p1");
+        // The team can be left out, and a tool for one thing says no place.
+        assert_eq!(target("CreateIssue", json!({ "title": "The kiln" })), None);
+        let moved = json!({ "issue": { "id": "i1" }, "team": { "key": "POT" } });
+        assert_eq!(target("UpdateIssue", moved), None);
     }
 
     #[test]

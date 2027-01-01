@@ -1,1 +1,26 @@
-{ "address": "https://mcp.linear.app/mcp" }
+{
+  "address": "https://mcp.linear.app/mcp",
+  "tools": {
+    "CreateIssue": { "target": "team" },
+    "CreateIssueLabel": { "target": "team" },
+    "CreateProjectLabel": { "target": "team" },
+    "CreateIssueTemplate": { "target": "team" },
+    "CreateDocumentTemplate": { "target": "team" },
+    "CreateProjectTemplate": { "target": "team" },
+    "CreateTeamResource": { "target": "team" },
+    "UpdateTeam": { "target": "team" },
+    "AddTeamMember": { "target": "team" },
+    "UpdateTeamMemberRole": { "target": "team" },
+    "RemoveTeamMember": { "target": "team" },
+    "UpdateProject": { "target": "project" },
+    "DeleteProject": { "target": "project" },
+    "RestoreProject": { "target": "project" },
+    "CreateProjectSlackChannel": { "target": "project" },
+    "CreateProjectMilestone": { "target": "project" },
+    "CreateProjectUpdate": { "target": "projectId" },
+    "UpsertProjectUpdateDraft": { "target": "projectId" },
+    "CreateDocument": { "target": "parent" },
+    "CreateIssueView": { "target": "parent" },
+    "CreateProjectView": { "target": "parent" }
+  }
+}

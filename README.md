@@ -327,8 +327,9 @@ the update, your assistant hears of something it did itself as if it were news.
 
 Using a server by [its description](docs/spec/described.md) was built from the protocol,
 and the descriptions that come with Gate from what the services document and say to
-anybody. All of it was tried only against a stand-in, and never with Linear, Gmail,
-Google Calendar, ClickUp or Slite.
+anybody. With Linear, signing in, reading its list of tools and listing the
+inbox were tried by hand. All else was tried only against a stand-in, and nothing with
+Gmail, Google Calendar, ClickUp or Slite.
 
 Letting an AI in was tried with the official MCP client for JavaScript, against
 a Gate with a made-up service, and with no application yet.

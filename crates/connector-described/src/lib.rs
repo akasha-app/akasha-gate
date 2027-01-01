@@ -6,15 +6,19 @@
 //! code can find out stays unknown: what a tool does, who sees it, what became
 //! of a call whose answer was lost, and who signed in.
 //!
-//! Nothing here was tried against a service: no sign-in, no call and no watch.
-//! What follows was read on 2027-01-01 in their documentation and in what their
-//! servers say to anybody.
+//! Linear was signed in to on 2027-01-01, its list of tools was read and its inbox
+//! was listed. Nothing else here was tried against a service: no target and no watch.
+//! What follows was read on that day in their documentation and in what their servers
+//! say to anybody.
 //!
 //! - Linear, ClickUp and Slite let a client register by itself. Their tools are
 //!   shown only to who signed in. ClickUp documents the arguments its targets are
-//!   named by. Neither its documentation nor that of Slite says what a list looks
-//!   like, and that of Linear does not name the arguments, so that there is no watch
-//!   of any of them, and no target in Linear and Slite.
+//!   named by, and the list of Linear names them. What a list looks like none of
+//!   them says, so that there is no watch of any of them, and no target in Slite.
+//!   The inbox of Linear came as a text that is not JSON, which no watch can read.
+//! - Linear takes most things as an object with an `id`, a team also with its `key`.
+//!   In most tools that make something the team can be left out. What becomes of it
+//!   then is not said. Tools for one issue, comment or document have no target.
 //! - Google lets no client register by itself. Its servers show their tools to
 //!   anybody, with what they take and give back. Whether its sign-in takes the name
 //!   of the server as the `resource` is not documented. Of its two addresses the one
