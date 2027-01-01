@@ -17,6 +17,7 @@
     "changed": "/messages/0/date",
     "title": "/messages/0/subject",
     "text": "/messages/0/snippet",
+    "cut": true,
     "by": "/messages/0/sender",
     "link": "/viewUrl"
   }

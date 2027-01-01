@@ -89,7 +89,10 @@ pub struct Watch {
     title: Option<Pointer>,
     state: Option<Pointer>,
     link: Option<Pointer>,
-    pub text: Option<Pointer>,
+    text: Option<Pointer>,
+    /// Whether that is only the beginning of what was written.
+    #[serde(default)]
+    cut: bool,
     /// Who did it.
     pub by: Option<Pointer>,
 }
@@ -148,6 +151,14 @@ impl Watch {
         let at = changed.and_then(Value::as_str);
         let at = at.and_then(|at| at.parse().ok());
         (fingerprint(&[changed.unwrap_or(item)]), at)
+    }
+
+    /// What was written, and whether that is only the beginning.
+    pub fn text_of(&self, item: &Value) -> (String, bool) {
+        let text = self.text.as_ref().and_then(|text| text.text_in(item));
+        let text = text.unwrap_or_default();
+        let cut = self.cut && !text.is_empty();
+        (text, cut)
     }
 
     pub fn link_of(&self, item: &Value) -> Option<String> {

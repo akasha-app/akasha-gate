@@ -525,7 +525,7 @@ fn watched(wall: &Wall) -> Value {
     description["watch"] = json!({
         "tool": "list_pins", "arguments": { "newest": true }, "minutes": 5, "items": "/pins",
         "kind": "pin", "id": "/id", "title": "/title", "state": "/state", "text": "/note/text",
-        "by": "/author", "link": "/url",
+        "by": "/author", "link": "/url", "cut": true,
     });
     description
 }
@@ -584,6 +584,7 @@ async fn what_differs_from_the_last_time_arrives_once_as_a_change() {
     assert_eq!(made["provenance"]["name"], "mika");
     assert_eq!(made["body"]["what"], "created");
     assert_eq!(made["body"]["text"], "It is dry.");
+    assert_eq!(made["body"]["cut"], true);
     let item = &made["body"]["item"];
     for (field, expected) in [
         ("id", "3"),

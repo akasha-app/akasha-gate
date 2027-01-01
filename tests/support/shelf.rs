@@ -167,6 +167,7 @@ impl Source for Shelf {
                     user_name: Some("rin".into()),
                     by: event.by,
                     text: event.text.clone(),
+                    cut: false,
                     link: None,
                     for_person: false,
                     reason: None,
