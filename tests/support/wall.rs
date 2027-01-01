@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const CLIENT_ID: &str = "rins-own-client";
 pub const CLIENT_SECRET: &str = "fictional%secret/1+1";
 
-type Fields = BTreeMap<String, String>;
+pub type Fields = BTreeMap<String, String>;
 
 #[derive(Clone)]
 pub struct Wall {
@@ -55,6 +55,8 @@ pub struct Room {
     pub called: Vec<Value>,
     /// The requests, by their path.
     pub asked: Vec<String>,
+    /// What the browser was last sent there with.
+    pub wanted: Fields,
     counted: usize,
 }
 
@@ -122,6 +124,7 @@ impl Wall {
             registered: Vec::new(),
             called: Vec::new(),
             asked: Vec::new(),
+            wanted: Fields::new(),
             counted: 0,
         };
         let wall = Self {
@@ -159,8 +162,8 @@ impl Wall {
         assert_eq!(asked["response_type"], "code");
         assert_eq!(asked["code_challenge_method"], "S256");
         assert_eq!(asked["resource"], format!("{}/mcp", self.at));
-        assert_eq!(asked["scope"], "read write");
         let mut room = self.room();
+        room.wanted = asked.clone();
         assert!(room.clients.contains_key(&asked["client_id"]));
         let code = room.new_name("fictional-code");
         let state = asked["state"].clone();

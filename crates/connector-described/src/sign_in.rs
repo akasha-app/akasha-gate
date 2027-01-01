@@ -87,7 +87,9 @@ impl Guide for Described {
                 ("code_challenge_method", "S256"),
                 ("resource", &counter.resource),
             ]);
-            if let Some(scope) = giver.scope(asked.scope) {
+            link.query_pairs_mut().extend_pairs(&description.authorize);
+            let named = (!description.scopes.is_empty()).then(|| description.scopes.join(" "));
+            if let Some(scope) = giver.scope(named.or(asked.scope)) {
                 link.query_pairs_mut().append_pair("scope", &scope);
             }
             Ok(Begun::Allow {

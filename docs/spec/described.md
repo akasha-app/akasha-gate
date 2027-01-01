@@ -1,10 +1,10 @@
 # Services by their description
 
 Gate can use a service it has no code for by a description of it: where its MCP
-server is and, as far as somebody wrote that down, what its tools mean. The
-description of Linear comes with Gate, as the kind `linear`. For any other server the
-person gives one, and the account is of the kind `mcp`. News arrives where the
-description says how to ask for them.
+server is and, as far as somebody wrote that down, what its tools mean. Some
+[come with Gate](#what-comes-with-gate). For any other server the person gives one, and
+the account is of the kind `mcp`. News arrives where the description says how to ask for
+them.
 
 ## The description
 
@@ -15,6 +15,8 @@ refused.
 | --- | --- |
 | `address` | Where the MCP server is: an `https` address, or an `http` one on this computer |
 | `client` | As whom Gate asks for the leave of the person: `registered`, which it is without one, as a client Gate registers by itself, or `own`, as one the person registered there |
+| `scopes` | A list of the permissions Gate asks for, in the place of those the server names |
+| `authorize` | What else the service wants to be told where the person allows Gate, by its name. Nothing Gate says there itself can be replaced |
 | `tools` | By the name of a tool, an object whose `target` names the argument that says where the tool does what it does. That name has no `:` |
 | `watch` | How Gate finds out [what is new](#news) |
 
@@ -29,6 +31,26 @@ refused.
 [program that runs Gate](site.md#connecting). No AI and no command can. A change holds
 at once, for calls that are made from then on. The address stays what it is: a server
 that is elsewhere is another account.
+
+## What comes with Gate
+
+| Kind | Client | What arrives |
+| --- | --- | --- |
+| `linear` | `registered` | Nothing yet |
+| `gmail` | `own` | Conversations in the inbox with a new message, yours included, each with the beginning of the newest |
+| `google_calendar` | `own` | What is new or changed among the appointments of the next seven days in the main calendar |
+| `clickup` | `registered` | Nothing yet |
+| `slite` | `registered` | Nothing yet |
+
+For the two of Google the person makes a client in a project of their own there, as a
+web application that is meant for an agent, with the page of the program as the address
+to come back to. While that project is only being tested, Google ends each sign-in
+after seven days.
+
+Gate uses those addresses of Google that mostly do without asking the person back. Mail
+can be read, sorted and drafted there, and the person sends it. Of an appointment that was made more than a day
+before it comes into the seven days nothing arrives, and of more than 250 in these days
+only the first are seen.
 
 ## News
 
@@ -96,10 +118,11 @@ gives its `client_id` and its `client_secret`.
 Where a service hands out keys, such a key connects the account as well. A server that
 asks for no sign-in is connected at once.
 
-Gate asks for the permissions the server names and renews the sign-in by itself where
-the service lets it. For that the vault keeps the client with the tokens. When the
-sign-in has come to its end, the account has the trouble `sign_in_ended` until the
-person signs in again. It stays the same account, and nothing of it is lost.
+Gate asks for the permissions the description names, or else those the server names,
+and renews the sign-in by itself where the service lets it. For that the vault keeps the
+client with the tokens. When the sign-in has come to its end, the account has the
+trouble `sign_in_ended` until the person signs in again. It stays the same account, and
+nothing of it is lost.
 
 **No such service says who the person is there.** An account shows only the address,
 and Gate cannot tell when somebody signs in again as another member.

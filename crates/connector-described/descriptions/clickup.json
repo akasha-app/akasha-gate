@@ -1,0 +1,11 @@
+{
+  "address": "https://mcp.clickup.com/mcp",
+  "tools": {
+    "clickup_create_task": { "target": "list_id" },
+    "clickup_move_task": { "target": "list_id" },
+    "clickup_update_task": { "target": "task_id" },
+    "clickup_create_comment": { "target": "entity_id" },
+    "clickup_create_document_page": { "target": "document_id" },
+    "clickup_send_chat_message": { "target": "channel_id" }
+  }
+}

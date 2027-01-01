@@ -24,8 +24,9 @@ taken care of it.
 
 It also works in GitHub, in your name, and hands over what changes there. Any other
 service with an MCP server can be connected by its address from the page of a program
-that runs Gate, and Linear by its name. News arrives from one where its description
-says which of its tools lists them, and Linear's does not say so yet.
+that runs Gate, and Linear, Gmail, Google Calendar, ClickUp and Slite by their names.
+News arrives from one where its description says which of its tools lists them, which
+so far those of Gmail and Google Calendar do.
 
 **First version, experimental.** It was built and tested against
 stand-ins. Slack was tried only briefly with a real workspace, and GitHub
@@ -324,9 +325,10 @@ boards of GitHub Projects and GitHub's limits were tried only against a stand-in
 in an item by itself after Gate wrote there. Where that is more than the time of
 the update, your assistant hears of something it did itself as if it were news.
 
-Signing in to a server by [its description](docs/spec/described.md), Linear's included,
-was built from the protocol and from what Linear says to anybody, and tried only against
-a stand-in.
+Using a server by [its description](docs/spec/described.md) was built from the protocol,
+and the descriptions that come with Gate from what the services document and say to
+anybody. All of it was tried only against a stand-in, and never with Linear, Gmail,
+Google Calendar, ClickUp or Slite.
 
 Letting an AI in was tried with the official MCP client for JavaScript, against
 a Gate with a made-up service, and with no application yet.

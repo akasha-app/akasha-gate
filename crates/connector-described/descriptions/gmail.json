@@ -1,0 +1,23 @@
+{
+  "address": "https://gmailmcp.googleapis.com/mcp/v1self",
+  "client": "own",
+  "scopes": [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.compose",
+    "https://www.googleapis.com/auth/gmail.modify"
+  ],
+  "authorize": { "access_type": "offline", "prompt": "consent" },
+  "watch": {
+    "tool": "search_threads",
+    "arguments": { "query": "in:inbox", "pageSize": 50, "view": "THREAD_VIEW_SUMMARY" },
+    "minutes": 2,
+    "items": "/threads",
+    "kind": "mail",
+    "id": "/id",
+    "changed": "/messages/0/date",
+    "title": "/messages/0/subject",
+    "text": "/messages/0/snippet",
+    "by": "/messages/0/sender",
+    "link": "/viewUrl"
+  }
+}
