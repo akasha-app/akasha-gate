@@ -126,7 +126,18 @@ struct Centre {
     workers: Mutex<JoinSet<()>>,
     broken: Mutex<BTreeSet<&'static str>>,
     /// Keeps a second Gate off this directory while this one runs.
-    lock: Mutex<Option<std::fs::File>>,
+    lock: Mutex<Option<Held>>,
+}
+
+/// The lock on Gate's folder.
+struct Held(std::fs::File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Closing it is not enough while a program is being started: until that
+        // runs, it holds the file as well.
+        let _ = self.0.unlock();
+    }
 }
 
 impl Gate {
@@ -148,6 +159,7 @@ impl Gate {
             .write(true)
             .open(local.join("lock"))?;
         lock.try_lock().map_err(|_| GateError::AlreadyRunning)?;
+        let held = Held(lock);
         let mut config = Config::read(&settings.dir)?;
         let hooks = asking::placed(std::mem::take(&mut config.hooks), settings.hooks)?;
         let vault = root::vault(&settings.dir);
@@ -181,7 +193,7 @@ impl Gate {
             attended: Mutex::default(),
             workers: Mutex::default(),
             broken: Mutex::default(),
-            lock: Mutex::new(Some(lock)),
+            lock: Mutex::new(Some(held)),
         }));
         gate.0
             .store
@@ -254,11 +266,7 @@ impl Gate {
         self.close_accounts();
         let mut workers = std::mem::take(&mut *lock(&self.0.workers));
         workers.shutdown().await;
-        if let Some(lock) = lock(&self.0.lock).take() {
-            // Closing it is not enough while a program is being started: until that
-            // runs, it holds the file as well.
-            let _ = lock.unlock();
-        }
+        drop(lock(&self.0.lock).take());
     }
 
     pub(crate) fn running(&self) -> Result<()> {

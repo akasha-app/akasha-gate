@@ -2,9 +2,12 @@
 
 mod support;
 
+use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_core::{
     About, Answer, Ended, EventMark, Filter, Gate, Said, Settings, State, Subject,
 };
+use akasha_gate_vault::MasterKey;
+use akasha_gate_vault::keys::KeyStore;
 use jiff::SignedDuration;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -950,6 +953,65 @@ async fn one_gate_at_a_time_runs_on_a_directory() {
     assert_eq!(second.err().unwrap().code(), "already_running");
     gate.stop().await;
     Gate::start(desk.settings()).await.unwrap();
+}
+
+/// A copy of this process, such as there is of it until the program that is being
+/// started runs. It holds every file that is open here.
+#[cfg(unix)]
+#[derive(Default)]
+struct Starting(std::sync::OnceLock<i32>);
+
+#[cfg(unix)]
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.get() {
+            unsafe {
+                libc::kill(*child, libc::SIGKILL);
+                libc::waitpid(*child, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+}
+
+/// Has no key, and a program is being started when that is found out.
+#[cfg(unix)]
+struct Meanwhile(Arc<Starting>);
+
+#[cfg(unix)]
+impl KeyStore for Meanwhile {
+    fn load(&self) -> Result<Option<MasterKey>> {
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            // Little else is safe in a copy. It ends by itself should the test be
+            // stopped by force.
+            unsafe {
+                libc::alarm(30);
+                libc::pause();
+                libc::_exit(0);
+            }
+        }
+        assert!(child > 0);
+        self.0.0.set(child).unwrap();
+        Err(GateError::MasterKey("there is none"))
+    }
+
+    fn save(&self, _: &str) -> Result<()> {
+        unreachable!("no key is made")
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_gate_that_could_not_start_leaves_the_folder_to_the_next_one() {
+    let desk = Desk::new(vec![Arc::new(Board::new())]);
+    let starting = Arc::new(Starting::default());
+    let settings = Settings {
+        keys: Box::new(Meanwhile(Arc::clone(&starting))),
+        ..desk.settings()
+    };
+    let failed = Gate::start(settings).await;
+    assert_eq!(failed.err().unwrap().code(), "master_key");
+    desk.gate().await.stop().await;
 }
 
 #[tokio::test]
