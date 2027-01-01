@@ -1,5 +1,6 @@
 //! Services that are said by data and not by code: where their MCP server is,
-//! as whom Gate signs in there, and which argument of a tool names its target.
+//! as whom Gate signs in there, which argument of a tool names its target, and
+//! which tool lists what is new.
 //!
 //! Some descriptions come with Gate, and the person writes any other. What only
 //! code can find out stays unknown: what a tool does, who sees it, what became
@@ -8,15 +9,17 @@
 //! Nothing here was tried against a service. Of Linear it was read in its
 //! documentation and in what it says to anybody: where the server is, and that
 //! a client can register there by itself. Its tools are shown only to who signed
-//! in, so that its description names no target.
+//! in, so that its description names no target and no watch.
 
 mod access;
 mod description;
 mod sign_in;
+mod watching;
 mod web;
 
 use access::{Held, KEY, Way};
 use akasha_gate_connector::error::{GateError, Result};
+use akasha_gate_connector::polling;
 use akasha_gate_connector::renewing::{ENDED, Renewing};
 use akasha_gate_connector::rest::Trouble;
 use akasha_gate_connector::service::{
@@ -31,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::sync::watch;
+use watching::Watching;
 
 const SHIPPED: [(&str, &str); 1] = [("linear", include_str!("../descriptions/linear.json"))];
 
@@ -47,6 +52,9 @@ pub struct Described {
     by_the_person: bool,
     /// Unset until they did.
     description: Option<Description>,
+    /// How long Gate waits between two looks, in the place of what the
+    /// description says.
+    pace: Option<Duration>,
 }
 
 /// Every kind there is: those that come with Gate, and the one for all others.
@@ -58,17 +66,27 @@ pub fn all() -> Vec<Described> {
             kind,
             by_the_person: false,
             description: Some(description.expect("a description that comes with Gate fits")),
+            pace: None,
         }
     });
     let any = Described {
         kind: "mcp",
         by_the_person: true,
         description: None,
+        pace: None,
     };
     shipped.into_iter().chain([any]).collect()
 }
 
 impl Described {
+    /// Has every service looked at again after so long.
+    pub fn looking_every(self, pace: Duration) -> Self {
+        Self {
+            pace: Some(pace),
+            ..self
+        }
+    }
+
     fn description(&self) -> Result<&Description> {
         self.description
             .as_ref()
@@ -142,7 +160,7 @@ impl Connector for Described {
 
     fn open(
         &self,
-        _account: &str,
+        account: &str,
         profile: &Value,
         keys: Keys,
         memory: Arc<dyn Memory>,
@@ -152,9 +170,12 @@ impl Connector for Described {
             .map_err(|_| GateError::Storage("unreadable profile".into()))?;
         let way = Way::open(&description.address, Held::of(&keys)?)?;
         Ok(Arc::new(Account {
-            way: Renewing::new(KEY, way, keys.get(KEY), memory),
+            name: account.into(),
+            way: Renewing::new(KEY, way, keys.get(KEY), Arc::clone(&memory)),
+            memory,
+            pace: self.pace,
             tools: Mutex::new(profile.tools),
-            description: Mutex::new(description),
+            description: watch::Sender::new(description),
         }))
     }
 
@@ -164,10 +185,13 @@ impl Connector for Described {
 }
 
 struct Account {
+    name: String,
+    memory: Arc<dyn Memory>,
+    pace: Option<Duration>,
     way: Renewing<Way>,
     /// Those the server listed last.
     tools: Mutex<Vec<Tool>>,
-    description: Mutex<Description>,
+    description: watch::Sender<Description>,
 }
 
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -179,6 +203,9 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 fn shape(tool: &Tool) -> String {
     fingerprint(&[&tool.schema, &json!(tool.claimed)])
 }
+
+/// Says whether a tool may be called, by what it is now.
+type Fit<'a> = &'a (dyn Fn(&Tool) -> Result<(), Trouble> + Sync);
 
 impl Account {
     /// Opens a line to the server, and takes the tools it has now for those
@@ -206,30 +233,52 @@ impl Account {
         }
     }
 
-    /// Opens a line for this call, if the tool is still what it was when
-    /// whoever judges it was asked.
-    async fn line_for(&self, payload: &Value) -> Result<(Arc<Way>, Line), Trouble> {
+    /// Watches the service as it is described now, if it is to be watched.
+    async fn keep_watch(self: Arc<Self>, ear: Arc<dyn Ear>) {
+        let mut described = self.description.subscribe();
+        loop {
+            let watch = described.borrow_and_update().watch.clone();
+            // Now, since the first look of this one can fail.
+            let _ = watching::seen_by(self.memory.as_ref(), watch.as_ref());
+            let watching = async {
+                match watch {
+                    Some(watch) => {
+                        let pace = self.pace.unwrap_or_else(|| watch.pace());
+                        let watching = Watching::new(Arc::clone(&self), watch, pace);
+                        polling::listen(Arc::new(watching), Arc::clone(&ear)).await;
+                    }
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = watching => {}
+                changed = described.changed() => if changed.is_err() {
+                    return;
+                },
+            }
+        }
+    }
+
+    /// Opens a line for a call of this tool, if the tool is fit for it.
+    async fn line_for(&self, name: &str, is_fit: Fit<'_>) -> Result<(Arc<Way>, Line), Trouble> {
         let (way, line, tools) = self.open_line().await.map_err(|trouble| match trouble {
             // The call itself has not left.
             Trouble::Unclear => Trouble::NeverLeft,
             trouble => trouble,
         })?;
-        let mut tools = tools.iter();
-        let tool = tools
-            .find(|tool| payload["tool"] == tool.name)
-            .ok_or(Trouble::Refused("tool_gone"))?;
-        match payload["shape"] == shape(tool) {
-            true => Ok((way, line)),
-            false => Err(Trouble::Refused("tool_changed")),
-        }
+        let tool = tools.iter().find(|tool| tool.name == name);
+        is_fit(tool.ok_or(Trouble::Refused("tool_gone"))?)?;
+        Ok((way, line))
     }
 
-    async fn carry_out(&self, payload: &Value) -> Result<Answer, Trouble> {
-        let tool = payload["tool"].as_str().unwrap_or_default();
-        let given = payload["arguments"].as_object().cloned();
-        let given = given.unwrap_or_default();
-        let (way, line) = self.line_for(payload).await?;
-        let mut came = line.call(tool, given.clone()).await;
+    async fn call(
+        &self,
+        name: &str,
+        given: &Map<String, Value>,
+        is_fit: Fit<'_>,
+    ) -> Result<Answer, Trouble> {
+        let (way, line) = self.line_for(name, is_fit).await?;
+        let mut came = line.call(name, given.clone()).await;
         // A server can show its tools to anybody and ask for the key only here. It
         // did nothing then.
         if self
@@ -238,11 +287,23 @@ impl Account {
             .await?
             .is_some()
         {
-            let (_, line) = self.line_for(payload).await?;
-            came = line.call(tool, given).await;
+            let (_, line) = self.line_for(name, is_fit).await?;
+            came = line.call(name, given.clone()).await;
         }
         self.way.note(&came);
         came
+    }
+
+    async fn carry_out(&self, payload: &Value) -> Result<Answer, Trouble> {
+        let name = payload["tool"].as_str().unwrap_or_default();
+        let given = payload["arguments"].as_object().cloned();
+        // It is to be what it was when whoever judges the call was asked.
+        let is_the_same = |tool: &Tool| match payload["shape"] == shape(tool) {
+            true => Ok(()),
+            false => Err(Trouble::Refused("tool_changed")),
+        };
+        self.call(name, &given.unwrap_or_default(), &is_the_same)
+            .await
     }
 
     fn plan_call(&self, name: &str, input: &Value) -> Result<Plan> {
@@ -255,7 +316,7 @@ impl Account {
             .as_object()
             .ok_or_else(|| GateError::malformed("arguments must be an object"))?;
         let payload = json!({ "tool": name, "arguments": given, "shape": shape(tool) });
-        let target = lock(&self.description).target(name, given);
+        let target = self.description.borrow().target(name, given);
         Ok(Plan {
             knows_tool: target.is_some(),
             target,
@@ -283,12 +344,13 @@ impl Service for Account {
     }
 
     fn describe(&self, description: &Value) -> Result<()> {
-        *lock(&self.description) = Description::read(description)?;
+        let description = Description::read(description)?;
+        self.description.send_replace(description);
         Ok(())
     }
 
     fn target<'a>(&'a self, name: &'a str) -> Task<'a, Result<Target>> {
-        let target = lock(&self.description).target_by_id(name);
+        let target = self.description.borrow().target_by_id(name);
         Box::pin(async move { target.ok_or(GateError::UnknownTarget) })
     }
 
@@ -339,7 +401,9 @@ impl Service for Account {
         Box::pin(async { Ok(None) })
     }
 
-    fn listen(self: Arc<Self>, _ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
-        Some(Box::pin(async move { self.follow_tools().await }))
+    fn listen(self: Arc<Self>, ear: Arc<dyn Ear>) -> Option<Task<'static, ()>> {
+        Some(Box::pin(async move {
+            tokio::join!(self.follow_tools(), Arc::clone(&self).keep_watch(ear));
+        }))
     }
 }

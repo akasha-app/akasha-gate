@@ -3,8 +3,8 @@
 Gate can use a service it has no code for by a description of it: where its MCP
 server is and, as far as somebody wrote that down, what its tools mean. The
 description of Linear comes with Gate, as the kind `linear`. For any other server the
-person gives one, and the account is of the kind `mcp`. Nothing arrives from such a
-service.
+person gives one, and the account is of the kind `mcp`. News arrives where the
+description says how to ask for them.
 
 ## The description
 
@@ -16,6 +16,7 @@ refused.
 | `address` | Where the MCP server is: an `https` address, or an `http` one on this computer |
 | `client` | As whom Gate asks for the leave of the person: `registered`, which it is without one, as a client Gate registers by itself, or `own`, as one the person registered there |
 | `tools` | By the name of a tool, an object whose `target` names the argument that says where the tool does what it does. That name has no `:` |
+| `watch` | How Gate finds out [what is new](#news) |
 
 ```json
 {
@@ -28,6 +29,61 @@ refused.
 [program that runs Gate](site.md#connecting). No AI and no command can. A change holds
 at once, for calls that are made from then on. The address stays what it is: a server
 that is elsewhere is another account.
+
+## News
+
+No server of this kind tells Gate anything by itself. `watch` names a tool that lists
+things, and Gate calls it again and again. What differs from the last time arrives as a
+[change](changes.md).
+
+| Field of `watch` | Value |
+| --- | --- |
+| `tool` | The name of the tool |
+| `arguments` | What it is called with, always the same. Without it, nothing |
+| `minutes` | How many minutes lie between two calls, from 1 to 65535 |
+| `items` | Where the list is in what the tool gives back |
+| `kind` | What an item of the list is, in a word such as `note` |
+| `id` | Where the id of an item is |
+| `changed` | Where the time of its last change is |
+| `title`, `state`, `text`, `link` | Where the fields of these names in the change are |
+| `by` | Where the name of who did it is |
+
+Where something is, is a JSON Pointer (RFC 6901): that of the list from the top of the
+answer, every other from the item. Only `tool`, `minutes`, `items`, `kind` and `id` are
+needed.
+
+```json
+{
+  "address": "https://mcp.pottery.example/mcp",
+  "watch": {
+    "tool": "list_notes",
+    "arguments": { "sort": "newest" },
+    "minutes": 5,
+    "items": "/notes",
+    "kind": "note",
+    "id": "/id",
+    "changed": "/updated_at",
+    "title": "/title"
+  }
+}
+```
+
+An item Gate has not seen in the list before is `created`, and one that is not as it
+was is `changed`. With `changed` only another value there counts, and an item that comes
+into the list more than a day after its last change is no news. Without it, everything
+in the item counts. What leaves the list is not reported. Gate sees only what the tool
+lists with these arguments, so a list that is cut short should begin with what changed
+last.
+
+What is in the list when Gate first looks is no news. The same holds when the watch is
+changed.
+
+**What Gate did there itself arrives like anything else**, and names no call. `who`
+stays `unknown`, and a name from `by` is only what the service wrote there.
+
+The description is the leave for these calls. They are not put before the hooks, though
+what arrives is, like any event. A tool the server says is not only for reading is not
+called. Each call counts against what the service allows in a day.
 
 ## Signing in
 
@@ -63,7 +119,8 @@ server says of the tool as `claimed`, which nobody checked, and without `known`.
 the description names the target of the tool, and the call has a text or a number
 there, `known` holds that target and nothing else. Its `id` is the name of the argument
 and the value, such as `board:glazes`, as the call has it: Gate does not ask the
-service whether there is such a place, nor whether it has another name.
+service whether there is such a place, nor whether it has another name. So it is never
+`complete`, and a hook that forbids a place cannot take another `id` for another place.
 
 What the hooks let pass is what is sent, to the letter. Where the tool is gone since,
 takes something else, or is said to be something else, nothing is sent, and the call

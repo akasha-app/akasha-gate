@@ -35,6 +35,10 @@ pub struct Room {
     /// What its sign-in says of itself, where that is something else.
     pub says: Value,
     pub tools: Vec<Value>,
+    /// What `list_pins` lists.
+    pub pins: Vec<Value>,
+    /// It says in a sentence what it lists, and lists it only for programs.
+    pub talks: bool,
     /// How long a token lasts, in seconds.
     pub lasts: i64,
     /// Whether a token can be renewed.
@@ -106,6 +110,8 @@ impl Wall {
             registers: true,
             says: json!({}),
             tools: tools(),
+            pins: Vec::new(),
+            talks: false,
             lasts: 86_400,
             renews: true,
             next: Next::Done,
@@ -287,7 +293,14 @@ impl Wall {
                     give(json!({ "resultType": "complete", "isError": is_error,
                                  "content": [{ "type": "text", "text": text }] }))
                 };
+                let lists = sent["params"]["name"] == "list_pins";
                 match std::mem::take(&mut room.next) {
+                    Next::Done if lists && room.talks => give(json!({
+                        "resultType": "complete",
+                        "content": [{ "type": "text", "text": "Here is what is pinned." }],
+                        "structuredContent": { "pins": room.pins },
+                    })),
+                    Next::Done if lists => said(false, &json!({ "pins": room.pins }).to_string()),
                     Next::Done => said(false, "{\"pinned\":true}"),
                     Next::Fails => said(true, "there is no such wall"),
                     Next::LosesTheAnswer => StatusCode::BAD_GATEWAY.into_response(),

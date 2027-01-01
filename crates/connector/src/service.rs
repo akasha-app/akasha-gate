@@ -355,7 +355,8 @@ pub struct Target {
     /// The identities of what it lies in, such as a space or an owner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub within: Vec<String>,
-    /// Whether it may lie in more than that.
+    /// Whether it may lie in more than that, or be a place that has another id
+    /// as well.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsure: bool,
     /// The thread of it that is replied in.

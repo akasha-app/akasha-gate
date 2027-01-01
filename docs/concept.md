@@ -108,7 +108,8 @@ Most of this page. The [specification](spec/) describes Gate as it is, and where
 page says otherwise, the specification is right about today:
 
 - Slack and GitHub are connected by code of their own. Every other service is
-  connected by a description, and nothing arrives from it yet.
+  connected by a description. News arrives from it only where the description says
+  which tool lists them, which that of Linear does not yet.
 - The web page where the person manages Gate belongs to the program that runs Gate
   within itself. A Gate that runs as a program of its own has a command alone: no page,
   and no address for an AI to register.

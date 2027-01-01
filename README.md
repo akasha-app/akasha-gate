@@ -24,7 +24,8 @@ taken care of it.
 
 It also works in GitHub, in your name, and hands over what changes there. Any other
 service with an MCP server can be connected by its address from the page of a program
-that runs Gate, and Linear by its name; nothing arrives from these yet.
+that runs Gate, and Linear by its name. News arrives from one where its description
+says which of its tools lists them, and Linear's does not say so yet.
 
 **First version, experimental.** It was built and tested against
 stand-ins. Slack was tried only briefly with a real workspace, and GitHub
