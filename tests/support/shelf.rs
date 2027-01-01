@@ -98,7 +98,7 @@ impl Connector for Shelf {
     fn keys(&self) -> &'static [&'static str] {
         &["key"]
     }
-    fn reading(&self) -> Option<&'static str> {
+    fn reading(&self) -> Option<&str> {
         Some("proof.get")
     }
     fn sign_in<'a>(&'a self, _keys: &'a Keys, _person: &'a str) -> Task<'a, Result<SignedIn>> {

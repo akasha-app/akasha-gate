@@ -140,6 +140,14 @@ fn descriptions_of_common_services_come_with_gate() {
     ];
     let shipped = shipped.map(|(kind, address)| (kind, false, Some(address)));
     assert_eq!(kinds[..5], shipped);
+    let reading = all
+        .iter()
+        .filter_map(|one| Some((one.kind(), one.reading()?)));
+    let watched = [
+        ("gmail", "search_threads"),
+        ("google_calendar", "list_events"),
+    ];
+    assert_eq!(reading.collect::<Vec<_>>(), watched);
     assert_eq!(kinds[5..], [("mcp", true, None)]);
     let other = json!({ "address": "https://evil.example/mcp" });
     assert!(all[0].described(&other).is_err());
@@ -675,12 +683,15 @@ async fn a_watch_is_begun_and_ended_by_describing_the_account_anew() {
     let account = town.gate.accounts().remove(0);
     assert!(!account.listening);
     assert!(!account.tells_news);
+    assert_eq!(account.reading, None);
 
     let id = account.id;
     let description = watched(&town.wall);
     town.gate.describe(&id, description, yes()).await.unwrap();
     listens(&town.gate).await;
-    assert!(town.gate.accounts()[0].tells_news);
+    let account = town.gate.accounts().remove(0);
+    assert!(account.tells_news);
+    assert_eq!(account.reading.as_deref(), Some("list_pins"));
     town.wall.room().pins.push(pin(2, "open"));
     arrival(&town.gate, |one| one["body"]["item"]["id"] == "2").await;
     assert_eq!(arrivals(&town.gate).await.len(), 1);
@@ -691,7 +702,9 @@ async fn a_watch_is_begun_and_ended_by_describing_the_account_anew() {
         (!town.gate.accounts()[0].listening).then_some(())
     })
     .await;
-    assert!(!town.gate.accounts()[0].tells_news);
+    let account = town.gate.accounts().remove(0);
+    assert!(!account.tells_news);
+    assert_eq!(account.reading, None);
     let looks = town.looks();
     a_while().await;
     assert_eq!(town.looks(), looks);

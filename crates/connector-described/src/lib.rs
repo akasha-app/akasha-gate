@@ -165,8 +165,8 @@ impl Connector for Described {
         Some(self.description.as_ref()?.address.as_str())
     }
 
-    fn reading(&self) -> Option<&'static str> {
-        None
+    fn reading(&self) -> Option<&str> {
+        Some(&self.description.as_ref()?.watch.as_ref()?.tool)
     }
 
     fn sign_in<'a>(&'a self, keys: &'a Keys, person: &'a str) -> Task<'a, Result<SignedIn>> {

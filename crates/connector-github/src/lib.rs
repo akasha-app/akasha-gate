@@ -141,7 +141,7 @@ impl Connector for GitHub {
         &["token"]
     }
 
-    fn reading(&self) -> Option<&'static str> {
+    fn reading(&self) -> Option<&str> {
         Some("issue_read")
     }
 

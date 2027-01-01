@@ -77,7 +77,7 @@ pub trait Connector: Send + Sync {
 
     /// The action that reads what is said where things arrive from, where there
     /// is one.
-    fn reading(&self) -> Option<&'static str> {
+    fn reading(&self) -> Option<&str> {
         Some("messages.list")
     }
 
