@@ -399,6 +399,31 @@ async fn a_token_nobody_came_to_use_is_taken_back_and_one_in_use_is_not() {
     assert!(wall.room().tokens.is_empty());
 }
 
+#[tokio::test]
+async fn a_token_is_not_taken_back_where_an_account_in_use_is_renewed_with_the_same() {
+    let wall = Wall::open().await;
+    wall.room().renews_with_the_same = true;
+    let connector = connectors().pop().unwrap();
+    let connector = connector.described(&wall.description()).unwrap();
+    let guide = connector.guide().unwrap();
+    let sign_in = async || {
+        let nothing = Keys::default();
+        let begun = guide.begin(&nothing, "http://localhost:1/", "s1").await;
+        let Begun::Allow { link, setup } = begun.unwrap() else {
+            panic!("nobody is asked for leave");
+        };
+        let (_, code) = wall.allow(&link.parse().unwrap());
+        let issuer = Some(wall.at.clone());
+        let (keys, _) = setup.finish(&Returned { code, issuer }).await.unwrap();
+        (keys, setup)
+    };
+    let (in_use, _) = sign_in().await;
+    let (_, abandoned) = sign_in().await;
+    assert!(!abandoned.undo(&[in_use]).await.unwrap());
+    assert!(!wall.room().asked.contains(&"POST /revoke".into()));
+    assert!(abandoned.undo(&[]).await.unwrap());
+}
+
 /// What the hooks were told of the last call.
 fn told(judge: &Judge) -> Value {
     let Asked::Out(call) = judge.asked().pop().unwrap().about else {

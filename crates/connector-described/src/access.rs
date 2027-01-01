@@ -143,8 +143,15 @@ impl Held {
         json!(self).to_string()
     }
 
-    pub fn has_the_token_of(&self, other: &Self) -> bool {
+    /// Whether taking this back would end what the other is used or renewed with.
+    pub fn shares_a_token_with(&self, other: &Self) -> bool {
+        let refresh_token = self.refresh_token();
         self.token == other.token
+            || refresh_token.is_some() && refresh_token == other.refresh_token()
+    }
+
+    fn refresh_token(&self) -> Option<&str> {
+        Some(&self.renewal.as_ref()?.refresh_token)
     }
 
     /// What ends all of it when it is taken back.

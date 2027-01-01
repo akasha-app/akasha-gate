@@ -319,7 +319,7 @@ impl Setup for SigningIn {
                 return Ok(false);
             };
             let mut others = connected.iter().filter_map(|keys| Held::of(keys).ok());
-            if others.any(|other| other.has_the_token_of(&held)) {
+            if others.any(|other| held.shares_a_token_with(&other)) {
                 return Ok(false);
             }
             let Some((kind, token)) = held.strongest() else {
