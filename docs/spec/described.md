@@ -137,7 +137,10 @@ and Gate cannot tell when somebody signs in again as another member.
 A token goes only to the server it was given for, and what renews it only to where it
 came from. Gate signs in only where a code cannot be used by whoever intercepts it
 (PKCE, `S256`), and refuses an answer that comes from elsewhere than where the person
-was sent. A server that is not on this computer cannot lead Gate to one that is.
+was sent. A server that is not on this computer cannot lead Gate to one that is, by
+whatever name. Only the host in the `address` the person gave may be a name that leads
+here. Where Gate goes through an HTTP proxy, the proxy finds out where a name leads, and
+Gate cannot check that.
 
 ## What can be done
 

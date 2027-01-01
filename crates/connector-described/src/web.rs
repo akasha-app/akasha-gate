@@ -2,11 +2,14 @@
 
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::rest::Trouble;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
-use url::Url;
+use url::{Host, Url};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 /// Far more than anything said about a sign-in takes.
@@ -24,15 +27,20 @@ pub struct Came {
 }
 
 impl Web {
-    pub fn new() -> Result<Self> {
-        let client = Client::builder()
+    /// Asks on behalf of the server at this address. One that is elsewhere leads
+    /// to nothing on this computer.
+    pub fn new(address: &Url) -> Result<Self> {
+        let mut client = Client::builder()
             .timeout(PATIENCE)
             .user_agent("akasha-gate")
             // A key goes to the service and nowhere it might point to.
             .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build();
-        Ok(Self(client.map_err(|_| {
+            .retry(reqwest::retry::never());
+        if !leads_here(address) {
+            let named = address.host_str().unwrap_or_default().into();
+            client = client.dns_resolver(Arc::new(Elsewhere { named }));
+        }
+        Ok(Self(client.build().map_err(|_| {
             GateError::Configuration("no connection can be made")
         })?))
     }
@@ -71,6 +79,49 @@ impl Web {
             sending = sending.header("authorization", format!("Basic {password}"));
         }
         send(sending).await
+    }
+}
+
+/// Whether an address is one of this computer, by whatever name it says so.
+pub fn leads_here(address: &Url) -> bool {
+    match address.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(Host::Ipv4(ip)) => is_of_here(ip.into()),
+        Some(Host::Ipv6(ip)) => is_of_here(ip.into()),
+        None => false,
+    }
+}
+
+fn is_of_here(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    // A connection to the unspecified address is made to this computer.
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+/// Finds no address of this computer. It is asked as the connection is made, so
+/// that a name cannot stand for something else by then.
+struct Elsewhere {
+    /// The host the person named themselves, which can be one of theirs.
+    named: String,
+}
+
+impl Resolve for Elsewhere {
+    fn resolve(&self, name: Name) -> Resolving {
+        // No server leads to `localhost` itself, but a proxy can be there.
+        let is_let_be = [self.named.as_str(), "localhost"].contains(&name.as_str());
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let found: Vec<SocketAddr> = found
+                .filter(|one| is_let_be || !is_of_here(one.ip()))
+                .collect();
+            match found.is_empty() {
+                true => Err("the name leads nowhere a server may lead".into()),
+                false => Ok(Box::new(found.into_iter()) as Addrs),
+            }
+        })
     }
 }
 
@@ -125,6 +176,45 @@ pub fn parameter(wants: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_computer_is_known_by_every_name_it_has() {
+        for (address, is_here) in [
+            ("https://localhost/", true),
+            ("https://localhost./", true),
+            ("https://service.localhost/", true),
+            ("https://127.0.0.1/", true),
+            ("https://127.0.0.2/", true),
+            ("https://127.1/", true),
+            ("https://2130706433/", true),
+            ("https://0.0.0.0/", true),
+            ("https://[::1]/", true),
+            ("https://[::]/", true),
+            ("https://[::ffff:127.0.0.2]/", true),
+            ("https://auth.example/", false),
+            ("https://localhost.example/", false),
+            ("https://192.0.2.1/", false),
+            ("https://[2001:db8::1]/", false),
+        ] {
+            assert_eq!(leads_here(&address.parse().unwrap()), is_here, "{address}");
+        }
+    }
+
+    /// An address is resolved to itself, without asking anybody.
+    #[tokio::test]
+    async fn a_name_that_is_resolved_to_this_computer_leads_nowhere_unless_the_person_named_it() {
+        let found = async |named: &str, name: &str| {
+            let resolver = Elsewhere {
+                named: named.into(),
+            };
+            let found = resolver.resolve(name.parse().unwrap()).await;
+            found.map(Iterator::count).unwrap_or_default()
+        };
+        assert_eq!(found("mcp.example", "127.0.0.2").await, 0);
+        assert_eq!(found("mcp.example", "::ffff:127.0.0.1").await, 0);
+        assert_eq!(found("mcp.example", "192.0.2.1").await, 1);
+        assert_eq!(found("127.0.0.2", "127.0.0.2").await, 1);
+    }
 
     #[test]
     fn what_a_server_wants_is_read_by_the_whole_name() {

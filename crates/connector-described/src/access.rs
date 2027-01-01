@@ -178,7 +178,7 @@ impl Way {
         Ok(Self {
             server: Server::new(address, &headers)?,
             address: address.clone(),
-            web: Web::new()?,
+            web: Web::new(address)?,
             held,
         })
     }
