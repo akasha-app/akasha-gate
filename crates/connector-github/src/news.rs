@@ -262,6 +262,7 @@ impl About {
             for_person: self.for_person,
             reason: Some(self.reason.clone()).filter(|reason| !reason.is_empty()),
             own: None,
+            unfamiliar: false,
         }
     }
 }

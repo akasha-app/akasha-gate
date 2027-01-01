@@ -38,8 +38,8 @@ pub struct Seen {
     /// Counts the looks that found something, to tell apart what comes back to
     /// how it was.
     turn: u64,
-    /// The id of each item, with a fingerprint of how it was. Those seen last
-    /// come first.
+    /// A fingerprint of the id of each item, which can be its title, and one of how
+    /// it was. Those seen last come first.
     items: Vec<(String, String)>,
 }
 
@@ -130,11 +130,12 @@ fn compare(
         let Some(id) = watch.id_of(item) else {
             continue;
         };
-        if !ids.insert(id.clone()) {
+        let name = fingerprint(&[&json!(id)]);
+        if !ids.insert(name.clone()) {
             continue;
         }
         let (state, at) = watch.state_of(item);
-        let was = known.get(id.as_str());
+        let was = known.get(name.as_str());
         let is_news = match was {
             Some(was) => *was != state,
             None => at.is_none_or(|at| at >= since - LATE),
@@ -163,10 +164,11 @@ fn compare(
                 for_person: false,
                 reason: None,
                 own: None,
+                unfamiliar: true,
                 item: watch.shown(item, &id),
             });
         }
-        items.push((id, state));
+        items.push((name, state));
     }
     let gone = before.items.iter().filter(|(id, _)| !ids.contains(id));
     let gone: Vec<_> = gone.take(MOST).cloned().collect();

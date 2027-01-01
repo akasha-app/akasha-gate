@@ -7,6 +7,7 @@ use crate::request::{KeptEvent, whose};
 use crate::store::{Account, Session};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::service::{Arrival, Change, Ear, Side, What, Whose};
+use akasha_gate_connector::wording::fingerprint;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -267,10 +268,15 @@ fn happened(change: Change, id: String, account: &Account, now: Timestamp) -> Ke
     if change.cut || cut.is_some() {
         body["cut"] = true.into();
     }
+    // Kept beside the body, where nothing is erased.
+    let (item, below) = match change.unfamiliar {
+        true => (fingerprint(&[&json!(change.item.id)]), None),
+        false => (change.item.id.clone(), Some(change.item.id)),
+    };
     KeptEvent {
         ready: false,
         arrived: now,
-        place: Some(format!("{}/{}", account.name, change.item.id)),
+        place: Some(format!("{}/{item}", account.name)),
         service: account.kind.clone(),
         who: match change.by {
             Some(Side::Other) => Author::Other,
@@ -280,7 +286,8 @@ fn happened(change: Change, id: String, account: &Account, now: Timestamp) -> Ke
         user: change.user,
         name: change.user_name,
         maybe_own: change.own,
-        below: Some(change.item.id),
+        below,
+        unfamiliar: change.unfamiliar,
         ..KeptEvent::of_gate(id, account.named(), EventKind::Change, change.at, body)
     }
 }
