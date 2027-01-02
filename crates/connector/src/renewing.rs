@@ -25,7 +25,8 @@ const AGAIN: Duration = Duration::from_millis(500);
 /// takes less.
 const AHEAD: SignedDuration = SignedDuration::from_mins(5);
 /// A key that is not taken so soon after it was renewed is refused for another
-/// reason, and renewing it again would not help, unless it has ended already.
+/// reason, and renewing it again would not help, unless it has ended already or
+/// nobody knows when it does.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 
 /// Whether something was refused because of the key alone, and nothing is known
@@ -176,7 +177,7 @@ impl<D: Door> Inner<D> {
         let now = self.now();
         Arc::ptr_eq(&now.door, door)
             && now.renewed.is_some_and(|at| at.elapsed() < FRESH)
-            && door.ends().is_none_or(|ends| Timestamp::now() < ends)
+            && door.ends().is_some_and(|ends| Timestamp::now() < ends)
     }
 
     /// Puts the key into the vault, and says whether that is over. It is not

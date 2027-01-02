@@ -1033,7 +1033,18 @@ async fn what_changed_or_went_since_it_was_judged_is_not_sent() {
         room.tool("add_issue_comment")["inputSchema"]["properties"]["everywhere"] =
             json!({ "type": "boolean" });
     };
-    for (change, code) in [(gone, "tool_gone"), (changed, "tool_changed")] {
+    let claims: Change = |room| {
+        room.tool("add_issue_comment")["annotations"]["readOnlyHint"] = true.into();
+    };
+    let retitled: Change = |room| {
+        room.tool("add_issue_comment")["title"] = "Something else".into();
+    };
+    for (change, code) in [
+        (gone, "tool_gone"),
+        (changed, "tool_changed"),
+        (claims, "tool_changed"),
+        (retitled, "tool_changed"),
+    ] {
         let (judge, hub, _desk, gate) = judged_hub().await;
         hub.issue("acme/press", 12, MIKA, "Paper", ago(90));
         let input = at_12(json!({ "body": "Take 90 g" }));

@@ -91,9 +91,9 @@ refused then, too.
 ## What is sent
 
 What the hooks let pass is what is sent, to the letter. Where the tool is gone since,
-or takes something else, nothing is sent, and the call ends as `failed`. So it does
-where somebody else changed meanwhile what an issue, a pull request or a comment
-said and the call would replace. A new call then sees how things stand. **On a board
+takes something else, or is said to be something else, nothing is sent, and the call
+ends as `failed`. So it does where somebody else changed meanwhile what an issue, a pull
+request or a comment said and the call would replace. A new call then sees how things stand. **On a board
 Gate does not look for that**: what a field holds is written over.
 
 Where the answer to a new issue or a comment is lost, Gate looks for it. It only takes

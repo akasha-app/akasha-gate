@@ -39,10 +39,12 @@ pub struct Room {
     pub pins: Vec<Value>,
     /// It says in a sentence what it lists, and lists it only for programs.
     pub talks: bool,
-    /// How long a token lasts, in seconds.
-    pub lasts: i64,
+    /// How long a token lasts, in seconds, where it says so.
+    pub lasts: Option<i64>,
     /// Whether a token can be renewed.
     pub renews: bool,
+    /// Whether it gives the same again to renew a token with.
+    pub renews_with_the_same: bool,
     /// What the next call of a tool comes to.
     pub next: Next,
     pub tokens: Vec<String>,
@@ -80,9 +82,15 @@ impl Room {
         let token = self.new_name("fictional-token");
         self.tokens.push(token.clone());
         let mut given = json!({ "access_token": token, "token_type": "bearer",
-                                "expires_in": self.lasts, "scope": "read write" });
+                                "scope": "read write" });
+        if let Some(lasts) = self.lasts {
+            given["expires_in"] = lasts.into();
+        }
         if self.renews {
-            let refresh = self.new_name("fictional-refresh");
+            let refresh = match self.refresh.first() {
+                Some(same) if self.renews_with_the_same => same.clone(),
+                _ => self.new_name("fictional-refresh"),
+            };
             self.refresh = vec![refresh.clone()];
             given["refresh_token"] = refresh.into();
         }
@@ -114,8 +122,9 @@ impl Wall {
             tools: tools(),
             pins: Vec::new(),
             talks: false,
-            lasts: 86_400,
+            lasts: Some(86_400),
             renews: true,
+            renews_with_the_same: false,
             next: Next::Done,
             tokens: Vec::new(),
             refresh: Vec::new(),

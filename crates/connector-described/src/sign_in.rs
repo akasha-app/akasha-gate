@@ -5,7 +5,7 @@
 use super::Described;
 use super::access::{Counter, Held, Way};
 use super::description::Client;
-use super::web::{Came, Web, parameter};
+use super::web::{Came, Web, leads_here, parameter};
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::rest::Trouble;
 use akasha_gate_connector::service::{Begun, Guide, Keys, Returned, Setup, Task};
@@ -50,7 +50,7 @@ impl Guide for Described {
         Box::pin(async move {
             let description = self.description()?;
             let address = &description.address;
-            let web = Web::new()?;
+            let web = Web::new(address)?;
             let Some(asked) = Asked::find(&web, address).await? else {
                 let held = Held::nothing();
                 return match Way::open(address, held.clone())?.line().await {
@@ -319,7 +319,7 @@ impl Setup for SigningIn {
                 return Ok(false);
             };
             let mut others = connected.iter().filter_map(|keys| Held::of(keys).ok());
-            if others.any(|other| other.has_the_token_of(&held)) {
+            if others.any(|other| held.shares_a_token_with(&other)) {
                 return Ok(false);
             }
             let Some((kind, token)) = held.strongest() else {
@@ -346,7 +346,7 @@ fn lies_in(address: &Url, resource: &str) -> bool {
 /// Whether a server may lead there. None that is elsewhere leads to this
 /// computer.
 fn is_as_safe(place: &Url, address: &Url) -> bool {
-    is_private(place) && (is_here(address) || !is_here(place))
+    is_private(place) && (leads_here(address) || !leads_here(place))
 }
 
 /// Where something is said about an address: with its path, and without.
@@ -425,6 +425,8 @@ mod tests {
         assert!(!is_as_safe(&url("http://auth.example/"), &there));
         assert!(!is_as_safe(&url("http://localhost:2/"), &there));
         assert!(!is_as_safe(&url("https://127.0.0.1/"), &there));
+        assert!(!is_as_safe(&url("https://127.0.0.2/"), &there));
+        assert!(!is_as_safe(&url("https://[::ffff:127.0.0.1]/"), &there));
         assert!(is_as_safe(&url("http://localhost:2/"), &here));
         assert!(!is_as_safe(&url("javascript:alert(1)"), &here));
     }

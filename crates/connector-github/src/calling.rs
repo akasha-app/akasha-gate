@@ -539,9 +539,10 @@ pub(super) fn payload_of(tool: &Tool, given: &Arguments) -> Value {
     json!({ "tool": tool.name, "arguments": given, "schema": shape(tool) })
 }
 
-/// Tells whether a tool still takes what it took.
+/// Tells whether a tool still is what it was, by what it takes and what the
+/// server claims of it: a hook may have gone by either.
 fn shape(tool: &Tool) -> String {
-    fingerprint(&[&tool.schema])
+    fingerprint(&[&tool.schema, &json!(tool.claimed)])
 }
 
 pub(super) fn text<'a>(given: &'a Arguments, field: &str) -> &'a str {

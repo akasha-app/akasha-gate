@@ -297,7 +297,7 @@ async fn a_key_the_person_has_is_taken_as_well() {
 #[tokio::test]
 async fn a_sign_in_is_renewed_until_the_service_ends_it_and_then_the_person_signs_in_again() {
     let town = town().await;
-    town.wall.room().lasts = 1;
+    town.wall.room().lasts = Some(1);
     town.sign_in(town.wall.description()).await;
     let id = town.gate.accounts().remove(0).id;
     let first = town.wall.room().tokens.clone();
@@ -310,7 +310,7 @@ async fn a_sign_in_is_renewed_until_the_service_ends_it_and_then_the_person_sign
     assert_eq!(town.call("list_pins", json!({})).await["state"], "done");
 
     // It is used on after a stop as well.
-    town.wall.room().lasts = 86_400;
+    town.wall.room().lasts = Some(86_400);
     let town = town.stop_and_start().await;
     assert_eq!(town.call("list_pins", json!({})).await["state"], "done");
 
@@ -344,6 +344,18 @@ async fn a_key_that_is_refused_only_for_a_call_is_renewed_as_well() {
     town.wall.end_every_sign_in();
     assert_eq!(town.call("pin", note()).await["state"], "failed");
     assert_eq!(town.trouble().unwrap(), "sign_in_ended");
+}
+
+#[tokio::test]
+async fn a_key_of_which_nobody_says_how_long_it_lasts_is_renewed_as_often_as_it_ends() {
+    let town = town().await;
+    town.wall.room().lasts = None;
+    town.sign_in(town.wall.description()).await;
+    for _ in 0..3 {
+        town.wall.room().tokens.clear();
+        assert_eq!(town.call("list_pins", json!({})).await["state"], "done");
+        assert_eq!(town.trouble(), None);
+    }
 }
 
 #[tokio::test]
@@ -397,6 +409,31 @@ async fn a_token_nobody_came_to_use_is_taken_back_and_one_in_use_is_not() {
     assert_eq!(wall.room().tokens.len(), 1);
     assert!(setup.undo(&[]).await.unwrap());
     assert!(wall.room().tokens.is_empty());
+}
+
+#[tokio::test]
+async fn a_token_is_not_taken_back_where_an_account_in_use_is_renewed_with_the_same() {
+    let wall = Wall::open().await;
+    wall.room().renews_with_the_same = true;
+    let connector = connectors().pop().unwrap();
+    let connector = connector.described(&wall.description()).unwrap();
+    let guide = connector.guide().unwrap();
+    let sign_in = async || {
+        let nothing = Keys::default();
+        let begun = guide.begin(&nothing, "http://localhost:1/", "s1").await;
+        let Begun::Allow { link, setup } = begun.unwrap() else {
+            panic!("nobody is asked for leave");
+        };
+        let (_, code) = wall.allow(&link.parse().unwrap());
+        let issuer = Some(wall.at.clone());
+        let (keys, _) = setup.finish(&Returned { code, issuer }).await.unwrap();
+        (keys, setup)
+    };
+    let (in_use, _) = sign_in().await;
+    let (_, abandoned) = sign_in().await;
+    assert!(!abandoned.undo(&[in_use]).await.unwrap());
+    assert!(!wall.room().asked.contains(&"POST /revoke".into()));
+    assert!(abandoned.undo(&[]).await.unwrap());
 }
 
 /// What the hooks were told of the last call.
