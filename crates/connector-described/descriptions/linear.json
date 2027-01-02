@@ -22,5 +22,19 @@
     "CreateDocument": { "target": "parent" },
     "CreateIssueView": { "target": "parent" },
     "CreateProjectView": { "target": "parent" }
+  },
+  "watch": {
+    "tool": "ListInboxNotifications",
+    "arguments": {
+      "limit": 50,
+      "select": { "id": true, "createdAt": true, "type": true, "inboxUrl": true }
+    },
+    "minutes": 5,
+    "items": "/notifications",
+    "kind": "notification",
+    "id": "/id",
+    "changed": "/createdAt",
+    "title": "/type",
+    "link": "/inboxUrl"
   }
 }

@@ -3,6 +3,7 @@
 
 use super::Account;
 use super::description::Watch;
+use super::yaml;
 use akasha_gate_connector::error::{GateError, Result};
 use akasha_gate_connector::polling::{Look, Source, Window};
 use akasha_gate_connector::rest::Trouble;
@@ -90,10 +91,24 @@ impl Watching {
             tool, arguments, ..
         } = &self.watch;
         let answer = self.account.call(tool, arguments, &only_reads).await?;
-        match answer.is_error {
-            true => Err(GateError::refused("watch_failed")),
-            false => Ok(answer.structured.unwrap_or(answer.content)),
+        match (answer.is_error, answer.structured, answer.content) {
+            (true, ..) => Err(GateError::refused("watch_failed")),
+            (false, Some(structured), _) => Ok(structured),
+            (false, None, Value::String(text)) => read(&self.watch, &text),
+            (false, None, content) => Ok(content),
         }
+    }
+}
+
+/// An answer in YAML. More than in JSON is asked of it, since a sentence can read
+/// like it, and what somebody wrote like a part of it.
+fn read(watch: &Watch, text: &str) -> Result<Value> {
+    let answer = yaml::read(text).filter(|answer| watch.has_list(answer));
+    let answer = answer.ok_or_else(|| GateError::refused("watch_unreadable"))?;
+    let mut items = watch.listed(&answer).into_iter().flatten();
+    match items.all(|item| watch.is_whole(item)) {
+        true => Ok(answer),
+        false => Err(GateError::refused("watch_incomplete")),
     }
 }
 
@@ -304,6 +319,78 @@ mod tests {
             ]);
             assert_eq!(found, seen);
             assert_eq!(change.at.to_string(), "2027-01-08T03:00:00Z");
+        }
+    }
+
+    /// In the shape the inbox of Linear had on 2027-01-01.
+    #[test]
+    fn a_notification_of_linear_is_news_once_whatever_else_comes_with_it() {
+        let all = crate::all();
+        let linear = all.iter().find(|one| one.kind == "linear").unwrap();
+        let watch = linear.description.as_ref().unwrap().watch.as_ref().unwrap();
+        let now: Timestamp = "2027-01-08T03:01:00Z".parse().unwrap();
+        let look = |before, text: &str| {
+            let answer = read(watch, text).unwrap();
+            let (look, seen) = compare(watch, before, &answer, None, now).unwrap();
+            (look.changes, seen)
+        };
+        let page = "page:\n offset: 0\n count: 0\n hasMore: false\n";
+        let (_, empty) = look(None, &format!("{page}notifications: []\n"));
+        let one = "notifications:\n -\n  id: 6f1c\n  createdAt: 2027-01-08T03:00:00.000Z\n  \
+                   type: issueMention\n  inboxUrl: https://linear.example/inbox/6f1c\n";
+        let (changes, seen) = look(Some(empty), &format!("{page}{one}"));
+        let [change] = changes.as_slice() else {
+            panic!("{} changes", changes.len());
+        };
+        let item = &change.item;
+        assert_eq!(
+            json!([item.kind, item.id, item.title, change.link, change.text]),
+            json!([
+                "notification",
+                "6f1c",
+                "issueMention",
+                "https://linear.example/inbox/6f1c",
+                ""
+            ])
+        );
+        assert_eq!(change.at.to_string(), "2027-01-08T03:00:00Z");
+        // Nobody asked for the rest, and what somebody wrote looks like one more.
+        let more =
+            "  isUnread: false\n  subject:\n   body: |\n    It is dry.\n    -\n     id: 7a2d\n";
+        let again = look(Some(seen), &format!("{page}{one}{more}")).0;
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn a_list_in_yaml_says_why_it_cannot_be_used_and_nothing_of_what_it_holds() {
+        let watch = json!({
+            "tool": "list_pins", "minutes": 5, "items": "/pins", "kind": "pin", "id": "/id",
+            "changed": "/at", "title": "/title",
+        });
+        let watch = serde_json::from_value(watch).unwrap();
+        let whole = "  id: 1\n  at: 2027-01-08T03:00:00Z\n  title: The kiln\n";
+        let (incomplete, unreadable) = ("watch_incomplete", "watch_unreadable");
+        for (text, why) in [
+            (format!("pins:\n -\n{whole}"), None),
+            ("pins: []".into(), None),
+            (format!("pins:\n -\n{whole} -\n  id: 2"), Some(incomplete)),
+            (
+                whole.replace("  id: 1", "pins:\n -\n  id:"),
+                Some(incomplete),
+            ),
+            (
+                whole
+                    .replace("  id: 1", "pins:\n -\n  id: 1")
+                    .replace("2027-", ""),
+                Some(incomplete),
+            ),
+            ("pins: none".into(), Some(unreadable)),
+            ("Sorry: there is no kiln today.".into(), Some(unreadable)),
+            ("pins:\n -\n  title: The kiln: dry".into(), Some(unreadable)),
+        ] {
+            let why = why.map(|why| GateError::refused(why).to_string());
+            let read = read(&watch, &text).err().map(|error| error.to_string());
+            assert_eq!(read, why, "{text}");
         }
     }
 
